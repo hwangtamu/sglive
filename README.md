@@ -132,6 +132,10 @@ On a Mac, try “打开文本编辑”, then “新建文档”, then “开始�
 
 To run checks without model services, install `pytest` and run `python -m pytest tests/test_desktop.py tests/test_session_memory.py tests/test_status_bar.py`. For an opt-in Mac smoke test, run `python -m tests.macos_run`. It opens a temporary AppKit window, captures the current display in memory, types test text, operates a checkbox and posts an unmarked Escape. Keep the keyboard and mouse idle during that test.
 
+## Path of Exile co-pilot
+
+`./start.sh companion` starts a separate program for playing Path of Exile 1 on a Mac. You play, and it cannot send any input. Hold a key (`--companion-key`, right Option by default) to ask by voice: it takes one picture of the game's window and reads its answer aloud. The rest of the time it only reads the game's log, from which it counts your maps, their time and your deaths. `./start.sh companion check` tries the permissions, the microphone, the model and the capture; `./start.sh companion report` sums up the last session. Stop the gateway first, because it can operate the computer. The program answers in Chinese. Setup, settings, privacy and the game's rules: [docs/COMPANION.md](docs/COMPANION.md) (Chinese).
+
 ## How it works
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast

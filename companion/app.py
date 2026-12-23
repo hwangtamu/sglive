@@ -1,0 +1,333 @@
+"""What happens when the key goes down, when it comes up, and when the game writes its log."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import shutil
+import signal
+import sqlite3
+import subprocess
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import httpx
+from companion.answer import Adviser, Exchange, sentences, with_facts
+from companion.captions import Captions
+from companion.journal import Journal, Question
+from companion.keys import KEYS
+from companion.log import find_log
+from companion.pictures import Shot, prepare
+from companion.voice import (
+    SILENT_RMS,
+    Microphone,
+    Speaker,
+    loudness,
+    mandarin_voice,
+    recognize,
+)
+from gateway.config import Settings
+
+DATABASE = Path(__file__).resolve().parents[1] / "results/companion/poe1.sqlite3"
+
+# People start to speak as they press. A frame lasts 128 ms.
+EARLIER_FRAMES = 3
+# A shorter press only silences the companion.
+TAP_SECONDS = 0.25
+# The last syllable is still on its way from the microphone when the key comes up.
+TAIL_SECONDS = 0.3
+# start.sh starts the recognizer for at most 30 s of speech.
+LONGEST_HOLD_SECONDS = 25
+# From the release of the key to the end of the reply. Nobody waits longer in a fight.
+ANSWER_SECONDS = 30
+# What "and that one?" can refer to.
+RECENT_QUESTIONS = 4
+RECENT_AGE = timedelta(minutes=10)
+POLL_SECONDS = 0.5
+
+
+def names(text: str) -> list[str]:
+    """The names in a comma-separated setting."""
+    return [name.strip() for name in text.replace("，", ",").split(",") if name.strip()]
+
+
+def note(text: str) -> None:
+    print(f"{datetime.now():%H:%M:%S} {text}", flush=True)
+
+
+def squeezed(text: str) -> str:
+    return "".join(text.split()).casefold()
+
+
+async def happens(event: asyncio.Event, seconds: float) -> bool:
+    """Whether the event is set within this time."""
+    try:
+        async with asyncio.timeout(seconds):
+            await event.wait()
+        return True
+    except TimeoutError:
+        return False
+
+
+class Companion:
+    """Reads the log at all times. Listens and looks only while the key is held, and presses nothing itself."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        journal: Journal,
+        http: httpx.AsyncClient,
+        desktop,
+        speaker: Speaker,
+        captions: Captions | None,
+    ) -> None:
+        self.settings, self.journal, self.http = settings, journal, http
+        # companion.macos: the app in front, and a picture of its window.
+        self.desktop = desktop
+        self.speaker, self.show, self.captions = speaker, speaker.show, captions
+        self.adviser = Adviser(http, settings)
+        self.apps = [squeezed(name) for name in names(settings.companion_apps)]
+        self.now = datetime.now
+        self.log: Path | None = None
+        self.log_error = ""
+        # The latest sound, and the sound of the question while the key is held. No other sound is kept.
+        self.earlier: collections.deque[bytes] = collections.deque(
+            maxlen=EARLIER_FRAMES
+        )
+        self.recording: list[bytes] | None = None
+        self.released = asyncio.Event()
+        self.question: asyncio.Task[None] | None = None
+        self.recent: collections.deque[tuple[datetime, Exchange]] = collections.deque(
+            maxlen=RECENT_QUESTIONS
+        )
+
+    def hear(self, pcm: bytes) -> None:
+        self.earlier.append(pcm)
+        if self.recording is not None:
+            self.recording.append(pcm)
+
+    def press(self) -> None:
+        """The key went down: the companion falls silent, whatever comes next."""
+        was_speaking = self.speaker.busy
+        self.speaker.stop()
+        if self.question is not None:
+            self.question.cancel()
+        # The companion's own voice is no part of the question.
+        self.recording = [] if was_speaking else list(self.earlier)
+        self.released = asyncio.Event()
+        self.question = asyncio.create_task(self.ask(self.recording, self.released))
+
+    def release(self) -> None:
+        self.released.set()
+
+    async def ask(self, recording: list[bytes], released: asyncio.Event) -> None:
+        """One question, from the held key to the last sentence of the answer."""
+        tapped = await happens(released, TAP_SECONDS)
+        process, app = self.desktop.front_app()
+        if tapped or not any(name in squeezed(app) for name in self.apps):
+            if not tapped:
+                note(f"没有理会按键：前台是 {app}，不是游戏")
+            self.recording = None
+            return
+        question = Question(self.now())
+        self.show("在听……")
+        look = asyncio.create_task(self.look(process))
+        await happens(released, LONGEST_HOLD_SECONDS)
+        released_at = time.perf_counter()
+        try:
+            await asyncio.sleep(TAIL_SECONDS)
+            self.recording = None
+            async with asyncio.timeout(ANSWER_SECONDS):
+                await self.answer(question, recording, look, released_at)
+        # The player is in the middle of a game: whatever went wrong is told, and the next question gets its chance.
+        except Exception as error:
+            question.status = "failed"
+            stage = "模型" if question.question else "语音识别"
+            note(f"{stage}出错：{error!r}")
+            self.speaker.say(f"{stage}出错了，这次没能回答。")
+        finally:
+            self.journal.add_question(question)
+            note(
+                f"问（{question.status}）：{question.question} | 答：{question.answer} | "
+                f"松手后 {question.heard_ms} 毫秒听完，{question.first_ms} 毫秒开口"
+            )
+
+    async def answer(
+        self,
+        question: Question,
+        recording: list[bytes],
+        look: asyncio.Task[Shot | None],
+        released_at: float,
+    ) -> None:
+        def elapsed_ms() -> int:
+            return round((time.perf_counter() - released_at) * 1000)
+
+        if max(map(loudness, recording), default=0) < SILENT_RMS:
+            question.status = "unheard"
+            self.speaker.say("没听到声音，请检查麦克风。")
+            return
+        question.question = await recognize(
+            self.http,
+            self.settings.asr_base_url,
+            self.settings.asr_model,
+            self.settings.companion_vocabulary,
+            b"".join(recording),
+        )
+        question.heard_ms = elapsed_ms()
+        if not question.question:
+            question.status = "unheard"
+            self.speaker.say("没听清，请按住再说一次。")
+            return
+        self.show(f"你：{question.question}")
+        shot = await look
+        question.picture = shot is not None
+        now = self.now()
+        pieces = self.adviser.ask(
+            with_facts(question.question, self.journal.situation(now), shot),
+            shot or (),
+            [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
+        )
+        async for sentence in sentences(pieces):
+            question.first_ms = question.first_ms or elapsed_ms()
+            question.answer += sentence
+            self.speaker.say(sentence, question.answer)
+        if not question.answer:
+            raise RuntimeError("the reply was empty")
+        question.status = "answered"
+        self.recent.append((now, Exchange(question.question, question.answer)))
+
+    async def look(self, process: int) -> Shot | None:
+        """The one picture that goes with a held key: the game's window, and nothing else of the screen."""
+        try:
+            picture = await asyncio.to_thread(self.desktop.capture, process)
+            shot = await asyncio.to_thread(prepare, picture.jpeg, picture.pointer)
+            if self.captions is not None:
+                self.captions.place(picture.frame)
+            if self.settings.dump_dir:
+                save(shot, Path(self.settings.dump_dir))
+            return shot
+        # A question without a picture can still be answered.
+        except Exception as error:
+            note(f"截图出错：{error!r}")
+            return None
+
+    def microphone_changed(self, active: bool, message: str) -> None:
+        if active:
+            key = KEYS[self.settings.companion_key].label
+            note(f"就绪：游戏里按住 {key} 说话，松开等回答，轻按一下让它闭嘴")
+            self.speaker.say("副驾驶就绪。")
+        elif message:
+            note(f"麦克风断开，稍后重试：{message}")
+            self.show(f"麦克风断开：{message}")
+
+    async def follow_log(self) -> None:
+        while True:
+            self.read_log()
+            await asyncio.sleep(POLL_SECONDS)
+
+    def read_log(self) -> None:
+        """Takes in what the game has written, and announces a new map."""
+        problem = ""
+        try:
+            path = find_log(self.settings.companion_log)
+            if path is None:
+                problem = "找不到 Client.txt，等游戏写日志"
+            else:
+                news = self.journal.read_log(path)
+        except (OSError, sqlite3.Error) as error:
+            problem = f"读日志出错：{error!r}"
+        if problem:
+            if problem != self.log_error:
+                note(problem)
+            self.log_error = problem
+            return
+        self.log_error = ""
+        if path != self.log:
+            # Everything up to here is history.
+            self.log = path
+            note(f"日志：{path}")
+        elif news.runs:
+            self.announce(news.runs[-1])
+
+    def announce(self, run_id: int) -> None:
+        run = self.journal.run(run_id)
+        if run["kind"] != "map":
+            return
+        session = self.journal.session(self.now())
+        count = sum(run["kind"] == "map" for run in session)
+        text = f"第 {count} 张，{run['area_name']}。"
+        times, deaths = self.journal.record(run)
+        if deaths:
+            text += f"以前打过 {times} 次，死过 {deaths} 次。"
+        note(text)
+        asking = self.question is not None and not self.question.done()
+        if self.settings.companion_announce and not asking:
+            self.speaker.say(text)
+
+
+def save(shot: Shot, folder: Path) -> None:
+    """Keeps the pictures as the model gets them."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for part, jpeg in shot._asdict().items():
+        (folder / f"{datetime.now():%Y%m%d-%H%M%S}-{part}.jpg").write_bytes(jpeg)
+
+
+def speech_command(settings: Settings) -> list[str]:
+    """The macOS program that reads its input aloud, with the voice to use. Empty when nothing is to be said."""
+    if not settings.companion_speech or shutil.which("say") is None:
+        return []
+    voice = settings.companion_voice
+    if not voice:
+        listing = subprocess.run(
+            ["say", "-v", "?"], capture_output=True, encoding="utf-8", timeout=10
+        ).stdout
+        voice = mandarin_voice(listing)
+    command = ["say"]
+    if voice:
+        command += ["-v", voice]
+    if settings.companion_rate:
+        command += ["-r", str(settings.companion_rate)]
+    return command
+
+
+async def run(settings: Settings) -> None:
+    """The companion, until it is stopped."""
+    # Only a Mac has what this module needs.
+    from companion import macos
+
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    key = KEYS[settings.companion_key]
+    for permission in macos.missing_permissions(key):
+        note(
+            f"缺少权限：{permission}。在 系统设置 → 隐私与安全性 里允许终端，然后重启终端。"
+        )
+    journal = Journal(DATABASE, names(settings.companion_character))
+    captions = Captions(macos.main_display()) if settings.status_bar else None
+    async with httpx.AsyncClient(timeout=ANSWER_SECONDS) as http:
+        speaker = Speaker(
+            speech_command(settings), captions.show if captions else lambda text: None
+        )
+        companion = Companion(settings, journal, http, macos, speaker, captions)
+        microphone = Microphone(companion.hear, companion.microphone_changed)
+        note("正在读游戏日志，第一次可能要十几秒")
+        companion.read_log()
+        listener = macos.KeyListener(
+            key,
+            lambda: loop.call_soon_threadsafe(companion.press),
+            lambda: loop.call_soon_threadsafe(companion.release),
+        )
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(microphone.keep_open())
+                tasks.create_task(companion.follow_log())
+        finally:
+            listener.stop()
+            speaker.stop()
+            if companion.question is not None:
+                companion.question.cancel()
+                await asyncio.gather(companion.question, return_exceptions=True)
+            if captions is not None:
+                await asyncio.to_thread(captions.close)
+            journal.close()
