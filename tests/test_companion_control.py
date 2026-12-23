@@ -13,13 +13,18 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import app, control
+from companion import app, control, landmarks
 from companion.app import Companion
 from companion.journal import Journal, Question
 from gateway.config import Settings
 from PIL import Image
 
 FRAME = (100.0, 200.0, 800.0, 600.0)
+@pytest.fixture(autouse=True)
+def isolate_landmarks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
+
+
 GAME = (501, "Path of Exile com.GGG.PathOfExile")
 LOUD = (1500).to_bytes(2, "little") * 2048
 
@@ -315,3 +320,16 @@ def test_control_stops_when_the_game_is_no_longer_in_front(
     assert called == []
     assert question.status == "answered"
     assert question.answer == "游戏不在前台或窗口已关闭，已停止操作。"
+
+
+def test_remember_command_saves_the_hovered_crop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = Model([], transcript="记住这个是仓库")
+    companion, _, speaker = make_companion(tmp_path, model)
+    question = run_answer(companion, model)
+    assert (tmp_path / "landmarks" / "stash.png").exists()
+    assert (tmp_path / "landmarks" / "stash.json").exists()
+    assert model.questions == []
+    assert speaker.said == ["记住了，这是仓库。"]
+    assert question.status == "answered"

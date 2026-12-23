@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import control
+from companion import control, landmarks
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
@@ -169,7 +169,9 @@ class Companion:
         self,
         question: Question,
         recording: list[bytes],
-        look: asyncio.Task[tuple[Shot, tuple[float, float, float, float]] | None],
+        look: asyncio.Task[
+            tuple[Shot, tuple[float, float, float, float], object] | None
+        ],
         released_at: float,
         process: int,
     ) -> None:
@@ -197,8 +199,21 @@ class Companion:
         shot = looked[0] if looked is not None else None
         question.picture = shot is not None
         now = self.now()
+        if looked is not None and (name := landmarks.parse_remember(question.question)):
+            saved = await asyncio.to_thread(
+                landmarks.remember, name, looked[2].jpeg, looked[2].pointer
+            )
+            text = f"记住了，这是{saved.label}。"
+            note(f"记住物体：{saved.label} -> {saved.crop}")
+            question.answer = text
+            question.status = "answered"
+            self.speaker.say(text, text)
+            self.recent.append((now, Exchange(question.question, text)))
+            return
         if self.settings.companion_control and looked is not None:
-            await self.control(question, shot, looked[1], process, now, elapsed_ms)
+            await self.control(
+                question, shot, looked[1], looked[2], process, now, elapsed_ms
+            )
         else:
             await self.respond(
                 question,
@@ -206,6 +221,7 @@ class Companion:
                 now,
                 elapsed_ms,
                 SYSTEM_PROMPT + "\n" + READ_ONLY_RULE,
+                picture=looked[2] if looked is not None else None,
             )
 
     async def respond(
@@ -215,9 +231,16 @@ class Companion:
         now: datetime,
         elapsed_ms,
         system: str,
+        picture=None,
     ) -> None:
+        extra = ""
+        if picture is not None:
+            matches = await asyncio.to_thread(landmarks.match_all, picture.jpeg)
+            if matches and shot is not None:
+                shot = await asyncio.to_thread(landmarks.annotate, shot, matches)
+            extra = landmarks.hint(matches)
         pieces = self.adviser.ask(
-            with_facts(question.question, self.journal.situation(now), shot),
+            with_facts(question.question, self.journal.situation(now), shot) + extra,
             shot or (),
             [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
             system=system,
@@ -236,6 +259,7 @@ class Companion:
         question: Question,
         shot: Shot,
         frame: tuple[float, float, float, float],
+        picture,
         process: int,
         now: datetime,
         elapsed_ms,
@@ -251,10 +275,17 @@ class Companion:
                     if history
                     else ""
                 )
+                matches = await asyncio.to_thread(landmarks.match_all, picture.jpeg)
+                marked = (
+                    await asyncio.to_thread(landmarks.annotate, shot, matches)
+                    if matches
+                    else shot
+                )
                 pieces = self.adviser.ask(
-                    with_facts(question.question, self.journal.situation(now), shot)
+                    with_facts(question.question, self.journal.situation(now), marked)
+                    + landmarks.hint(matches)
                     + extra,
-                    shot or (),
+                    marked or (),
                     [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
                     system=control.CONTROL_PROMPT,
                 )
@@ -297,7 +328,7 @@ class Companion:
                     aborted = "找不到游戏窗口，已停止操作。"
                     note(aborted)
                     break
-                shot, frame = fresh
+                shot, frame, picture = fresh
             else:
                 await self.speak_answer(question, "这一轮操作先到这里。", now, elapsed_ms)
                 return
@@ -327,7 +358,7 @@ class Companion:
 
     async def look(
         self, process: int
-    ) -> tuple[Shot, tuple[float, float, float, float]] | None:
+    ) -> tuple[Shot, tuple[float, float, float, float], object] | None:
         """The one picture that goes with a held key: the game's window, and nothing else of the screen."""
         try:
             picture = await asyncio.to_thread(self.desktop.capture, process)
@@ -336,7 +367,7 @@ class Companion:
                 self.captions.place(picture.frame)
             if self.settings.dump_dir:
                 save(shot, Path(self.settings.dump_dir))
-            return shot, picture.frame
+            return shot, picture.frame, picture
         # A question without a picture can still be answered.
         except Exception as error:
             note(f"截图出错：{error!r}")

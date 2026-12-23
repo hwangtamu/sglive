@@ -10,7 +10,7 @@
 
    ```bash
    python3 -m venv .venv
-   .venv/bin/pip install httpx "pydantic>=2.7" pyyaml websockets pillow anthropic \
+   .venv/bin/pip install httpx "pydantic>=2.7" pyyaml websockets pillow anthropic opencv-python-headless \
      pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ScreenCaptureKit
    xcode-select --install   # 麦克风组件第一次用时要编译
    ```
@@ -41,6 +41,7 @@
 - **让它闭嘴：** 轻按一下。再次按住提问也会打断它。
 - **进新图：** 它报“第几张、图名”。这张图以前死过，会多说一句。
 - **让它操作：** 直接说“帮我点传送门进下一张图”“捡地上的东西”“喝药”等。模型会返回动作行（`click`、`key`、`hold`、`type` 等），程序执行后重新截图继续，直到它用 `done` 回答；每轮最多 `companion_max_steps` 步。轻按一下键可随时打断。
+- **教它记住东西的外形：** 把鼠标停在仓库等物体上，按住键说“记住这个是仓库”（或 “remember this as stash”）。程序会保存指针周围的一块截图，之后每次截图都用模板匹配找出它，画出红框并把中心坐标告诉模型；以后说“打开仓库”它就能自己找到。窗口大小或分辨率改变后需要重新教一次。
 
 可以问：“这个词缀能打吗”“这件值得捡吗”“刷了几张了，平均多久”“上一张死了几次”。
 
@@ -94,7 +95,7 @@
 
 - **声音：** 麦克风一直开着（菜单栏有橙色圆点），但只用你按住键时的那段（前后各多留不到半秒），其余马上丢弃。识别在本机完成，不保存录音。
 - **画面：** 只截游戏窗口；提问时截一次，执行动作后再截一张继续判断。平时不存图，自检会在 `results/companion/check` 留下一次的截图。截图和问题发给 `sglive.yaml` 里的模型服务，和网关用的是同一个。地址以 `http://` 开头又不在本机时，传输不加密。
-- **文字：** 战绩和问答存在本机的 `results/companion/poe1.sqlite3`，日志在 `logs/companion.log`。
+- **文字：** 战绩和问答存在本机的 `results/companion/poe1.sqlite3`，日志在 `logs/companion.log`。教它记住的物体截图存在 `results/companion/landmarks/`。
 
 ## 还没在真机上验证的
 
