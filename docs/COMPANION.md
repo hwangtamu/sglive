@@ -93,12 +93,6 @@
 - **画面：** 每次按住只截一次，而且只截游戏窗口。平时不存图，自检会在 `results/companion/check` 留下一次的截图。截图和问题发给 `sglive.yaml` 里的模型服务，和网关用的是同一个。地址以 `http://` 开头又不在本机时，传输不加密。
 - **文字：** 战绩和问答存在本机的 `results/companion/poe1.sqlite3`，日志在 `logs/companion.log`。
 
-## 游戏规则
-
-按社区转述的 GGG 规定设计：日志可以持续读，但你要知情；读屏要你手动按键，一次按键只读一次；程序不能替你操作。`tests/test_companion_session.py` 会检查这个程序没有加载任何能发送键鼠的代码。
-
-守规则也不等于零风险，GGG 不保证任何工具以后一直被允许。以[官方文档](https://www.pathofexile.com/developer/docs)为准。
-
 ## 还没在真机上验证的
 
 开发环境是 Linux，Mac 的按键、截图、字幕、朗读和麦克风都是用替身测的，日志是按公开的真实格式造的。模型能不能看清 PoE 的小字也没测过。`./start.sh companion check` 就是用来补这一步的。

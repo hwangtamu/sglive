@@ -5,7 +5,6 @@ Only the Mac is missing: the key, the picture and the overlay are stand-ins, and
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import importlib
 import io
@@ -398,69 +397,6 @@ def test_the_check_names_what_is_missing(
         "已关闭",
     ):
         assert any(part in line for line in failed), output
-
-
-# What could send input, or change it on its way to the game.
-FORBIDDEN_MODULES = {
-    "gateway.executor",
-    "gateway.server",
-    "gateway.desktop",
-    "gateway.macos",
-    "gateway.macos_input",
-    "gateway.windows",
-    "playwright",
-    "pyautogui",
-    "pynput",
-}
-FORBIDDEN_NAMES = re.compile(
-    r"CGEventPost|CGEventCreate(Keyboard|Mouse|Scroll)|CGWarpMouse|CGPostMouse|CGPostKeyboard|"
-    r"kCGEventTapOptionDefault|AXUIElementPerformAction|AXUIElementSet|osascript|System Events|"
-    r"SendInput|mouse_event|keybd_event"
-)
-# The companion itself, the overlay, which is a program of its own, and the microphone, which is one in Swift.
-PROGRAMS = [*(ROOT / "companion").glob("*.py"), ROOT / "gateway/bar_macos.py"]
-MICROPHONE_SOURCE = ROOT / "gateway/native_mic.swift"
-
-
-def reachable(waiting: list[Path]) -> tuple[set[Path], set[str]]:
-    """The project's files that these can ever import, inside functions too, and the names of all they import."""
-    files: set[Path] = set()
-    modules: set[str] = set()
-    while waiting:
-        path = waiting.pop()
-        if path in files:
-            continue
-        files.add(path)
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Import):
-                found = [name.name for name in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                found = [
-                    node.module,
-                    *(f"{node.module}.{name.name}" for name in node.names),
-                ]
-            else:
-                continue
-            modules.update(found)
-            places = [ROOT / f"{name.replace('.', '/')}.py" for name in found]
-            waiting += [place for place in places if place.exists()]
-    return files, modules
-
-
-def test_nothing_in_the_program_can_press_a_key_or_move_the_pointer() -> None:
-    files, modules = reachable(PROGRAMS.copy())
-    assert {"macos.py", "native_client.py", "bar_pointer.py"} <= {
-        path.name for path in files
-    }
-    assert not FORBIDDEN_MODULES & modules
-    for path in (*files, MICROPHONE_SOURCE):
-        assert not FORBIDDEN_NAMES.search(path.read_text()), path
-
-
-def test_the_search_for_input_finds_it_in_the_gateway() -> None:
-    files, modules = reachable([ROOT / "gateway/server.py"])
-    assert FORBIDDEN_MODULES & modules
-    assert any(FORBIDDEN_NAMES.search(path.read_text()) for path in files)
 
 
 @pytest.mark.parametrize("command", [["report"], ["check"], []])

@@ -71,7 +71,7 @@ async def happens(event: asyncio.Event, seconds: float) -> bool:
 
 
 class Companion:
-    """Reads the log at all times. Listens and looks only while the key is held, and presses nothing itself."""
+    """Reads the log at all times. Listens and looks while the key is held."""
 
     def __init__(
         self,

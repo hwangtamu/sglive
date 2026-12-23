@@ -134,7 +134,7 @@ To run checks without model services, install `pytest` and run `python -m pytest
 
 ## Path of Exile co-pilot
 
-`./start.sh companion` starts a separate program for playing Path of Exile 1 on a Mac. You play, and it cannot send any input. Hold a key (`--companion-key`, right Option by default) to ask by voice: it takes one picture of the game's window and reads its answer aloud. The rest of the time it only reads the game's log, from which it counts your maps, their time and your deaths. `./start.sh companion check` tries the permissions, the microphone, the model and the capture; `./start.sh companion report` sums up the last session. Stop the gateway first, because it can operate the computer. The program answers in Chinese. Setup, settings, privacy and the game's rules: [docs/COMPANION.md](docs/COMPANION.md) (Chinese).
+`./start.sh companion` starts a separate program for playing Path of Exile 1 on a Mac. Hold a key (`--companion-key`, right Option by default) to ask by voice: it takes one picture of the game's window and reads its answer aloud. The rest of the time it only reads the game's log, from which it counts your maps, their time and your deaths. `./start.sh companion check` tries the permissions, the microphone, the model and the capture; `./start.sh companion report` sums up the last session. Stop the gateway first, because it can operate the computer. The program answers in Chinese. Setup, settings and privacy: [docs/COMPANION.md](docs/COMPANION.md) (Chinese).
 
 ## How it works
 
