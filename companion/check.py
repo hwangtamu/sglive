@@ -174,6 +174,8 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
 async def check(settings: Settings) -> None:
     check_log(settings)
     missing = macos.missing_permissions(KEYS[settings.companion_key])
+    if settings.companion_control:
+        missing += macos.missing_control_permission()
     result(not missing, f"权限：{'缺 ' + '、'.join(missing) if missing else '齐了'}")
     if missing:
         ask("在 系统设置 → 隐私与安全性 里允许终端，然后重启终端再来")

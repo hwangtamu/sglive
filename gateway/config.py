@@ -186,6 +186,12 @@ class Settings(BaseModel):
     companion_announce: bool = option(
         True, "companion", "say the number and the name of each new map"
     )
+    companion_control: bool = option(
+        False, "companion", "let the companion send mouse and keyboard input to the game"
+    )
+    companion_max_steps: int = option(
+        8, "companion", "most screenshot-and-action rounds for one request", ge=1
+    )
 
     dump_dir: str | None = option(
         None, "debug", "folder for screenshots and the action log"

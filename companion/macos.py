@@ -45,6 +45,14 @@ def missing_permissions(key: Key) -> list[str]:
     return missing
 
 
+def missing_control_permission() -> list[str]:
+    """Sending mouse and keyboard events needs Accessibility."""
+    if Q.CGPreflightPostEventAccess():
+        return []
+    Q.CGRequestPostEventAccess()
+    return ["辅助功能"]
+
+
 class KeyListener:
     """Watches one key on a run loop of its own. The game still gets every event, unchanged."""
 

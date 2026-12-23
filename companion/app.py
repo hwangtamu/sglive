@@ -13,7 +13,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion.answer import Adviser, Exchange, sentences, with_facts
+from companion import control
+from companion.answer import (
+    READ_ONLY_RULE,
+    SYSTEM_PROMPT,
+    Adviser,
+    Exchange,
+    sentences,
+    with_facts,
+)
 from companion.captions import Captions
 from companion.journal import Journal, Question
 from companion.keys import KEYS
@@ -139,7 +147,7 @@ class Companion:
             await asyncio.sleep(TAIL_SECONDS)
             self.recording = None
             async with asyncio.timeout(ANSWER_SECONDS):
-                await self.answer(question, recording, look, released_at)
+                await self.answer(question, recording, look, released_at, process)
         # The player is in the middle of a game: whatever went wrong is told, and the next question gets its chance.
         except Exception as error:
             question.status = "failed"
@@ -157,8 +165,9 @@ class Companion:
         self,
         question: Question,
         recording: list[bytes],
-        look: asyncio.Task[Shot | None],
+        look: asyncio.Task[tuple[Shot, tuple[float, float, float, float]] | None],
         released_at: float,
+        process: int,
     ) -> None:
         def elapsed_ms() -> int:
             return round((time.perf_counter() - released_at) * 1000)
@@ -180,13 +189,34 @@ class Companion:
             self.speaker.say("没听清，请按住再说一次。")
             return
         self.show(f"你：{question.question}")
-        shot = await look
+        looked = await look
+        shot = looked[0] if looked is not None else None
         question.picture = shot is not None
         now = self.now()
+        if self.settings.companion_control and looked is not None:
+            await self.control(question, shot, looked[1], process, now, elapsed_ms)
+        else:
+            await self.respond(
+                question,
+                shot,
+                now,
+                elapsed_ms,
+                SYSTEM_PROMPT + "\n" + READ_ONLY_RULE,
+            )
+
+    async def respond(
+        self,
+        question: Question,
+        shot: Shot | None,
+        now: datetime,
+        elapsed_ms,
+        system: str,
+    ) -> None:
         pieces = self.adviser.ask(
             with_facts(question.question, self.journal.situation(now), shot),
             shot or (),
             [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
+            system=system,
         )
         async for sentence in sentences(pieces):
             question.first_ms = question.first_ms or elapsed_ms()
@@ -197,7 +227,76 @@ class Companion:
         question.status = "answered"
         self.recent.append((now, Exchange(question.question, question.answer)))
 
-    async def look(self, process: int) -> Shot | None:
+    async def control(
+        self,
+        question: Question,
+        shot: Shot,
+        frame: tuple[float, float, float, float],
+        process: int,
+        now: datetime,
+        elapsed_ms,
+    ) -> None:
+        """Runs action lines and looks again, until the model answers or the step cap is reached."""
+        history: list[str] = []
+        for _ in range(self.settings.companion_max_steps):
+            extra = (
+                "\n\n你已经执行过的动作：\n" + "\n".join(history[-16:])
+                if history
+                else ""
+            )
+            pieces = self.adviser.ask(
+                with_facts(question.question, self.journal.situation(now), shot) + extra,
+                shot or (),
+                [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
+                system=control.CONTROL_PROMPT,
+            )
+            reply = "".join([piece async for piece in pieces])
+            actions, plain = control.parse(reply)
+            if not actions:
+                await self.speak_answer(question, plain or reply, now, elapsed_ms)
+                return
+            finished: str | None = None
+            for action in actions:
+                if action.name == "done":
+                    finished = action.args or plain or "好了。"
+                    break
+                try:
+                    await control.perform(action, frame)
+                    history.append(f"{action.line} -> 已执行")
+                except Exception as error:
+                    history.append(f"{action.line} -> 失败：{error}")
+                    break
+            if finished is not None:
+                await self.speak_answer(question, finished, now, elapsed_ms)
+                return
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            fresh = await self.look(process)
+            if fresh is None:
+                await self.speak_answer(
+                    question, plain or "操作做完了，但截图失败了。", now, elapsed_ms
+                )
+                return
+            shot, frame = fresh
+        await self.speak_answer(question, "这一轮操作先到这里。", now, elapsed_ms)
+
+    async def speak_answer(
+        self, question: Question, text: str, now: datetime, elapsed_ms
+    ) -> None:
+        async def pieces():
+            yield text
+
+        async for sentence in sentences(pieces()):
+            question.first_ms = question.first_ms or elapsed_ms()
+            question.answer += sentence
+            self.speaker.say(sentence, question.answer)
+        if not question.answer:
+            raise RuntimeError("the reply was empty")
+        question.status = "answered"
+        self.recent.append((now, Exchange(question.question, question.answer)))
+
+    async def look(
+        self, process: int
+    ) -> tuple[Shot, tuple[float, float, float, float]] | None:
         """The one picture that goes with a held key: the game's window, and nothing else of the screen."""
         try:
             picture = await asyncio.to_thread(self.desktop.capture, process)
@@ -206,7 +305,7 @@ class Companion:
                 self.captions.place(picture.frame)
             if self.settings.dump_dir:
                 save(shot, Path(self.settings.dump_dir))
-            return shot
+            return shot, picture.frame
         # A question without a picture can still be answered.
         except Exception as error:
             note(f"截图出错：{error!r}")
@@ -299,7 +398,10 @@ async def run(settings: Settings) -> None:
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     key = KEYS[settings.companion_key]
-    for permission in macos.missing_permissions(key):
+    missing = macos.missing_permissions(key)
+    if settings.companion_control:
+        missing += macos.missing_control_permission()
+    for permission in missing:
         note(
             f"缺少权限：{permission}。在 系统设置 → 隐私与安全性 里允许终端，然后重启终端。"
         )

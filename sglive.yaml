@@ -10,3 +10,7 @@ memory_budget_characters: 10000
 memory_summary: true
 memory_summary_characters: 3000
 memory_notes_characters: 4000
+
+# Path of Exile companion: allow mouse/keyboard control in game
+companion_control: true
+companion_max_steps: 8
