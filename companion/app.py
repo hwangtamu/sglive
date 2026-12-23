@@ -49,6 +49,8 @@ TAIL_SECONDS = 0.3
 LONGEST_HOLD_SECONDS = 25
 # From the release of the key to the end of the reply. Nobody waits longer in a fight.
 ANSWER_SECONDS = 30
+# A control task can take several screenshot-and-action rounds.
+CONTROL_SECONDS = 180
 # What "and that one?" can refer to.
 RECENT_QUESTIONS = 4
 RECENT_AGE = timedelta(minutes=10)
@@ -146,7 +148,9 @@ class Companion:
         try:
             await asyncio.sleep(TAIL_SECONDS)
             self.recording = None
-            async with asyncio.timeout(ANSWER_SECONDS):
+            async with asyncio.timeout(
+                CONTROL_SECONDS if self.settings.companion_control else ANSWER_SECONDS
+            ):
                 await self.answer(question, recording, look, released_at, process)
         # The player is in the middle of a game: whatever went wrong is told, and the next question gets its chance.
         except Exception as error:
@@ -255,20 +259,23 @@ class Companion:
             if not actions:
                 await self.speak_answer(question, plain or reply, now, elapsed_ms)
                 return
-            finished: str | None = None
+            if len(actions) == 1 and actions[0].name == "done":
+                await self.speak_answer(
+                    question, actions[0].args or plain or "好了。", now, elapsed_ms
+                )
+                return
             for action in actions:
                 if action.name == "done":
-                    finished = action.args or plain or "好了。"
-                    break
+                    # A done written with other actions waits for a fresh screenshot.
+                    continue
                 try:
                     await control.perform(action, frame)
+                    note(f"动作：{action.line}")
                     history.append(f"{action.line} -> 已执行")
                 except Exception as error:
+                    note(f"动作失败：{action.line}：{error}")
                     history.append(f"{action.line} -> 失败：{error}")
                     break
-            if finished is not None:
-                await self.speak_answer(question, finished, now, elapsed_ms)
-                return
             await asyncio.sleep(control.SETTLE_SECONDS)
             fresh = await self.look(process)
             if fresh is None:

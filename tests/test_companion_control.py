@@ -260,3 +260,30 @@ def test_without_control_the_actions_are_not_offered(tmp_path: Path) -> None:
     system = model.questions[0]["messages"][0]["content"]
     assert "不能替玩家操作" in system and "动作行" not in system
     assert speaker.said == ["能打。"]
+
+
+def test_numbered_and_fenced_action_lines_are_still_actions() -> None:
+    actions, plain = control.parse(
+        "```\n1. click 500 500 Stash\n- `key h`\n```\ndone 好了。"
+    )
+    assert [(action.name, action.args) for action in actions] == [
+        ("click", "500 500 Stash"),
+        ("key", "h"),
+        ("done", "好了。"),
+    ]
+
+
+def test_done_written_with_actions_waits_for_a_fresh_screenshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(control, "SETTLE_SECONDS", 0.01)
+    calls = []
+    monkeypatch.setattr(control, "press_key", lambda combo: calls.append(combo))
+    model = Model(["key space\ndone 打开了。\n", "done 这次真的打开了。"])
+    companion, desktop, speaker = make_companion(tmp_path, model)
+    question = run_answer(companion, model)
+    assert calls == ["space"]
+    assert desktop.captures == [501, 501]
+    assert len(model.questions) == 2
+    assert speaker.said == ["这次真的打开了。"]
+    assert question.answer == "这次真的打开了。"
