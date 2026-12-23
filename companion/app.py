@@ -242,49 +242,73 @@ class Companion:
     ) -> None:
         """Runs action lines and looks again, until the model answers or the step cap is reached."""
         history: list[str] = []
-        for _ in range(self.settings.companion_max_steps):
-            extra = (
-                "\n\n你已经执行过的动作：\n" + "\n".join(history[-16:])
-                if history
-                else ""
-            )
-            pieces = self.adviser.ask(
-                with_facts(question.question, self.journal.situation(now), shot) + extra,
-                shot or (),
-                [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
-                system=control.CONTROL_PROMPT,
-            )
-            reply = "".join([piece async for piece in pieces])
-            actions, plain = control.parse(reply)
-            if not actions:
-                await self.speak_answer(question, plain or reply, now, elapsed_ms)
-                return
-            if len(actions) == 1 and actions[0].name == "done":
-                await self.speak_answer(
-                    question, actions[0].args or plain or "好了。", now, elapsed_ms
+        held: list[str] = []
+        aborted = ""
+        try:
+            for _ in range(self.settings.companion_max_steps):
+                extra = (
+                    "\n\n你已经执行过的动作：\n" + "\n".join(history[-16:])
+                    if history
+                    else ""
                 )
-                return
-            for action in actions:
-                if action.name == "done":
-                    # A done written with other actions waits for a fresh screenshot.
-                    continue
-                try:
-                    await control.perform(action, frame)
-                    note(f"动作：{action.line}")
-                    history.append(f"{action.line} -> 已执行")
-                except Exception as error:
-                    note(f"动作失败：{action.line}：{error}")
-                    history.append(f"{action.line} -> 失败：{error}")
+                pieces = self.adviser.ask(
+                    with_facts(question.question, self.journal.situation(now), shot)
+                    + extra,
+                    shot or (),
+                    [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
+                    system=control.CONTROL_PROMPT,
+                )
+                reply = "".join([piece async for piece in pieces])
+                note(f"模型：{reply.strip()[:300]!r}")
+                actions, plain = control.parse(reply)
+                if not actions:
+                    await self.speak_answer(question, plain or reply, now, elapsed_ms)
+                    return
+                if len(actions) == 1 and actions[0].name == "done":
+                    await self.speak_answer(
+                        question, actions[0].args or plain or "好了。", now, elapsed_ms
+                    )
+                    return
+                for action in actions:
+                    if action.name == "done":
+                        # A done written with other actions waits for a fresh screenshot.
+                        continue
+                    if self.desktop.front_app()[0] != process:
+                        aborted = "游戏不在前台或窗口已关闭，已停止操作。"
+                        break
+                    try:
+                        await control.perform(action, frame)
+                        note(f"动作：{action.line}")
+                        if action.name == "hold":
+                            held.append(action.args)
+                        elif action.name == "release" and action.args in held:
+                            held.remove(action.args)
+                        history.append(f"{action.line} -> 已执行")
+                    except Exception as error:
+                        note(f"动作失败：{action.line}：{error}")
+                        history.append(f"{action.line} -> 失败：{error}")
+                        break
+                if aborted:
+                    note(aborted)
                     break
-            await asyncio.sleep(control.SETTLE_SECONDS)
-            fresh = await self.look(process)
-            if fresh is None:
-                await self.speak_answer(
-                    question, plain or "操作做完了，但截图失败了。", now, elapsed_ms
-                )
+                await asyncio.sleep(control.SETTLE_SECONDS)
+                fresh = await self.look(process)
+                if fresh is None:
+                    aborted = "找不到游戏窗口，已停止操作。"
+                    note(aborted)
+                    break
+                shot, frame = fresh
+            else:
+                await self.speak_answer(question, "这一轮操作先到这里。", now, elapsed_ms)
                 return
-            shot, frame = fresh
-        await self.speak_answer(question, "这一轮操作先到这里。", now, elapsed_ms)
+            await self.speak_answer(question, aborted, now, elapsed_ms)
+        finally:
+            # Never leave a held key down if the request stops early.
+            for key in held:
+                try:
+                    control.key_up(key)
+                except Exception:
+                    pass
 
     async def speak_answer(
         self, question: Question, text: str, now: datetime, elapsed_ms

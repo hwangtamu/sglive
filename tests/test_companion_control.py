@@ -95,8 +95,8 @@ def test_perform_maps_points_and_calls_the_controls(monkeypatch: pytest.MonkeyPa
             "type stash",
             "move 500 500",
             "click 500 500 Enemy",
-            "rclick 0 0 Ground",
-            "double 1000 1000 Item",
+            "rclick 500 500 Ground",
+            "double 500 500 Item",
             "drag 250 750 750 250 Map",
             "scroll 3",
             "wait 0",
@@ -114,8 +114,8 @@ def test_perform_maps_points_and_calls_the_controls(monkeypatch: pytest.MonkeyPa
         ("type", "stash"),
         ("move", 500.0, 500.0),
         ("click", 500.0, 500.0, False, False),
-        ("click", 100.0, 200.0, True, False),
-        ("click", 900.0, 800.0, False, True),
+        ("click", 500.0, 500.0, True, False),
+        ("click", 500.0, 500.0, False, True),
         ("drag", 300.0, 650.0, 700.0, 350.0),
         ("scroll", 3),
     ]
@@ -287,3 +287,31 @@ def test_done_written_with_actions_waits_for_a_fresh_screenshot(
     assert len(model.questions) == 2
     assert speaker.said == ["这次真的打开了。"]
     assert question.answer == "这次真的打开了。"
+
+
+@pytest.mark.parametrize("line", ["key escape", "key esc", "key cmd+q", "key command+w"])
+def test_dangerous_keys_are_refused(line: str) -> None:
+    actions, _ = control.parse(line)
+    with pytest.raises(ValueError):
+        asyncio.run(control.perform(actions[0], FRAME))
+
+
+def test_clicks_near_the_title_bar_are_refused() -> None:
+    for line in ("click 500 20", "rclick 500 69", "drag 500 500 500 10"):
+        actions, _ = control.parse(line)
+        with pytest.raises(ValueError):
+            asyncio.run(control.perform(actions[0], FRAME))
+
+
+def test_control_stops_when_the_game_is_no_longer_in_front(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = []
+    monkeypatch.setattr(control, "press_key", lambda combo: called.append(combo))
+    model = Model(["key space\n"])
+    companion, desktop, speaker = make_companion(tmp_path, model)
+    desktop.front_app = lambda: (999, "Terminal com.apple.Terminal")
+    question = run_answer(companion, model)
+    assert called == []
+    assert question.status == "answered"
+    assert question.answer == "游戏不在前台或窗口已关闭，已停止操作。"
