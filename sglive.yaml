@@ -1,0 +1,12 @@
+executor_base_url: http://105.165.108.54:8080/v1
+executor_model: DeepSeek-V4.1-Flash
+executor_reasoning: none
+
+# Long-term memory for Path of Exile map farming
+executor_notes: true
+memory_profile: poe
+memory_recent_events: 16
+memory_budget_characters: 10000
+memory_summary: true
+memory_summary_characters: 3000
+memory_notes_characters: 4000
