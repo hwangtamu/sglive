@@ -1,0 +1,399 @@
+"""What the player wants from the Currency Exchange, in the words that a speech recognizer writes."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from companion import wishes
+from companion.wishes import CHAOS, SPECIAL, Essences, Wish
+from gateway.config import Settings
+from tests.items import KINDS, REAL
+
+DIVINE, ESSENCES = "Divine Orb", wishes.ESSENCES
+UPPER, BEST = ("Shrieking", "Deafening", SPECIAL), ("Deafening",)
+VALUED = "Deafening", SPECIAL
+
+
+def understood(text: str, **options) -> dict | None:
+    """Only what differs from a request for Chaos Orbs that says nothing else."""
+    wish = wishes.hear(text, **options)
+    plain = Wish("sell", text)
+    if wish and wish.get == CHAOS:
+        wish = wish._replace(get="")
+    return wish and {
+        name: value
+        for name, value in wish._asdict().items()
+        if value != getattr(plain, name)
+    }
+
+
+@pytest.mark.parametrize(
+    "text, wish",
+    [
+        ("把高价值精华换成混沌石", {"kinds": (ESSENCES,), "valuable": True}),
+        ("帮我去浮士德那里把高价值的精华都换成混沌石。", {"kinds": (ESSENCES,), "valuable": True}),
+        ("能不能帮我把所有的精华卖成混沌石", {"kinds": (ESSENCES,)}),
+        ("把精华卖了换神圣石", {"kinds": (ESSENCES,), "get": DIVINE}),
+        ("把尖啸以上的精华换成神圣石", {"kinds": (ESSENCES,), "essences": ((UPPER, ()),), "get": DIVINE}),
+        ("把六级以上的精华卖了", {"kinds": (ESSENCES,), "essences": ((UPPER, ()),)}),
+        ("尖啸以上的都换成混沌石", {"kinds": (ESSENCES,), "essences": ((UPPER, ()),)}),
+        ("把破空精华卖掉", {"kinds": (ESSENCES,), "essences": ((("Deafening",), ()),)}),
+        ("把咆哮和尖啸精华处理掉", {"kinds": (ESSENCES,), "essences": ((("Screaming", "Shrieking"), ()),)}),
+        ("把哀嚎以下的精华卖了", {"kinds": (ESSENCES,), "essences": ((tuple(wishes.TIERS)[:4], ()),)}),
+        ("把圣甲虫卖了", {"kinds": ("圣甲虫",)}),
+        ("换掉这些圣油", {"kinds": ("圣油",)}),
+        # Items by their names, with what the recognizer makes of them.
+        ("把 2 个神圣石换成混沌石", {"items": (DIVINE,), "amount": 2}),
+        ("把两个神圣时换成混沌时", {"items": (DIVINE,), "amount": 2}),
+        ("用两百个混沌石换神圣石", {"items": (CHAOS,), "get": DIVINE, "amount": 200}),
+        ("把混沌石换成D，留一百个", {"items": (CHAOS,), "get": DIVINE, "keep": 100}),
+        ("把Divine Orb换成Chaos Orb", {"items": (DIVINE,)}),
+        ("把后悔石和重铸石换成混沌石", {"items": ("Orb of Scouring", "Orb of Regret")}),
+        # How many stay, and what a single one has to bring.
+        ("每种精华留五个，剩下的卖成混沌石", {"kinds": (ESSENCES,), "keep": 5}),
+        ("单价两个混沌石以上的精华都卖了", {"kinds": (ESSENCES,), "least": 2}),
+        ("把单价 3c 以上的圣甲虫换成混沌", {"kinds": ("圣甲虫",), "least": 3}),
+        ("单价超过十二个混沌石的圣甲虫卖掉", {"kinds": ("圣甲虫",), "least": 12}),
+        ("直接把精华换成混沌石", {"kinds": (ESSENCES,), "at_once": True}),
+        ("把精华换成混沌石，不用问", {"kinds": (ESSENCES,), "at_once": True}),
+        ("亏也把精华卖了", {"kinds": (ESSENCES,), "any_price": True}),
+        # What no rule knows is kept for the model.
+        ("把圣甲虫卖了，裂隙的留着", {"kinds": ("圣甲虫",), "rest": "裂隙留着"}),
+        # The essences by what they are of, as their Chinese names say it.
+        ("把憎恨和悲痛精华换成混沌石", {"kinds": (ESSENCES,), "essences": (((), ("Hatred", "Woe")),)}),
+        ("把憎恨换成混沌石", {"kinds": (ESSENCES,), "essences": (((), ("Hatred",)),)}),
+        ("把五个高价值的憎恨换成混沌石", {"kinds": (ESSENCES,), "essences": (((), ("Hatred",)),), "amount": 5, "valuable": True}),
+        ("把憎恨之破空精华换成混沌石", {"kinds": (ESSENCES,), "essences": ((BEST, ("Hatred",)),)}),
+        ("破空憎恨和尖啸悲痛换成混沌石", {"kinds": (ESSENCES,), "essences": ((BEST, ("Hatred",)), (("Shrieking",), ("Woe",)))}),
+        ("把憎恨之破空、悲痛之尖啸换成混沌石", {"kinds": (ESSENCES,), "essences": ((BEST, ("Hatred",)), (("Shrieking",), ("Woe",)))}),
+        ("破空的憎恨和悲痛精华都卖了", {"kinds": (ESSENCES,), "essences": ((BEST, ("Hatred", "Woe")),)}),
+        ("尖啸和破空的憎恨都卖了", {"kinds": (ESSENCES,), "essences": ((UPPER[:2], ("Hatred",)),)}),
+        ("憎恨和破空悲痛精华都卖了", {"kinds": (ESSENCES,), "essences": (((), ("Hatred",)), (BEST, ("Woe",)))}),
+        ("把破空精华和憎恨精华换成混沌石", {"kinds": (ESSENCES,), "essences": ((BEST, ()), ((), ("Hatred",)))}),
+        ("把破空和极恐精华换成混沌石", {"kinds": (ESSENCES,), "essences": (((), ("Horror",)), (BEST, ()))}),
+        ("把没有等级的精华换成混沌石", {"kinds": (ESSENCES,), "essences": (((SPECIAL,), ()),)}),
+        ("把特殊的极恐精华换成混沌石", {"kinds": (ESSENCES,), "essences": (((), ("Horror",)),)}),
+        ("把啼泣精华卖了", {"kinds": (ESSENCES,), "essences": ((("Weeping",), ()),)}),
+        # These are other items, which only the model knows.
+        ("把凡人的愤怒换成混沌石", {"rest": "凡人愤怒"}),
+        ("把贪婪圣甲虫换成混沌石", {"kinds": ("圣甲虫",), "rest": "贪婪"}),
+        ("把精华圣甲虫换成混沌石", {"kinds": ("圣甲虫",), "rest": "精"}),
+        # A piece of an orb is no orb, and there is one whose name ends like that of another.
+        ("把崇高石碎片换成混沌石", {"items": ("Exalted Shard",)}),
+        ("把混沌碎片和混沌石换成神圣石", {"items": ("Chaos Shard", CHAOS), "get": DIVINE}),
+        ("把高阶点金石换成混沌石", {"items": ("Orb of Binding",)}),
+        ("把点金石换成高阶点金石", {"items": ("Orb of Alchemy",), "get": "Orb of Binding"}),
+        ("把裂隙碎片换成混沌石", {"rest": "裂隙碎片"}),
+        ("把精华换成无瑕之石吧", {"kinds": (ESSENCES,), "called": "无瑕之石"}),
+        ("把精华换成钱", {"kinds": (ESSENCES,)}),
+        # Several kinds, and what is not to be given.
+        ("把精华、圣甲虫和化石都换成神圣石", {"kinds": (ESSENCES, "圣甲虫", "化石"), "get": DIVINE}),
+        ("把精华和圣甲虫分别换成混沌石", {"kinds": (ESSENCES, "圣甲虫")}),
+        ("把圣甲虫和尖啸精华换成混沌石", {"kinds": (ESSENCES, "圣甲虫"), "essences": ((("Shrieking",), ()),)}),
+        ("把神圣石和憎恨精华换成混沌石", {"items": (DIVINE,), "kinds": (ESSENCES,), "essences": (((), ("Hatred",)),)}),
+        ("不换精华了，把圣甲虫换成混沌石", {"kinds": ("圣甲虫",), "without": (ESSENCES,)}),
+        ("精华换成神圣石圣甲虫别动", {"kinds": (ESSENCES,), "without": ("圣甲虫",), "get": DIVINE}),
+        ("精华全换成混沌石，咆哮精华别卖", {"kinds": (ESSENCES,), "without": ((("Screaming",), ()),)}),
+        ("把精华换成混沌石，哀嚎以下的留着", {"kinds": (ESSENCES,), "without": ((tuple(wishes.TIERS)[:4], ()),)}),
+        ("除了咆哮精华都换成混沌石", {"kinds": (ESSENCES,), "without": ((("Screaming",), ()),)}),
+        ("除了神圣石和圣甲虫都换成混沌石", {"without": (DIVINE, "圣甲虫")}),
+        ("除了憎恨的精华都换成混沌石", {"kinds": (ESSENCES,), "without": (((), ("Hatred",)),)}),
+        ("憎恨以外的精华都卖了", {"kinds": (ESSENCES,), "without": (((), ("Hatred",)),)}),
+        ("除憎恨外的精华都卖了", {"kinds": (ESSENCES,), "without": (((), ("Hatred",)),)}),
+        ("精华全换成混沌石破空憎恨留着", {"kinds": (ESSENCES,), "without": ((BEST, ("Hatred",)),)}),
+        ("把精华换成混沌石但是去掉憎恨的", {"kinds": (ESSENCES,), "without": (((), ("Hatred",)),)}),
+        ("都换成混沌石，破空的别卖", {"kinds": (ESSENCES,), "without": ((BEST, ()),)}),
+        # These are not all of the scarabs.
+        ("把精华换成混沌石，裂隙圣甲虫别卖", {"kinds": (ESSENCES,), "rest": "裂隙"}),
+        ("把精华换成混沌石，精华圣甲虫别卖", {"kinds": (ESSENCES,), "rest": "精"}),
+        ("只卖破空精华，其他精华别动", {"kinds": (ESSENCES,), "essences": ((("Deafening",), ()),)}),
+        ("神圣石留下五个，其他的换成混沌石", {"items": (DIVINE,), "keep": 5}),
+        # How many are wanted.
+        ("用混沌石换十个神圣石", {"items": (CHAOS,), "get": DIVINE, "enough": 10}),
+        ("把 2 个神圣石换成 300 个混沌石", {"items": (DIVINE,), "amount": 2, "enough": 300}),
+        ("把圣甲虫换成十个无瑕之石", {"kinds": ("圣甲虫",), "called": "无瑕之石", "enough": 10}),
+        ("把一半混沌石换成神圣石", {"items": (CHAOS,), "get": DIVINE, "half": True}),
+        ("把精华换成混沌石，每种留一半", {"kinds": (ESSENCES,), "half": True}),
+        ("把精华换成一些混沌石", {"kinds": (ESSENCES,)}),
+        ("精华有多少卖多少，换成混沌石", {"kinds": (ESSENCES,)}),
+        ("把几个神圣石换成混沌石", {"items": (DIVINE,), "rest": "几个"}),
+        # This is no amount.
+        ("在浮士德那里把第二个卖掉", {"rest": "第二个"}),
+        ("把不值钱的精华换成混沌石", {"kinds": (ESSENCES,), "rest": "不值钱"}),
+        ("帮我批量兑换通货", {}),
+        # What is taken to Faustus is not fetched from there.
+        (
+            "帮我把仓库里的高价值精华全部拿去浮士德那里换成混沌石",
+            {"kinds": (ESSENCES,), "valuable": True},
+        ),
+        ("拿出精华去浮士德那里换点混沌石", {"kinds": (ESSENCES,)}),
+        ("从仓库里取出精华，去浮士德那里换成混沌石", {"kinds": (ESSENCES,)}),
+        ("去浮士德那里拿精华换混沌石", {"kinds": (ESSENCES,)}),
+        # Only what is wanted.
+        ("不要换成混沌石，换成神圣石", {"get": DIVINE}),
+        ("还是换神圣石吧", {"get": DIVINE}),
+        ("都换成混沌石", {}),
+        ("把值钱的通货换成混沌石", {"valuable": True}),
+        ("帮我在浮士德批量兑换通货", {}),
+        # Other things that can be done there.
+        ("打开浮士德的交易所", {"what": "open"}),
+        ("去浮士德那里", {"what": "open"}),
+        ("收一下浮士德那里换好的", {"what": "collect"}),
+        ("帮我把换好的混沌石拿出来", {"what": "collect"}),
+        ("去浮士德那里把换到的神圣石拿回来", {"what": "collect"}),
+        ("把浮士德那里的混沌石取出来", {"what": "collect"}),
+        ("收一下卖精华的钱", {"what": "collect"}),
+        ("浮士德那边精华行情怎么样？", {"what": "ask", "kinds": (ESSENCES,)}),
+        ("浮士德那里神圣石能换多少混沌石", {"what": "ask", "items": (DIVINE,)}),
+        ("浮士德那里后悔石多少钱", {"what": "ask", "items": ("Orb of Regret",)}),
+        ("在浮士德那里精华能换多少混沌石", {"what": "ask", "kinds": (ESSENCES,)}),
+    ],
+)  # fmt: skip
+def test_requests(text: str, wish: dict) -> None:
+    assert understood(text) == wish
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "帮我换一张 T16 地图",
+        "换一件装备",
+        "把背包里的垃圾卖了",
+        "刷了几张图了",
+        "这张图能不能打",
+        "浮士德怎么解锁",
+        "要不要把神圣石换成混沌石",
+        "这个精华值多少混沌石",
+        "混沌石有多少",
+        "我还剩几个神圣石",
+        "把混沌抗性换成别的",
+        "我后悔换了这个",
+        "把瓦尔宝石换了",
+        "有机会换一个",
+        # These are skills, and ordinary words.
+        "把愤怒换成憎恨",
+        "太折磨了，换一个打法",
+        "记住这个是浮士德",
+        "下单",
+        "卖了吗",
+        "算了，不换了",
+        "精华别卖",
+        "裂隙圣甲虫别卖",
+        "先别换成混沌石",
+    ],
+)
+@pytest.mark.parametrize("open_already", [False, True])
+def test_what_is_not_meant_for_the_exchange(text: str, open_already: bool) -> None:
+    here = {
+        "把背包里的垃圾卖了",
+        "我后悔换了这个",
+        "有机会换一个",
+        "把混沌抗性换成别的",
+        "把瓦尔宝石换了",
+        "把愤怒换成憎恨",
+        "太折磨了，换一个打法",
+    }
+    if open_already and text in here:
+        # Who says this with the exchange open means it, and the model finds out what.
+        assert wishes.hear(text, open_already)
+    else:
+        assert wishes.hear(text, open_already) is None
+
+
+@pytest.mark.parametrize(
+    "text, wish",
+    [
+        ("神圣石现在能换多少混沌石？", {"what": "ask", "items": (DIVINE,)}),
+        ("后悔石什么价", {"what": "ask", "items": ("Orb of Regret",)}),
+        ("只卖憎恨的", {"kinds": (ESSENCES,), "essences": (((), ("Hatred",)),)}),
+        ("只卖裂隙的", None),
+        ("都换完了吗", None),
+    ],
+)
+def test_with_the_exchange_open_less_has_to_be_said(
+    text: str, wish: dict | None
+) -> None:
+    assert understood(text) is None
+    assert understood(text, open_already=True) == wish
+
+
+@pytest.mark.parametrize(
+    "text, meant",
+    [
+        *((yes, True) for yes in ("下单", "好的，下单。", "可以", "嗯", "行，那就下单吧", "换吧，都换了", "OK")),
+        *((yes, True) for yes in ("都卖掉吧", "继续换", "没问题", "好了", "就换吧")),
+        *((no, False) for no in ("算了", "先不换了", "不要", "取消", "别卖了", "算了，不换了", "都别卖", "停")),
+        *((other, None) for other in ("把憎恨留着", "刷了几张图", "不对", "卖了吗", "等一下", "", "先")),
+    ],
+)  # fmt: skip
+def test_yes_and_no(text: str, meant: bool | None) -> None:
+    assert wishes.answer(text) is meant
+
+
+def test_other_words_about_a_plan() -> None:
+    assert all(map(wishes.again, ("再试一次", "重新问价", "从头再来", "再来一遍吧")))
+    assert not any(map(wishes.again, ("再说吧", "重新开一张图", "再把圣油换了")))
+    assert all(
+        map(
+            wishes.amends,
+            ("憎恨的别卖", "除了憎恨的", "除憎恨外都卖", "只卖破空的", "圣油留着"),
+        )
+    )
+    assert not any(map(wishes.amends, ("下单", "把圣油换了", "分别换成混沌石")))
+    assert wishes.whole("把精华换成混沌石，憎恨的别卖")
+    assert not any(map(wishes.whole, ("憎恨的留着，其他的换成混沌石", "只卖破空的")))
+    assert wishes.adds("圣甲虫也换了") and not wishes.adds("把圣甲虫换了")
+    assert wishes.orders("换吧") and not wishes.orders("好")
+
+
+def test_words_about_the_amounts_of_a_plan() -> None:
+    for words, change in (
+        ("每种留五个", {"keep": 5}),
+        ("留一半", {"half": True}),
+        ("只卖一半", {"half": True}),
+        ("每种卖十个", {"amount": 10}),
+        ("便宜的也卖了", {"any_price": True}),
+        ("单价两个混沌石以上的才卖", {"least": 2}),
+        ("一半能换多少", {"what": "ask", "half": True}),
+    ):
+        assert wishes.limits(words), words
+        found = wishes.change(words)
+        assert found == Wish("sell", found.text)._replace(**change), words
+    for words in (
+        "我血只剩一半了",
+        "我血只剩一半了怎么办",
+        "等我两分钟",
+        "刷了几张图",
+        "圣甲虫也换了",
+        "憎恨的别卖",
+        "再来一个",
+        "下单",
+        "这个怪怎么打",
+    ):
+        assert not wishes.limits(words), words
+
+
+@pytest.mark.parametrize(
+    "text, number",
+    [("19", 19), ("十", 10), ("十五", 15), ("二十", 20), ("一百二十三", 123), ("两百零五", 205), ("一万两千", 12000)],
+)  # fmt: skip
+def test_numbers(text: str, number: int) -> None:
+    assert wishes.count(text) == number
+
+
+def test_kinds_and_tiers_of_items() -> None:
+    assert wishes.tier("Deafening Essence of Hatred") == wishes.BEST_TIER
+    assert wishes.tier("Essence of Horror") == SPECIAL
+    for name in KINDS[ESSENCES]:
+        # Every one has its own name in Chinese, which is understood again.
+        tier, mood = name.split(" ")[0], name.split(" ")[-1]
+        wish = wishes.hear(f"把{wishes.spoken(name)}换成混沌石")
+        assert wish.essences == (((tier,) if tier in wishes.TIERS else (), (mood,)),)
+        assert wish.sure and wish.means(name)
+    assert wishes.belongs("Golden Oil", "圣油") and not wishes.belongs("Coil", "圣油")
+    for name in REAL:
+        kinds = [kind for kind in wishes.KINDS if wishes.belongs(name, kind)]
+        assert kinds == [kind for kind, names in KINDS.items() if name in names], name
+
+
+@pytest.mark.parametrize("tier", wishes.TIERS)
+def test_a_misread_letter_makes_no_essence_dearer(tier: str) -> None:
+    for place in range(len(tier)):
+        name = f"{tier[:place]}1{tier[place + 1 :]} Essence of Woe"
+        assert wishes.tier(name) == tier
+        assert wishes.tier(name.replace(tier[:3], "", 1)) != SPECIAL
+    assert wishes.tier("Essenco of Horror") == SPECIAL and wishes.tier("") == ""
+    assert wishes.belongs(f"{tier} Essenco of Woe", ESSENCES)
+    assert not wishes.belongs(f"{tier} Presents of Woe", ESSENCES)
+
+
+def test_the_mood_of_an_essence() -> None:
+    assert wishes.mood("Deafening Essence of Hatrod") == "Hatred"
+    assert wishes.mood("Essence of Horror") == "Horror"
+    assert wishes.mood("Deafening Essence of Joy") == wishes.mood("") == ""
+
+
+@pytest.mark.parametrize(
+    "text, essences",
+    [
+        ("把高价值精华换掉", (Essences(VALUED),)),
+        ("把高价值的憎恨和悲痛精华换掉", (Essences(VALUED, ("Hatred", "Woe")),)),
+        # A tier that was said is not another one.
+        ("把高价值的尖啸精华换掉", (Essences(("Shrieking",)),)),
+        ("把精华换掉", ()),
+        ("把高价值圣甲虫换掉", ()),
+    ],
+)
+def test_what_a_valuable_essence_is(text: str, essences: tuple) -> None:
+    assert wishes.valued(wishes.hear(text)).essences == essences
+
+
+def test_what_a_request_means() -> None:
+    wish = wishes.hear("把神圣石、圣甲虫和憎恨精华换成混沌石")
+    assert all(
+        map(wish.means, (DIVINE, "Ambush Scarab", "Deafening Essence of Hatred"))
+    )
+    assert not any(map(wish.means, (CHAOS, "Golden Oil", "Deafening Essence of Woe")))
+
+
+def test_words_that_find_some_essences() -> None:
+    hatred, upper = Essences(("Deafening",), ("Hatred",)), Essences(UPPER[:2])
+    assert wishes.distinctive([hatred, upper]) == ["Hatred", *UPPER[:2]]
+    assert wishes.distinctive([Essences((), ("Horror",))]) == ["Horror"]
+    # Those without a tier have no word of their own.
+    assert wishes.distinctive([hatred, Essences(VALUED)]) == []
+    assert wishes.distinctive([]) == []
+
+
+def test_names_that_are_read_aloud() -> None:
+    assert wishes.spoken(CHAOS) == "混沌石"
+    assert wishes.spoken("Mirror Shard") == "卡兰德的魔镜碎片"
+    assert wishes.spoken("Deafening Essence of Hatred") == "憎恨之破空精华"
+    assert wishes.spoken("Essence of Horror") == "极恐精华"
+    for name in ("Ambush Scarab", "Loud Essence of Woe", "Deafening Essence of Joy"):
+        assert wishes.spoken(name) == name
+
+
+def test_what_stays() -> None:
+    screaming, hatred = Essences(("Screaming",)), Essences(UPPER, ("Hatred",))
+    stay = (screaming, hatred, "圣甲虫", DIVINE)
+    for name in (
+        "Screaming Essence of Woe",
+        "Deafening Essence of Hatred",
+        "Ambush Scarab",
+        DIVINE,
+        # In doubt it is not given.
+        "Scraning Essence of Woe",
+        "Deafening Essence of Hdfred",
+    ):
+        assert wishes.stays(name, stay), name
+    for name in (
+        "Shrieking Essence of Woe",
+        "Wailing Essence of Hatred",
+        "Golden Oil",
+        CHAOS,
+    ):
+        assert not wishes.stays(name, stay), name
+    # But what cannot be read is not given for something else either.
+    assert not hatred.has("Deafening Essence of Hdfred")
+    assert not screaming.has("Scraning Essence of Woe")
+
+
+def test_the_guide_has_only_words_that_are_understood() -> None:
+    guide = Path(__file__).parents[1] / "docs/COMPANION.md"
+    _, _, text = guide.read_text(encoding="utf-8").partition("- **批量换通货：**")
+    said = re.findall("“(.+?)”", text.partition("\n- **")[0])
+    assert len(said) > 15
+    for words in said:
+        wish = wishes.change(words)
+        known = wishes.answer(words) is not None or wishes.again(words)
+        assert known or wish and not (wish.rest or wish.called), words
+
+
+def test_no_order_comes_from_noise() -> None:
+    # The recognizer can read one of these names back when nothing was said.
+    for name in Settings().companion_vocabulary.split(","):
+        assert wishes.answer(name) is None and not wishes.again(name)
+        assert wishes.hear(name, open_already=True) is None

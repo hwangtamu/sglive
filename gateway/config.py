@@ -137,6 +137,63 @@ class Settings(BaseModel):
         "name of a persistent memory file under results/memory; empty keeps memory in RAM",
     )
 
+    companion_log: str = option(
+        "", "companion", "Path of Exile's Client.txt (default: found by itself)"
+    )
+    companion_key: Literal[
+        "right_option",
+        "right_control",
+        "right_shift",
+        "mouse4",
+        "mouse5",
+        "backtick",
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "f6",
+        "f7",
+        "f8",
+        "f9",
+        "f10",
+        "f11",
+        "f12",
+    ] = option("right_option", "companion", "key to hold while you ask")
+    companion_character: str = option(
+        "",
+        "companion",
+        "your characters, comma-separated, to tell your deaths from other players'",
+    )
+    companion_apps: str = option(
+        "Path of Exile",
+        "companion",
+        "names of the game's app, comma-separated; the key works and pictures are taken only there",
+    )
+    companion_vocabulary: str = option(
+        "流放之路, 神圣石, 崇高石, 混沌石, 圣甲虫, 裂隙, 深渊, 军团, 祭坛, 词缀, 抗性, 能量护盾, "
+        "升华, 塑界者, 裂界者, 异界, 星图, 地图装置, 传送门, 浮士德, 套利, 精华, 破空, 尖啸, 化石, 圣油, "
+        "T16, T17, build, Atlas, Uber",
+        "companion",
+        "names of the game the recognizer tends to mangle",
+    )
+    companion_speech: bool = option(True, "companion", "read answers aloud")
+    companion_voice: str = option(
+        "", "companion", "a voice from say -v '?' (default: the best Mandarin one)"
+    )
+    companion_rate: int | None = option(
+        None, "companion", "words the voice says in a minute", ge=1
+    )
+    companion_announce: bool = option(
+        True, "companion", "say the number and the name of each new map"
+    )
+    companion_control: bool = option(
+        False, "companion", "let the companion send mouse and keyboard input to the game"
+    )
+    companion_max_steps: int = option(
+        8, "companion", "most screenshot-and-action rounds for one request", ge=1
+    )
+
     dump_dir: str | None = option(
         None, "debug", "folder for screenshots and the action log"
     )
@@ -220,11 +277,17 @@ class Settings(BaseModel):
         return f"ws://{f'[{host}]' if ':' in host else host}:{self.port}/ws"
 
 
-def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
+def from_command_line(
+    arguments: Sequence[str] | None = None,
+    *,
+    program: str = "python -m gateway",
+    usage: str = "%(prog)s [--config FILE] [options]",
+    description: str = "Start the SGLive gateway. API keys stay in environment variables.",
+) -> Settings:
     parser = argparse.ArgumentParser(
-        prog="python -m gateway",
-        usage="%(prog)s [--config FILE] [options]",
-        description="Start the SGLive gateway. API keys stay in environment variables.",
+        prog=program,
+        usage=usage,
+        description=description,
         argument_default=argparse.SUPPRESS,
         allow_abbrev=False,
     )

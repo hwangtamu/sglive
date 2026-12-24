@@ -1,0 +1,342 @@
+"""The exchange in the window of the game, as the broker uses it. The trader moves the mouse for it.
+
+Nothing is taken for done before the window shows it, and an order is only placed if what the game itself fills in for
+it goes together with the price that the broker has read.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from collections.abc import AsyncIterator, Sequence
+
+from companion import control, exchange, landmarks, panels, trade, wishes
+from companion.broker import Deal, Full, Refused
+from companion.exchange import HAVE, SHORT, WANT, Market, Order, Point
+from companion.ocr import same
+from companion.trade import (
+    GREY,
+    TOO_FEW,
+    TRIES,
+    Lot,
+    Missing,
+    Trader,
+    Trouble,
+)
+from PIL import Image
+
+# So many markets in a row can be unreadable at first, before it must be something else.
+BLIND = 4
+# What is filled at once has to bring at least so much of what was expected.
+AS_GOOD = 0.98
+# What the game fills in for an order that will wait is for those who sell at once. It is less than the order asks for,
+# but not by more than this, or one of the two prices was read wrong.
+FAR_LESS = 4
+# How many items are watched. The categories of the game's list, those with the most trade first, and those of a kind.
+MOST_WATCHED = 150
+CATEGORIES = "popular currency fragments scarabs essences delve catalysts oils delirium breach legion".split()
+
+# Opens the inventory, unless the player has chosen another key.
+INVENTORY_KEY = "i"
+# Two places that are closer together are in the same cell of the inventory, and where the pointer hides none of them.
+SAME_CELL, ASIDE = 0.01, (0.5, 0.5)
+
+SLOW = "搜索框里打不进字。套利要选几百次物品，一页页翻太慢。把输入法切到英文，再说“继续套利”。"
+UNSEEN = "按住 Alt 看不到买卖两边的价格，没法套利。请看看游戏设置里 Alt 是不是被改了，或者把日志发给我。"
+
+
+class Desk:
+    """Everything that a broker needs to be done at the exchange."""
+
+    def __init__(self, trader: Trader) -> None:
+        self.trader, self.note = trader, trader.note
+        # Whether both sides of a market were seen before, and how often they were not since then.
+        self.sighted, self.blind = False, 0
+        # The items whose market was seen last, and that market.
+        self.last: tuple[tuple[str, str], Market] | None = None
+        # The cells of the inventory that were filled before anything came in, or None if that is not known, and whether
+        # something has come in since they were empty of it.
+        self.own: list[Point] | None = None
+        self.received = False
+
+    def now(self) -> float:
+        return time.time()
+
+    async def pause(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    # ---- Looking
+
+    async def orders(self) -> list[Order]:
+        rows: list[Order] = []
+        for tries in range(TRIES + 1):
+            if tries:
+                await self.trader.open()
+            rows = await self.trader.rows(closely=True)
+            if self.trader.near.count in (None, len(rows)):
+                return rows
+        raise Trouble(f"订单看不清，只认出 {len(rows)} 个，我先停下来。")
+
+    async def choose(self, want: str, have: str) -> None:
+        trader = self.trader
+        await trader.choose(WANT, want)
+        await trader.choose(HAVE, have)
+        if not trader.can_search:
+            raise Trouble(SLOW)
+
+    async def market(self, want: str, have: str) -> Market | None:
+        try:
+            await self.choose(want, have)
+        except Missing as missing:
+            self.note(str(missing))
+            # The list can still be open.
+            await self.trader.open()
+            return None
+        seen = await self.sides((want, have))
+        if seen:
+            self.last, self.sighted, self.blind = ((want, have), seen), True, 0
+            return seen
+        self.blind += 1
+        if self.blind >= BLIND and not self.sighted:
+            raise Trouble(UNSEEN)
+        return None
+
+    async def sides(self, items: tuple[str, str]) -> Market | None:
+        """Both sides of the market, which the game shows while the key is held."""
+        trader, found = self.trader, self.trader.near
+
+        def its_own(seen: Market) -> bool:
+            """Right after an item was chosen, the game can still show the market of the one before. No two are alike,
+            unless nobody trades them."""
+            new = self.last is None or items == self.last[0] or seen != self.last[1]
+            return new or not any(seen.shows)
+
+        trader.hands.move(found.place.at(exchange.RATIO_SPOTS[0]))
+        control.key_down("alt")
+        try:
+            return await trader.settled(
+                lambda image: exchange.market(image, found), its_own
+            )
+        finally:
+            control.key_up("alt")
+            trader.park()
+
+    async def count(self, item: str, hint: int) -> int:
+        await self.trader.choose(HAVE, item)
+        return await self.trader.most(hint)
+
+    async def listing(
+        self, categories: Sequence[str], kinds: Sequence[str]
+    ) -> list[str]:
+        """The items in some of the categories, or those of some kinds, as the game writes them."""
+        trader, names = self.trader, []
+        await trader.unfold(WANT)
+        listed = await trader.whole()
+        for category in categories:
+            if category not in listed.categories or len(names) >= MOST_WATCHED:
+                continue
+            listed = await trader.tab(listed, category)
+            async for page in trader.pages(listed):
+                for entry in page.entries:
+                    if kinds and not any(
+                        wishes.belongs(entry.name, kind) for kind in kinds
+                    ):
+                        continue
+                    # The next page can begin with rows of this one, and an item can be in two categories.
+                    if not any(same(entry.name, name) for name in names):
+                        names.append(_known(entry.name))
+        await trader.hands.click(trader.open_list.place.at(exchange.LIST_CLOSE))
+        if not await trader.ready():
+            await trader.open()
+        self.note(f"要看的 {len(names)} 种：{names}")
+        return names[:MOST_WATCHED]
+
+    # ---- Orders
+
+    async def prepare(self, deal: Deal) -> tuple[int, int]:
+        trader = self.trader
+        try:
+            await self.choose(deal.want, deal.have)
+        except Missing as missing:
+            await trader.open()
+            raise Refused("changed", str(missing)) from missing
+        await trader.clear()
+        found = await trader.fill(HAVE, deal.gives)
+        if found.amounts[HAVE].state == SHORT:
+            raise Refused("short", f"{deal.have} 没有 {deal.gives} 个")
+        offered, gets = await trader.offered(deal.gives), deal.gets
+        if offered is None:
+            raise Refused("changed", "行情没看清")
+        if deal.at_once:
+            if offered < AS_GOOD * gets:
+                raise Refused("changed", f"现在只能换 {offered} 个")
+            gets = offered
+        elif offered > gets or FAR_LESS * (offered + 1) < gets:
+            raise Refused("changed", f"现在能换 {offered} 个，和看到的价钱对不上")
+        await trader.fill(WANT, gets)
+        problem = await trader.checked(Lot(deal.have, deal.gives, gets), deal.want)
+        if problem:
+            why = {TOO_FEW: "short", GREY: "dark"}.get(problem, "changed")
+            raise Refused(why, problem)
+        return gets, trader.near.gold or 0
+
+    async def submit(self, deal: Deal) -> None:
+        await self.trader.submit(deal.have)
+
+    async def close(self, place: int, row: Order) -> bool:
+        trader, rows = self.trader, await self.orders()
+        if not _still(rows, place, row) or rows[place].state != "listed":
+            return False
+        await trader.hands.click(rows[place].close, "ctrl")
+        trader.park()
+
+        def closed(image: Image.Image) -> bool:
+            found = trader.window(image)
+            now = exchange.orders(image, found) if found else rows
+            return len(now) < len(rows) or now[place].state != "listed"
+
+        if await trader.until(closed):
+            return True
+        if at := await trader.until(exchange.agreement, seconds=0):
+            self.note("游戏问要不要撤单，点了确认")
+            await trader.hands.click(at)
+            trader.park()
+            if await trader.until(closed):
+                return True
+        await trader.open()
+        return False
+
+    async def take(self, place: int, row: Order) -> None:
+        rows = await self.orders()
+        orders = len(rows)
+        while len(rows) == orders:
+            if not _still(rows, place, row):
+                raise Trouble("订单和刚才看到的不一样了，我先停下来。")
+            if not await self.trader.take(rows, rows[place], closely=True):
+                raise Full
+            self.received = True
+            rows = await self.orders()
+
+    # ---- The inventory
+
+    async def bag(self) -> list[Point] | None:
+        """The filled cells of the inventory. None if it cannot be seen."""
+        hands = self.trader.hands
+        await hands.look()
+        found = await asyncio.to_thread(
+            panels.read, hands.jpeg, hands.frame[3], hands.pointer
+        )
+        return None if found.bag is None else list(found.bag)
+
+    async def unpack(self) -> None:
+        """Looks at what is in the inventory before anything comes in."""
+        trader = self.trader
+        self.own = await self.bag()
+        if self.own is None:
+            await trader.hands.press(INVENTORY_KEY)
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            self.own = await self.bag()
+            # The exchange makes room for the inventory, and moves back.
+            await trader.hands.press(INVENTORY_KEY)
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            if not await trader.ready():
+                await trader.open()
+        filled = "看不到" if self.own is None else f"{len(self.own)} 格有东西"
+        self.note(f"背包：{filled}")
+
+    async def tidy(self) -> bool:
+        moved = await self.stow("套利：背包满了，去仓库放一下……")
+        await self.trader.open()
+        return moved
+
+    async def stow(self, caption: str) -> bool:
+        """Walks to the stash and leaves there what has come in. False if some of it is still in the inventory."""
+        if self.own is None:
+            # Nobody knows what belongs to the player.
+            return False
+        hands = self.trader.hands
+        self.trader.show(caption)
+        if not await self.leave():
+            return False
+        moved = await self.open_stash() and await self.put_away()
+        await hands.press("space")
+        await asyncio.sleep(control.SETTLE_SECONDS)
+        return moved
+
+    async def leave(self) -> bool:
+        """Closes all windows. False if the exchange is still open."""
+        trader = self.trader
+        for tries in range(TRIES):
+            if tries:
+                # A box for numbers can have kept the key for itself. It does not after the list was open.
+                await trader.unfold(WANT)
+                await trader.hands.click(trader.open_list.place.at(exchange.LIST_CLOSE))
+                await trader.ready()
+            await trader.hands.press("space")
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            image = await trader.hands.look()
+            if not await asyncio.to_thread(trader.window, image):
+                return True
+        self.note("交易所关不掉")
+        return False
+
+    async def open_stash(self) -> bool:
+        """Walks to the stash and opens it."""
+        async for at in self.stashes():
+            await self.trader.hands.click(at)
+            if await self.trader.until(exchange.stash_open, trade.WALK):
+                return True
+        self.note("没打开仓库")
+        return False
+
+    async def stashes(self) -> AsyncIterator[Point]:
+        """Where the stash is, found in one way after the other."""
+
+        def named(image: Image.Image) -> Point | None:
+            return exchange.outside(image).stash
+
+        trader = self.trader
+        for look in (trader.until, trader.labelled):
+            if at := await look(named):
+                self.note(f"仓库的名字：{at}")
+                yield at
+        for match in await asyncio.to_thread(landmarks.match_all, trader.hands.jpeg):
+            if match.landmark.name == landmarks.STASH:
+                yield match.at
+
+    async def put_away(self) -> bool:
+        """Moves what has come in from the inventory into the open stash. False if nothing moves."""
+        before = await self.cells()
+        for number, cell in enumerate(before):
+            await self.trader.hands.click(cell, "ctrl")
+            if not number and len(await self.cells()) == len(before):
+                # The open page of the stash does not take it.
+                break
+        after = await self.cells()
+        self.received = bool(after)
+        self.note(f"背包里收来的：放之前 {len(before)} 格，放之后 {len(after)} 格")
+        return len(after) < len(before)
+
+    async def cells(self) -> list[Point]:
+        """The cells of the inventory with something that has come in."""
+        self.trader.hands.move(ASIDE)
+        await asyncio.sleep(control.SETTLE_SECONDS)
+        return [
+            cell
+            for cell in await self.bag() or ()
+            if not any(math.dist(cell, own) < SAME_CELL for own in self.own)
+        ]
+
+
+def _still(rows: Sequence[Order], place: int, row: Order) -> bool:
+    """Whether an order is still in its place. They move up when one before them is taken away."""
+    return place < len(rows) and (rows[place].want, rows[place].have) == (
+        row.want,
+        row.have,
+    )
+
+
+def _known(name: str) -> str:
+    """The right spelling of a name that was read, if it is a known one."""
+    return next((one for one in wishes.ITEMS if same(one, name)), name)
