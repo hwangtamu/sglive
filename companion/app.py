@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import atlas, control, landmarks, looks, panels
+from companion import atlas, control, landmarks, looks, panels, trade
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
@@ -105,6 +105,7 @@ class Companion:
         self.desktop = desktop
         self.speaker, self.show, self.captions = speaker, speaker.show, captions
         self.adviser = Adviser(http, settings)
+        self.trader = trade.Trader(desktop, self.consult, speaker.show, note)
         self.looks = Looks()
         # The last thing that was moved out of the inventory beside the Atlas, and the node that was clicked before.
         self.moved: tuple[Image.Image, tuple[float, float] | None] | None = None
@@ -119,6 +120,8 @@ class Companion:
         self.recording: list[bytes] | None = None
         self.released = asyncio.Event()
         self.question: asyncio.Task[None] | None = None
+        # When the current question has to be answered.
+        self.limit: asyncio.Timeout | None = None
         self.recent: collections.deque[tuple[datetime, Exchange]] = collections.deque(
             maxlen=RECENT_QUESTIONS
         )
@@ -161,7 +164,7 @@ class Companion:
             self.recording = None
             async with asyncio.timeout(
                 CONTROL_SECONDS if self.settings.companion_control else ANSWER_SECONDS
-            ):
+            ) as self.limit:
                 await self.answer(question, recording, look, released_at, process)
         # The player is in the middle of a game: whatever went wrong is told, and the next question gets its chance.
         except Exception as error:
@@ -229,6 +232,12 @@ class Companion:
             self.recent.append((now, Exchange(question.question, text)))
             return
         if self.settings.companion_control and looked is not None:
+            said = await self.trader.answer(
+                question.question, process, self.begin_trade
+            )
+            if said is not None:
+                await self.speak_answer(question, said, now, elapsed_ms)
+                return
             await self.control(
                 question, shot, looked[1], looked[2], process, now, elapsed_ms
             )
@@ -241,6 +250,17 @@ class Companion:
                 SYSTEM_PROMPT + "\n" + READ_ONLY_RULE,
                 picture=looked[2] if looked is not None else None,
             )
+
+    def begin_trade(self) -> None:
+        """The companion is about to take the mouse, for longer than for other tasks. The trader has its own limit."""
+        if self.limit is not None:
+            self.limit.reschedule(None)
+        self.speaker.say(trade.START)
+
+    async def consult(self, question: str, system: str) -> str:
+        """What the model says to a question without a picture."""
+        pieces = self.adviser.ask(question, (), (), system)
+        return "".join([piece async for piece in pieces])
 
     async def respond(
         self,

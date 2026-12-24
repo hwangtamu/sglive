@@ -52,9 +52,11 @@ MOST_LOOKS = 5
 BOX = 0.03
 
 STASH, GUILD_STASH, MAP_DEVICE = "stash", "guild_stash", "map_device"
+# Who opens the Currency Exchange.
+FAUSTUS = "faustus"
 ATLAS_NODE, ACTIVATE = "atlas_node", "activate"
 # The character walks to these before their windows open.
-IN_WORLD = {STASH, GUILD_STASH, MAP_DEVICE}
+IN_WORLD = {STASH, GUILD_STASH, MAP_DEVICE, FAUSTUS}
 # These are parts of a window, where the surroundings say nothing.
 IN_WINDOWS = {ATLAS_NODE, ACTIVATE}
 # The name and the label of a thing that the player and the speech recognizer call by several names.
@@ -62,6 +64,7 @@ KNOWN = {
     STASH: ("仓库", "储物箱 箱子 stash"),
     GUILD_STASH: ("公会仓库", "工会仓库 帮会仓库 行会仓库 guildstash"),
     MAP_DEVICE: ("地图装置", "地图设备 地图仪 地图机器 开图装置 装置 mapdevice"),
+    FAUSTUS: ("浮士德", "福士德 佛士德 弗士德 浮世德 福斯特 faustus"),
     ATLAS_NODE: ("开图节点", "节点 地图节点 星图节点 atlasnode node"),
     ACTIVATE: ("激活按钮", "激活 激活键 启动按钮 开图按钮 activate activatebutton"),
 }

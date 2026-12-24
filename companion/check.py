@@ -7,7 +7,7 @@ import io
 import time
 
 import httpx
-from companion import atlas, landmarks, macos, panels
+from companion import atlas, exchange, landmarks, macos, ocr, panels
 from companion.answer import Adviser
 from companion.app import DATABASE, names, save, speech_command, squeezed
 from companion.journal import Journal
@@ -169,6 +169,29 @@ def check_panels(picture: macos.Picture) -> None:
         )
 
 
+def check_exchange(picture: macos.Picture) -> None:
+    """Whether the exchange that Faustus opens is read right, for the player to compare with the screen."""
+    if not ocr.ready():
+        result(False, f"浮士德的交易所：{ocr.MISSING}")
+        return
+    image = Image.open(io.BytesIO(picture.jpeg)).convert("RGB")
+    found = exchange.read(image) or exchange.choices(image)
+    if found is None:
+        if exchange.outside(image).name:
+            result(True, "浮士德：认出了头顶的名字")
+        ask(
+            "想知道它看不看得懂浮士德的交易所：打开交易所自检一次，再点开 I HAVE 的物品列表自检一次"
+        )
+        return
+    path = PICTURES / "exchange.jpg"
+    exchange.mark(image, found).save(path, quality=90)
+    text = str(found)
+    if isinstance(found, exchange.Exchange):
+        rows = exchange.orders(image, found)
+        text += "".join(f"，{row.want}←{row.have} {row.state}" for row in rows)
+    result(True, f"浮士德的交易所：{text}。请对照画面看看读得对不对，框在 {path}")
+
+
 async def check_picture(settings: Settings, adviser: Adviser) -> None:
     ask(f"请在 {GAME_SECONDS} 秒内切到游戏，会截一张图；没开游戏就等它跳过")
     apps = [squeezed(name) for name in names(settings.companion_apps)]
@@ -189,6 +212,7 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
         result(True, f"截图：{app}，{size[0]}×{size[1]}，存在 {PICTURES}")
         if settings.companion_control:
             check_panels(picture)
+            await asyncio.to_thread(check_exchange, picture)
     except Exception as error:
         result(False, f"截图：{error!r}")
         return

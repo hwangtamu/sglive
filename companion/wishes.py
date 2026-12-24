@@ -1,0 +1,710 @@
+"""What the player wants from the Currency Exchange, taken from the words they said.
+
+The usual requests are understood by rules, so that a small model cannot sell the wrong thing. Words that no rule knows
+are kept, and the model reads them together with the list of what the player has.
+"""
+
+from __future__ import annotations
+
+import functools
+import re
+from collections.abc import Sequence
+from typing import NamedTuple
+
+from companion import ocr
+
+CHAOS = "Chaos Orb"
+# The names of the game's English client, and what players call them. Some of those are ordinary words without their 石.
+# The first one that fits is taken.
+ORBS = {
+    "Orb of Binding": ("高阶点金石", "高阶点金石?"),
+    CHAOS: ("混沌石", "混沌(?!抗|伤)石?|(?<![a-z])c(?![a-z])"),
+    "Divine Orb": ("神圣石", "神圣石?|(?<![a-z])d(?![a-z])"),
+    "Exalted Orb": ("崇高石", "崇高石?"),
+    "Mirror of Kalandra": ("卡兰德的魔镜", "卡兰德的魔镜|魔镜"),
+    "Orb of Annulment": ("剥离石", "剥离石?"),
+    "Orb of Alchemy": ("点金石", "点金石?"),
+    "Orb of Fusing": ("链结石", "[链连][结接]石"),
+    "Orb of Alteration": ("改造石", "改造石"),
+    "Orb of Scouring": ("重铸石", "重铸石"),
+    "Orb of Regret": ("后悔石", "后悔石"),
+    "Orb of Chance": ("机会石", "机会石"),
+    "Orb of Transmutation": ("蜕变石", "蜕变石"),
+    "Orb of Augmentation": ("增幅石", "增幅石"),
+    "Chromatic Orb": ("幻色石", "幻色石"),
+    "Jeweller's Orb": ("工匠石", "工匠石"),
+    "Regal Orb": ("富豪石", "富豪石"),
+    "Blessed Orb": ("祝福石", "祝福石"),
+    "Ancient Orb": ("远古石", "远古石"),
+    "Vaal Orb": ("瓦尔宝珠", "瓦尔(?:宝珠|石)|瓦尔(?!宝石|技能|之)"),
+    "Gemcutter's Prism": ("宝石匠的棱镜", "宝石匠的?棱镜|棱镜"),
+    "Cartographer's Chisel": ("制图钉", "制图钉"),
+    "Orb of Horizons": ("平行石", "平行石"),
+    "Harbinger's Orb": ("先驱石", "先驱石"),
+    "Engineer's Orb": ("制箱岩", "制箱岩"),
+    "Blacksmith's Whetstone": ("磨刀石", "磨刀石"),
+    "Armourer's Scrap": ("护甲片", "护甲片"),
+    "Glassblower's Bauble": ("玻璃弹珠", "玻璃弹珠"),
+    "Scroll of Wisdom": ("知识卷轴", "知识卷轴"),
+    "Portal Scroll": ("传送卷轴", "传送卷轴"),
+}
+# Some of them also come in pieces, which are items of their own.
+SHARDS = {
+    "Chaos Shard": CHAOS,
+    "Exalted Shard": "Exalted Orb",
+    "Mirror Shard": "Mirror of Kalandra",
+    "Annulment Shard": "Orb of Annulment",
+    "Ancient Shard": "Ancient Orb",
+    "Regal Shard": "Regal Orb",
+    "Alchemy Shard": "Orb of Alchemy",
+    "Alteration Shard": "Orb of Alteration",
+    "Transmutation Shard": "Orb of Transmutation",
+    "Binding Shard": "Orb of Binding",
+    "Horizon Shard": "Orb of Horizons",
+    "Harbinger's Shard": "Harbinger's Orb",
+    "Engineer's Shard": "Engineer's Orb",
+}
+ITEMS = {
+    shard: (f"{ORBS[orb][0]}碎片", f"(?:{ORBS[orb][1]})的?碎片")
+    for shard, orb in SHARDS.items()
+} | ORBS
+# What the speech recognizer makes of 石.
+STONE = "(?:石头?|时|实|食|是)"
+# The kinds of items: what players call them, a word that is in all of their names, and the category in the game's list.
+KINDS = {
+    "精华": ("精华|精化|菁华", "Essence", "essences"),
+    "圣甲虫": ("圣甲虫|甲虫", "Scarab", "scarabs"),
+    "化石": ("化石", "Fossil", "delve"),
+    "共振器": ("共振器|共鸣器", "Resonator", "delve"),
+    "圣油": ("圣油|油瓶", "Oil", "oils"),
+    "催化剂": ("催化剂", "Catalyst", "catalysts"),
+    "纹身": ("纹身", "Tattoo", "tattoos"),
+    "预兆": ("预兆", "Omen", "omens"),
+}
+ESSENCES = "精华"
+# An Essence Scarab is a scarab, and which one of them only the model can tell.
+ESSENCE_SCARAB = f"(?:{KINDS[ESSENCES][0]})(?=的?圣?甲虫)"
+# From the worst to the best.
+TIERS = {
+    "Whispering": "低语",
+    "Muttering": "呢喃",
+    "Weeping": "啼泣|啜泣",
+    "Wailing": "哀嚎|哀号",
+    "Screaming": "咆哮",
+    "Shrieking": "尖啸|尖叫|尖笑",
+    "Deafening": "破空|震耳",
+}
+BEST_TIER = "Deafening"
+# Essences without a tier are only found in corrupted monsters.
+SPECIAL = "special"
+# What an essence is of, for example the Essence of Hatred, as the Chinese client of the game calls it.
+MOODS = {
+    "Hatred": "憎恨",
+    "Woe": "悲痛",
+    "Greed": "贪婪",
+    "Contempt": "轻视",
+    "Sorrow": "哀惜|爱惜",
+    "Anger": "愤怒",
+    "Torment": "折磨",
+    "Fear": "恐惧",
+    "Suffering": "苦难",
+    "Rage": "肆虐",
+    "Wrath": "雷霆",
+    "Doubt": "疑惑",
+    "Loathing": "厌恶",
+    "Zeal": "热情",
+    "Anguish": "煎熬",
+    "Spite": "刻毒",
+    "Scorn": "傲视|傲世",
+    "Envy": "忌妒|嫉妒",
+    "Misery": "凄惨",
+    "Dread": "忌惮",
+}
+# The ones without a tier.
+ALONE = {
+    "Horror": "极恐",
+    "Hysteria": "浮夸",
+    "Insanity": "错乱",
+    "Delirium": "谵妄|瞻望",
+}
+# In a word that is not longer, a wrong letter makes too much of a difference: Oil is no Coil.
+SHORT_WORD = 4
+VALUABLE = "高价值|高价|值钱|贵重|昂贵|高级|高等级|高阶|顶级|贵"
+# The opposite of that. Only the model can tell which ones are meant then.
+WORTHLESS = f"[不没](?:太|怎么|那么|是很|是)?(?:{VALUABLE})"
+
+DIGITS = dict(zip("零一二两三四五六七八九", (0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+UNITS = {"十": 10, "百": 100, "千": 1000, "万": 10000}
+NUMBER = r"(\d+|[零一二两三四五六七八九十百千万]+)"
+COUNTED = r"\s*(?:个|颗|块|枚|只|瓶|张|份)?"
+
+# Where it is done, and what is done there.
+PLACE = "浮士德|福士德|佛士德|弗士德|浮世德|福斯特|faustus|交易所|通货交易|通货兑换|currency exchange"
+TURN = "兑换|兑|换|卖|出售|出掉|处理掉?|清理?掉"
+# What comes after the first of these is what the player wants. After the second it is only if it is an item.
+INTO = "(?:兑换|兑|换|卖|变|转)(?:成|为|作)"
+SWAP = "兑换|兑|换"
+# As if it were said there.
+HERE = "在交易所卖，"
+# These ask for a price only, or tell the companion to go on without asking.
+ASKS = "多少钱?|什么价钱?|啥价|价格|行情|(?<=[换兑卖值成到得])几个"
+PRICE = "价|钱|行情|值|比例|汇率"
+# This is no question: "精华有多少卖多少".
+ALL_THERE_IS = f"有多少(?:就|都)?({TURN})多少"
+# What the pointer is on. Only the model can see that.
+THIS = "这个|这颗|这瓶|这块|这种"
+AT_ONCE = "直接|马上|立刻|不用问|不用确认|别问"
+ANY_PRICE = "不管价|多少都|亏也|便宜的?也|硬卖|强行"
+# What was exchanged, and what is done with it. "拿精华去浮士德那里换" gives something instead.
+DONE = f"{PLACE}|[换卖兑][^,，。]{{0,6}}的|[换卖]好|成交|订单|挂单"
+COLLECT = re.compile(
+    f"(?:收(?!购)|领).{{0,12}}(?:{DONE})|(?:{DONE}).{{0,12}}(?:收(?!购)|领)",
+    re.IGNORECASE,
+)
+FETCH = re.compile(
+    f"[拿取](?:一?下|回|走|出|了|完).{{0,12}}(?:{DONE})|(?:{DONE}).{{0,12}}(?:取|拿)",
+    re.IGNORECASE,
+)
+# These belong to the stash and the map device, or ask for advice.
+OTHER = "地图|一张|张图|开图|传送门|星图|装备|技能|天赋|记住"
+ADVICE = "怎么(?!样(?:$|\\W))|如何|为什么|为啥|要不要|该不该|应不应该|划算|划得来|值得|在哪|是什么|什么是"
+# What a yes or a no can be made of, and what can stand between.
+YES = re.compile(
+    "(?:嗯|好|行|可以|对|是|没问题|没错|确认|确定|下单?|开始|继续|成交|卖|换|来|走起|冲|ok|okay|yes|go)+",
+    re.IGNORECASE,
+)
+NO = re.compile(
+    "(?:(?:不|别|不用|不要|不必)(?:换|卖|下单?|要)*|算|取消|停下?|no|cancel)+",
+    re.IGNORECASE,
+)
+SAID = "那就?|就|都|全部?|先|现在|赶紧|快|帮我|给我|你|一?下(?!单)|掉|吧|了|啊|呀|的|呢"
+# Words that can only be about an order, and what starts something again that did not work.
+ORDERS = "下单|成交|换|卖|价"
+AGAIN = re.compile(
+    "(?:再|重新?|接着|从头)+(?:去|来|试|问|报|做|看|换)(?:一?[次下遍]|试|价)*(?:吧|了|啊)?"
+)
+# What takes something out of a plan that is waiting for a yes, and what adds something to it.
+OUT = "去掉|拿掉|剔除|删掉|撤掉"
+EXCEPT = "除了|除(?=[^,，。]{1,20}外)"
+AMENDS = f"(?<![分特级类])别[卖换动]|不[卖换要]|留着|留下|{EXCEPT}|{OUT}|只[卖换要留]"
+ADDS = "也|加上|还有|顺便|连同"
+# Something stays if this is said after its name, or if the first part of it is said before.
+DO_NOT = "(?:(?<![分特级类])别|不)(?:再|用|要)*"
+NOT = f"(?:先|都|就|也|全)*(?:{DO_NOT}[卖换要动碰]|{OUT})"
+STAYS = f"(?:{NOT}|(?:先|都|就|也|全)*留(?:着|下(?![零一二两三四五六七八九十百千万\\d])))了?"
+OTHERS = "(?:别的|其[他它余]的?|剩下的?)"
+LEFT = "留下?|剩下?|保留"
+# What says nothing about the items.
+FILLERS = (
+    (
+        "(?:去|找|到|在|用|让|跟|给)?(?:PLACE)(?:那里|那儿|那边|这里|里|处)?|TURN|帮我|请|麻烦|给我|替我|能不能|可不可以|"
+        "你|我|想要?|需要|(?<!不)要|开始|批量|全部|全都|全|所有|都|一共|统统|一起|分别|一下|一些|现在|仓库里?|背?包里?|身上|手里|手上|这些|那些|"
+        "剩下|其他|其余|特别|非常|比较|很|"
+        "(?:拿|取|找|翻)出来?|从|把|将|用|拿|去|掉|光|的|之|和|跟|与|以及|还有|但是?|不过|其中|里面|通货|物品|东西|每种|每样|每个|每|种|能|可以|按|市价|行情价|一?点儿?|"
+        "怎么样|再说|还是|就行|就好|也|只|才|还|再|就|先|顺便|另外|然后|那|吧|啊|呢|(?<!除)了|吗|嘛|哦|呀|啦|哈"
+    )
+    .replace("PLACE", PLACE)
+    .replace("TURN", TURN)
+)
+SPACE = r"[\s,，。.!！?？、“”\"'：:；;]+"
+
+
+class Essences(NamedTuple):
+    """Some of the essences: only those of these tiers, and only those of these moods. Without any it is all of them."""
+
+    tiers: Sequence[str] = ()
+    moods: Sequence[str] = ()
+
+    def has(self, name: str, unsure: bool = False) -> bool:
+        """Whether an item is one of them, or `unsure` if its name was not read well enough to tell that."""
+        parts = (self.tiers, tier(name)), (self.moods, mood(name))
+        return belongs(name, ESSENCES) and all(
+            part in some if part else unsure for some, part in parts if some
+        )
+
+
+class Wish(NamedTuple):
+    # "sell", "ask" for the price, "collect" what was sold, or "open" the exchange.
+    what: str
+    # The words themselves.
+    text: str
+    # What is given: items by their English names, and kinds. The model has to choose if there are neither.
+    items: Sequence[str] = ()
+    kinds: Sequence[str] = ()
+    # If some of the essences are named, only these.
+    essences: Sequence[Essences] = ()
+    # What stays in any case: items, kinds and essences.
+    without: Sequence[str | Essences] = ()
+    valuable: bool = False
+    # Words about what is given that no rule knows.
+    rest: str = ""
+    # What is wanted, which is Chaos Orbs if nothing is named. If its English name is not known, `called` is what the
+    # player said.
+    get: str = ""
+    called: str = ""
+    # How many pieces of each are given, or stay, or whether it is half of them.
+    amount: int | None = None
+    keep: int = 0
+    half: bool = False
+    # How many of the wanted item are enough, and how many of them a single piece has to bring.
+    enough: int = 0
+    least: float = 0
+    # Go on without asking, and whatever it brings.
+    at_once: bool = False
+    any_price: bool = False
+
+    @property
+    def plans(self) -> bool:
+        """Whether orders come of it. A question about single items is only answered."""
+        return self.what == "sell" or self.what == "ask" and not self.items
+
+    @property
+    def sure(self) -> bool:
+        """Whether the rules know all of the words, so that the model does not have to choose anything."""
+        return bool(self.items or self.kinds) and not (self.rest or self.called)
+
+    def means(self, name: str) -> bool:
+        """Whether an item is one of those that are named."""
+        return name in self.items or any(
+            fits(name, kind, self.essences) for kind in self.kinds
+        )
+
+
+def names_nothing(wish: Wish) -> bool:
+    """Whether a request does not say what is to be given."""
+    return not (wish.items or wish.kinds or wish.rest or wish.valuable)
+
+
+def valued(wish: Wish) -> Wish:
+    """The same request, with the tiers that are meant if the player wants to give valuable essences."""
+    tiers = any(some.tiers for some in wish.essences)
+    if tiers or not wish.valuable or ESSENCES not in wish.kinds:
+        return wish
+    best = BEST_TIER, SPECIAL
+    groups = wish.essences or (Essences(),)
+    return wish._replace(essences=tuple(some._replace(tiers=best) for some in groups))
+
+
+def count(text: str) -> int:
+    """A number in digits or in Chinese."""
+    if text.isdigit():
+        return int(text)
+    whole = part = digit = 0
+    for sign in text:
+        if sign in DIGITS:
+            digit = DIGITS[sign]
+        elif sign == "万":
+            whole, part, digit = (whole + part + digit) * UNITS[sign], 0, 0
+        else:
+            part, digit = part + (digit or 1) * UNITS[sign], 0
+    return whole + part + digit
+
+
+def answer(text: str) -> bool | None:
+    """Whether the player agrees to a plan. None if they say something else."""
+    plain = re.sub(SAID, "", re.sub(SPACE, "", text))
+    if NO.fullmatch(plain):
+        return False
+    return True if YES.fullmatch(plain) else None
+
+
+def orders(text: str) -> bool:
+    """Whether the words can only be about an order."""
+    return bool(re.search(ORDERS, text))
+
+
+def places(text: str) -> bool:
+    """Whether the words tell the companion to place an order, whatever it may be."""
+    return "下单" in text and answer(text) is True
+
+
+def again(text: str) -> bool:
+    """Whether the last request is to be tried again."""
+    return bool(AGAIN.fullmatch(re.sub(SPACE, "", text)))
+
+
+def amends(text: str) -> bool:
+    """Whether the words take something out of a waiting plan."""
+    return bool(re.search(AMENDS, text))
+
+
+def whole(text: str) -> bool:
+    """Whether the words are a request of their own, even if they could also be about a waiting plan."""
+    return bool(re.search(INTO, text)) and not re.search(OTHERS, text)
+
+
+def adds(text: str) -> bool:
+    """Whether a new request is meant together with a waiting plan."""
+    return bool(re.search(ADDS, text))
+
+
+def change(text: str) -> Wish | None:
+    """What the words ask for if they are about a plan that is waiting."""
+    return hear(HERE + text)
+
+
+def limits(text: str) -> bool:
+    """Whether the words only say how many pieces are to be given, or how much they have to bring."""
+    wish = change(text)
+    if not wish or not wish.plans or not names_nothing(wish):
+        return False
+    return bool(
+        wish.amount
+        or wish.keep
+        or wish.half
+        or wish.enough
+        or wish.least
+        or wish.any_price
+    )
+
+
+def hear(text: str, open_already: bool = False) -> Wish | None:
+    """What is wanted from the exchange. None if the words are about something else.
+
+    `open_already` says that the exchange can be seen, so that a question for a price is meant for it.
+    """
+    here = open_already or bool(re.search(PLACE, text, re.IGNORECASE))
+    if _collects(text):
+        return Wish("collect", text)
+    if re.search(f"{OTHER}|{ADVICE}", text):
+        return None
+    any_price = bool(re.search(ANY_PRICE, text))
+    at_once = bool(re.search(AT_ONCE, text))
+    plain = re.sub(ESSENCE_SCARAB, "精", text)
+    plain = re.sub(ALL_THERE_IS, r"全\1", plain)
+    plain = re.sub(f"{AT_ONCE}|{ANY_PRICE}(?:钱|格|少)?", " ", plain)
+    asks = bool(re.search(ASKS, plain))
+    if asks and re.search(THIS, text):
+        return None
+    without, plain = _without(plain)
+    if not re.search(TURN, re.sub(PLACE, "", plain, flags=re.IGNORECASE)):
+        named = re.search(PLACE, text, re.IGNORECASE)
+        if named and re.search("打开|开一?下|去|找", plain) and not asks:
+            return Wish("open", text)
+        if not (asks and re.search(PRICE, plain)):
+            return None
+    give, get, called, enough = _sides(re.sub(ASKS, " ", plain))
+    wish = _given(Wish("ask" if asks else "sell", text, without=without), give)
+    if wish.essences and not wish.kinds:
+        # Their names are ordinary words, and some are those of skills: "把愤怒换成憎恨".
+        kinds = (ESSENCES,) if get or here else ()
+        wish = wish._replace(kinds=kinds)
+    unknown = wish.rest and not re.search(f"吗|没|完|{AMENDS}", text)
+    named = wish.items or wish.kinds or without or get or "通货" in give
+    if not (named or re.search(PLACE, text, re.IGNORECASE) or here and unknown):
+        # Something else is sold or changed, or nothing is said about what.
+        return None
+    if asks and not here:
+        # In the middle of a fight nobody wants to go to Faustus because of a question.
+        return None
+    return wish._replace(
+        get=get,
+        called=called,
+        enough=enough,
+        at_once=at_once,
+        any_price=any_price,
+    )
+
+
+def _collects(text: str) -> bool:
+    """Whether the player wants what the orders have brought."""
+    if COLLECT.search(text):
+        return True
+    rest = re.sub(PLACE, " ", text, flags=re.IGNORECASE)
+    gives = re.search(f"(?:{TURN})(?!好|到|完|成的|来的|的)", rest)
+    return bool(FETCH.search(text)) and not gives
+
+
+@functools.cache
+def _known() -> str:
+    """A pattern for a list of kinds, essences and items."""
+    names = [called for called, *_ in KINDS.values()]
+    names += [words.replace("石", STONE) for _, words in ITEMS.values()]
+    names += [re.escape(name) for name in ITEMS]
+    marks = [*TIERS.values(), *MOODS.values(), *ALONE.values(), KINDS[ESSENCES][0]]
+    marks = "|".join(marks)
+    one = f"(?:(?:{marks})(?:{marks}|的|级|之|及|以上|以下|往上)*|(?:{'|'.join(names)})的?)"
+    return f"{one}(?:\\s*(?:和|跟|与|、|以及|还有)\\s*{one})*"
+
+
+def _without(text: str) -> tuple[tuple[str | Essences, ...], str]:
+    """What the player does not want to give, as far as the rules know it, and the rest of the text."""
+    kinds = "|".join(called for called, *_ in KINDS.values())
+    text = re.sub(f"{OTHERS}(?:{kinds})?{STAYS}", " ", text)
+    # "不要换成混沌石，换成神圣石"
+    text = re.sub(f"{DO_NOT}{INTO}{_known()}了?", " ", text, flags=re.IGNORECASE)
+    found: list[str | Essences] = []
+
+    def cut(match: re.Match) -> str:
+        before = match.string[: match.start()]
+        if match.start(1) == match.start() and _other(before):
+            # The word before it is left for the model.
+            return " "
+        items, words = find(match[1])
+        essences, words = _essences(words)
+        # "咆哮精华" is not every essence.
+        named = _kinds(match[1])
+        found.extend(items)
+        found.extend(essences)
+        found.extend(kind for kind in named if kind != ESSENCES or not essences)
+        return " "
+
+    for pattern in (
+        f"(?:{EXCEPT})({_known()})(?:之外|以?外)?的?",
+        f"({_known()})(?:之外|以外)的?",
+        f"{NOT}({_known()})了?",
+        f"({_known()}){STAYS}",
+    ):
+        text = re.sub(pattern, cut, text, flags=re.IGNORECASE)
+    return tuple(dict.fromkeys(found)), text
+
+
+def _other(before: str) -> bool:
+    """Whether a word that no rule knows stands right before an item. 裂隙圣甲虫 are not all of the 圣甲虫."""
+    known = f"(?:^|{SPACE}|{FILLERS}|{INTO}|{_known()})$"
+    return not re.search(known, before.removesuffix("的"), re.IGNORECASE)
+
+
+def _sides(text: str) -> tuple[str, str, str, int]:
+    """What is given, the item that is wanted if one is named, what the player calls that item if it is not known, and
+    how many of it are enough."""
+    for words in (INTO, SWAP):
+        if not (found := re.search(words, text)):
+            continue
+        give, get, enough = text[: found.start()], text[found.end() :], 0
+        if counted := re.match(f"\\s*{NUMBER}{COUNTED}\\s*", get):
+            after = get[counted.end() :]
+            # "换一些" is no number.
+            if re.match(_known(), after, re.IGNORECASE) or (
+                words == INTO and re.search("[个颗块枚张]", counted[0])
+            ):
+                get, enough = after, count(counted[1])
+        items, rest = find(get)
+        if items:
+            # "换成神圣石，留一百个" goes on about what is given.
+            return f"{give} {rest}", items[0], "", enough
+        clause, *others = re.split(SPACE, get.strip(), maxsplit=1)
+        if words == INTO and _plain(clause):
+            called = re.sub("(?:吧|了|啊|呢|吗|嘛)+$", "", clause)
+            called = "" if re.fullmatch("钱|货币", called) else called
+            return f"{give} {' '.join(others)}", "", called, enough
+    return text, "", "", 0
+
+
+def find(text: str) -> tuple[list[str], str]:
+    """The items a text names, and the rest of it."""
+    found = []
+    for name, (_, words) in ITEMS.items():
+        words = f"{words.replace('石', STONE)}|{re.escape(name)}s?"
+        text, times = re.subn(words, " ", text, flags=re.IGNORECASE)
+        if times:
+            found.append(name)
+    return found, text
+
+
+def _kinds(text: str) -> list[str]:
+    return [kind for kind, (called, *_) in KINDS.items() if re.search(called, text)]
+
+
+def _plain(text: str) -> str:
+    """A text without the words that say nothing about the items."""
+    return re.sub(SPACE, "", re.sub(FILLERS, " ", text, flags=re.IGNORECASE))
+
+
+def _given(wish: Wish, text: str) -> Wish:
+    """Takes in what is said about the items that are given."""
+
+    def take(pattern: str) -> re.Match | None:
+        """Cuts the first match out of the text."""
+        nonlocal text
+        if found := re.search(pattern, text, re.IGNORECASE):
+            text = f"{text[: found.start()]} {text[found.end() :]}"
+        return found
+
+    # "单价两个混沌石以上的" comes first, because it names an item that is not given.
+    money = f"\\s*{NUMBER}{COUNTED}\\s*(?:混沌{STONE}?|c)"
+    price = "(?:单价|每个|一个|价格|价值|值)*"
+    if found := take(f"{price}{money}\\s*(?:及?以上|起|往上)") or take(
+        f"{price}(?:超过|大于|高于|不低于|至少){money}"
+    ):
+        wish = wish._replace(least=count(found[1]))
+    if found := take(f"(?:{LEFT}){NUMBER}(?!半){COUNTED}"):
+        wish = wish._replace(keep=count(found[1]))
+    half = take(f"(?:{LEFT})?(?:一半|半数)")
+    items, text = find(text)
+    kinds, (essences, others) = _kinds(text), _essences(text)
+    more = re.sub(f"{VALUABLE}|{NUMBER}{COUNTED}", " ", others)
+    if (
+        ESSENCES in kinds
+        or any(some.tiers for some in essences)
+        or not (kinds or items or _plain(more))
+    ):
+        text = others
+    else:
+        # 凡人的愤怒 is no essence, and neither is 贪婪圣甲虫.
+        essences = []
+    text = re.sub("|".join(KINDS[kind][0] for kind in kinds) or "$^", " ", text)
+    if ESSENCES not in kinds and (
+        any(some.tiers for some in essences)
+        or not (kinds or items)
+        and any(isinstance(one, Essences) for one in wish.without)
+    ):
+        # Nothing else has tiers.
+        kinds.append(ESSENCES)
+    valuable = 0
+    if not re.search(WORTHLESS, text):
+        text, valuable = re.subn(VALUABLE, " ", text)
+    text = re.sub(FILLERS, " ", text, flags=re.IGNORECASE)
+    if found := take(f"(?<!第){NUMBER}{COUNTED}"):
+        wish = wish._replace(amount=count(found[1]))
+    return wish._replace(
+        items=tuple(items),
+        kinds=tuple(kinds),
+        essences=tuple(essences),
+        valuable=bool(valuable),
+        half=bool(half),
+        rest=_plain(text),
+    )
+
+
+@functools.cache
+def _marks() -> re.Pattern:
+    """Finds what tells essences apart: a tier, which can be the first or the last of several, or a mood. The names of
+    the groups say what it is."""
+    tiers = [
+        f"(?P<{name}>{called}|(?:T|第)?[{place}{'零一二三四五六七'[place]}](?:级|阶))"
+        for place, (name, called) in enumerate(TIERS.items(), 1)
+    ]
+    tiers.append(f"(?P<{SPECIAL}>特殊|(?:无|没有?)等级|腐化)")
+    moods = [f"(?P<{name}>{called})" for name, called in (MOODS | ALONE).items()]
+    # What is behind the word for all of them belongs to the next ones.
+    several = (
+        f"(?:{'|'.join(tiers)})(?:级|之)?(?:(?P<up>及?以上|往上|起)|(?P<down>及?以下))?"
+    )
+    return re.compile(f"{several}|{'|'.join(moods)}|(?P<all>{KINDS[ESSENCES][0]})")
+
+
+def _essences(text: str) -> tuple[list[Essences], str]:
+    """The essences that a text names, and the rest of it.
+
+    "破空憎恨和尖啸悲痛" names two of them, and so does "破空的憎恨和悲痛". "憎恨之破空精华" is a single one.
+    """
+    names, groups, rest, end = list(TIERS), [], "", 0
+    # Whether the first and the last thing that was said of a group is a mood, and whether it is complete.
+    first = last = closed = False
+    for match in _marks().finditer(text):
+        said = [name for name, part in match.groupdict().items() if part]
+        between, end = text[end : match.start()], match.end()
+        rest += f"{between} "
+        if said == ["all"]:
+            closed = True
+            continue
+        is_mood = said[0] in MOODS or said[0] in ALONE
+        if is_mood:
+            closed |= first and not last
+        else:
+            closed |= last and not (first and re.fullmatch("[的之\\s]*", between))
+        if closed or not groups:
+            groups.append(([], []))
+            first, closed = is_mood, False
+        last, (tiers, moods) = is_mood, groups[-1]
+        if is_mood:
+            moods.append(said[0])
+        elif "up" in said:
+            # What has no tier is worth more than most of them.
+            tiers += [*names[names.index(said[0]) :], SPECIAL]
+        elif "down" in said:
+            tiers += names[: names.index(said[0]) + 1]
+        else:
+            tiers.append(said[0])
+    found = []
+    for tiers, moods in groups:
+        tiers = tuple(name for name in (*names, SPECIAL) if name in tiers)
+        if alone := tuple(mood for mood in moods if mood in ALONE):
+            # "破空和极恐精华" are those of a tier and one that has none.
+            found.append(Essences((), alone))
+            tiers = tuple(name for name in tiers if name != SPECIAL)
+        moods = tuple(mood for mood in moods if mood in MOODS)
+        if tiers or moods:
+            found.append(Essences(tiers, moods))
+    return found, rest + text[end:]
+
+
+def tier(name: str) -> str:
+    """The tier of an essence, by its English name. Empty if that cannot be told.
+
+    What has no tier is worth a lot, so a letter that was read wrong must not look like that.
+    """
+    first = "".join(ocr.words(name)[:1])
+    if ocr.same(first, KINDS[ESSENCES][1]):
+        return SPECIAL
+    return next((tier for tier in TIERS if ocr.same(first, tier)), "")
+
+
+def mood(name: str) -> str:
+    """What an essence is of, by its English name. Empty if that cannot be told."""
+    last = "".join(ocr.words(name)[-1:])
+    return next((mood for mood in MOODS | ALONE if ocr.same(last, mood)), "")
+
+
+def belongs(name: str, kind: str) -> bool:
+    """Whether an item is of a kind. An Essence Scarab is a scarab, so the last word that tells a kind counts.
+
+    But Maven's Chisel of Scarabs is none.
+    """
+    kinds = [
+        known
+        for part in ocr.words(name)
+        for known, (_, word, _) in KINDS.items()
+        if _is_word(part, word)
+    ]
+    return kinds[-1:] == [kind]
+
+
+def _is_word(part: str, word: str) -> bool:
+    if len(word) <= SHORT_WORD or part.endswith("s"):
+        return part.lower() == word.lower()
+    return ocr.same(part, word)
+
+
+def fits(name: str, kind: str, essences: Sequence[Essences] = ()) -> bool:
+    """Whether an item is of a kind. An essence also has to be one of `essences`, if there are some."""
+    some = kind == ESSENCES and essences
+    return belongs(name, kind) and (not some or any(one.has(name) for one in some))
+
+
+def distinctive(essences: Sequence[Essences]) -> list[str]:
+    """Words that together are in the names of all of these essences, but not in those of all others. Empty if there
+    are none."""
+    words: list[str] = []
+    for some in essences:
+        if not some.moods and (not some.tiers or SPECIAL in some.tiers):
+            return []
+        words += some.moods or some.tiers
+    return list(dict.fromkeys(words))
+
+
+def stays(name: str, without: Sequence[str | Essences]) -> bool:
+    """Whether an item is one of those that are not to be given. In doubt it is."""
+    return any(
+        (
+            one.has(name, unsure=True)
+            if isinstance(one, Essences)
+            else name == one or one in KINDS and belongs(name, one)
+        )
+        for one in without
+    )
+
+
+def spoken(name: str) -> str:
+    """What to call an item when it is read aloud."""
+    if name in ITEMS:
+        return ITEMS[name][0]
+    level = tier(name)
+    called = (MOODS | ALONE).get(mood(name)) if belongs(name, ESSENCES) else ""
+    if not (called and level):
+        return name
+    called = called.split("|")[0]
+    return (
+        f"{called}{'' if level == SPECIAL else '之' + TIERS[level].split('|')[0]}精华"
+    )
