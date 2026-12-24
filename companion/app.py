@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import atlas, control, landmarks, looks, panels, trade
+from companion import arbitrage, atlas, control, landmarks, looks, panels, trade
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
@@ -106,6 +106,7 @@ class Companion:
         self.speaker, self.show, self.captions = speaker, speaker.show, captions
         self.adviser = Adviser(http, settings)
         self.trader = trade.Trader(desktop, self.consult, speaker.show, note)
+        self.arbitrage = arbitrage.Arbitrage(self.trader, speaker.show, note)
         self.looks = Looks()
         # The last thing that was moved out of the inventory beside the Atlas, and the node that was clicked before.
         self.moved: tuple[Image.Image, tuple[float, float] | None] | None = None
@@ -232,9 +233,17 @@ class Companion:
             self.recent.append((now, Exchange(question.question, text)))
             return
         if self.settings.companion_control and looked is not None:
-            said = await self.trader.answer(
+            said = await self.arbitrage.answer(
                 question.question, process, self.begin_trade
             )
+            # A short answer such as "go on" is meant for what was talked about last.
+            if said is not None:
+                self.trader.attentive = 0.0
+            else:
+                said = await self.trader.answer(
+                    question.question, process, self.begin_trade
+                )
+                self.arbitrage.attentive = 0.0
             if said is not None:
                 await self.speak_answer(question, said, now, elapsed_ms)
                 return
@@ -251,11 +260,11 @@ class Companion:
                 picture=looked[2] if looked is not None else None,
             )
 
-    def begin_trade(self) -> None:
+    def begin_trade(self, said: str = trade.START) -> None:
         """The companion is about to take the mouse, for longer than for other tasks. The trader has its own limit."""
         if self.limit is not None:
             self.limit.reschedule(None)
-        self.speaker.say(trade.START)
+        self.speaker.say(said)
 
     async def consult(self, question: str, system: str) -> str:
         """What the model says to a question without a picture."""

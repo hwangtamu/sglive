@@ -101,6 +101,9 @@ def hear(text: str) -> Errand | None:
     if not called and not re.search(f"{SELL_OUT}|{PACK_UP}", text):
         return None
     rest = re.sub(CALLED, " ", text)
+    if called and not re.search(r"\w", rest):
+        # The name alone can come from noise, and nothing is bought because of that.
+        return Errand("report")
     if re.search(wishes.INTO, rest):
         # What it has brought is to be exchanged for something else.
         return None
@@ -297,6 +300,8 @@ class Arbitrage:
         desk, account, remark = Desk(self.trader), self.account, ""
         traded = Broker(desk, account, self.show, self.note, self.save)
         await self.trader.open()
+        # Nothing has been typed yet, so that the key for the inventory is not taken for text.
+        await desk.unpack()
         if order.what in ("start", "go on"):
             remark = await self.allow(desk, order)
             await self.choose_items(desk, order)
@@ -306,7 +311,6 @@ class Arbitrage:
                 less = round(cost - brings)
                 return self.ask(order, LOSES.format(brings=round(brings), less=less))
         self.before = account.earned, len(account.sales), account.gold
-        await desk.unpack()
         if order.what == "sell out":
             await traded.sell_out()
         elif order.what == "pack up":

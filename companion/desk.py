@@ -257,13 +257,29 @@ class Desk:
             return False
         hands = self.trader.hands
         self.trader.show(caption)
-        # This closes all windows.
-        await hands.press("space")
-        await asyncio.sleep(control.SETTLE_SECONDS)
+        if not await self.leave():
+            return False
         moved = await self.open_stash() and await self.put_away()
         await hands.press("space")
         await asyncio.sleep(control.SETTLE_SECONDS)
         return moved
+
+    async def leave(self) -> bool:
+        """Closes all windows. False if the exchange is still open."""
+        trader = self.trader
+        for tries in range(TRIES):
+            if tries:
+                # A box for numbers can have kept the key for itself. It does not after the list was open.
+                await trader.unfold(WANT)
+                await trader.hands.click(trader.open_list.place.at(exchange.LIST_CLOSE))
+                await trader.ready()
+            await trader.hands.press("space")
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            image = await trader.hands.look()
+            if not await asyncio.to_thread(trader.window, image):
+                return True
+        self.note("交易所关不掉")
+        return False
 
     async def open_stash(self) -> bool:
         """Walks to the stash and opens it."""
