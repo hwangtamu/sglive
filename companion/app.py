@@ -51,10 +51,13 @@ TAP_SECONDS = 0.25
 TAIL_SECONDS = 0.3
 # start.sh starts the recognizer for at most 30 s of speech.
 LONGEST_HOLD_SECONDS = 25
-# From the release of the key to the end of the reply. Nobody waits longer in a fight.
-ANSWER_SECONDS = 30
-# A control task can take several screenshot-and-action rounds.
-CONTROL_SECONDS = 180
+# From the release of the key to the end of the reply. A vision model can take tens of seconds on a picture.
+ANSWER_SECONDS = 120
+# How long one request to the model may wait for its first streamed byte. The screenshot model is shared and
+# occasionally sits in a queue for ~30 s, which used to trip httpx's read timeout.
+REQUEST_SECONDS = 120
+# A control task can take several screenshot-and-action rounds, each of which may be slow.
+CONTROL_SECONDS = 600
 # So many rounds in a row whose clicks change nothing, and the companion gives up.
 MOST_MISSES = 3
 # The character walks to a chest or the map device before its window opens.
@@ -695,7 +698,7 @@ async def run(settings: Settings) -> None:
         )
     journal = Journal(DATABASE, names(settings.companion_character))
     captions = Captions(macos.main_display()) if settings.status_bar else None
-    async with httpx.AsyncClient(timeout=ANSWER_SECONDS) as http:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(REQUEST_SECONDS, connect=10.0)) as http:
         speaker = Speaker(
             speech_command(settings), captions.show if captions else lambda text: None
         )
