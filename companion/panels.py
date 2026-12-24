@@ -403,7 +403,9 @@ def describe(now: Panels, size: tuple[int, int], missing: int | None = None) -> 
     lines = []
     if now.kinds:
         chosen = now.chosen or "选中的那种地图"
-        if now.maps is None:
+        if now.pointed:
+            count = "鼠标指针正指着其中一张"
+        elif now.maps is None:
             count = "鼠标指针那里挡住了一些格子，张数没有数清"
         else:
             count = f"这一页有 {len(now.maps)} 张"
@@ -411,7 +413,7 @@ def describe(now: Panels, size: tuple[int, int], missing: int | None = None) -> 
         if missing == 0:
             lines.append("- 玩家要的张数已经取够，不要再取。")
         elif now.pointed:
-            lines.append(f"- 取鼠标指针指着的这张：ctrl+click {place(now.pointed)}")
+            lines.append(f"- 取指针指着的这张：ctrl+click {place(now.pointed)}")
         elif now.maps:
             listed = "；".join(
                 f"ctrl+click {place(at)}"

@@ -74,14 +74,18 @@ def prompt(size: tuple[int, int] | None = None) -> str:
     return CONTROL_PROMPT.format(coordinates=coordinates)
 
 
-def pointed(at: tuple[float, float], size: tuple[int, int]) -> str:
-    """Where the pointer was when the player pressed the key, given from 0 to 1, in the model's coordinates."""
+def pointed(at: tuple[float, float], size: tuple[int, int], wish: str = "") -> str:
+    """Where the pointer was when the player pressed the key, given from 0 to 1, in the model's coordinates.
+
+    An item's description can hide so much that nothing is measured. So the way to take "this one" is given here.
+    """
     if not all(0 <= share <= 1 for share in at):
         return ""
-    return (
-        f"\n\n玩家按下键时鼠标指针在 {round(at[0] * size[0])} {round(at[1] * size[1])}，"
-        "玩家说“这个”“这张”就是指那里的东西。"
-    )
+    place = f"{round(at[0] * size[0])} {round(at[1] * size[1])}"
+    text = f"\n\n玩家按下键时鼠标指针在 {place}，玩家说“这个”“这张”就是指那里的东西。"
+    if THIS_ONE.search(wish):
+        text += f"它在仓库或背包里的话，拿它就写 ctrl+click {place}。"
+    return text
 
 
 def so_far(history: Sequence[str]) -> str:
@@ -99,6 +103,7 @@ def next_round(question: str, progress: str) -> str:
     )
 
 
+THIS_ONE = re.compile("这[张个件些]|它")
 MODIFIER = r"(?:ctrl|control|shift|alt|option|cmd|command|meta)"
 ACTION_LINE = re.compile(
     r"^(?:\d+[.)、]\s*|[-*•]\s*)?`?"

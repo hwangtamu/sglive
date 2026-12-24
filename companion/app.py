@@ -300,7 +300,9 @@ class Companion:
                 pieces = self.adviser.ask(
                     # The past comes before the present: what stands last weighs most.
                     with_facts(question.question, self.journal.situation(now), marked)
-                    + control.pointed(pressed_at, size)
+                    + control.pointed(
+                        pressed_at, size, "" if history else question.question
+                    )
                     + control.so_far(history)
                     + landmarks.hint(matches, size)
                     + panels.describe(found, size, progress.missing)

@@ -429,16 +429,35 @@ def test_the_place_the_player_points_at_is_given(tab: MapTab) -> None:
     at = as_pixels(tab.pointer)
 
     def copy(text: str) -> str:
-        offered = re.search(r"取鼠标指针指着的这张：(ctrl\+click \d+ \d+)", text)
+        offered = re.search(r"取指针指着的这张：(ctrl\+click \d+ \d+)", text)
         return offered[1] if offered else "done 拿好了。"
 
     played = play(tab, "DeepSeek", copy)
     assert tab.bag == [16] and (2, 3) not in tab.stash
     assert all(f"玩家按下键时鼠标指针在 {at}，" in played.text(n) for n in (0, 1))
     # An item shows its description over the other maps while the pointer is on it.
-    assert "没有数清" in played.text(0) and "这一页有 47 张" in played.text(1)
+    assert "鼠标指针正指着其中一张" in played.text(0)
+    assert "这一页有 47 张" in played.text(1)
     tab.pointer = (-5.0, 400.0)
     assert "鼠标指针在" not in play(tab, "DeepSeek", ["好的。"]).text(0)
+
+
+def test_this_one_is_taken_even_if_its_description_hides_the_grid(
+    tab: MapTab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tab.choose(16)
+    tab.pointer = STASH_CELLS[2, 3]
+    monkeypatch.setattr("companion.panels.read", lambda *_: panels.Panels())
+
+    def copy(text: str) -> str:
+        offered = re.search(r"拿它就写 (ctrl\+click \d+ \d+)", text)
+        return offered[1] if offered else "done 拿好了。"
+
+    assert "拿它就写" not in play(tab, "DeepSeek", ["好的。"]).text(0)
+    played = play(tab, "DeepSeek", copy, "拿这张")
+    assert tab.bag == [16] and (2, 3) not in tab.stash
+    # Once is enough: the place is empty now.
+    assert len(played.asked) == 2 and "鼠标指针在" in played.text(1)
 
 
 def test_the_prompt_asks_for_the_coordinates_that_are_used(tab: MapTab) -> None:
