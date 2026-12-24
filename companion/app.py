@@ -211,9 +211,13 @@ class Companion:
         question.picture = shot is not None
         now = self.now()
         if looked is not None and (name := landmarks.parse_remember(question.question)):
+            _, frame, picture = looked
             try:
+                found = await asyncio.to_thread(
+                    panels.read, picture.jpeg, frame[3], picture.pointer
+                )
                 saved = await asyncio.to_thread(
-                    landmarks.remember, name, looked[2].jpeg, looked[2].pointer
+                    landmarks.remember, name, picture.jpeg, picture.pointer, found.edge
                 )
                 text = f"记住了，这是{saved.label}。"
                 note(f"记住物体：{saved.label} -> {saved.crop}")
@@ -305,6 +309,9 @@ class Companion:
                 step = progress.next_step(size)
                 if progress.repeated == MOST_MISSES:
                     aborted = "同一步试了几次都没成，我先停下来。"
+                    if progress.placed:
+                        # All is done, and the model only waits for the portals. Or the button does nothing.
+                        aborted = progress.result
                     if progress.unknown:
                         thing = landmarks.KNOWN[progress.unknown][0]
                         aborted = (
@@ -414,23 +421,24 @@ class Companion:
                     aborted = "找不到游戏窗口，已停止操作。"
                     note(aborted)
                     break
-                walked_to = {
-                    match.landmark.name
+                walks = any(
+                    match.landmark.name in landmarks.IN_WORLD and match.covers(at)
                     for match in matches
-                    if match.landmark.name in landmarks.IN_WORLD
-                    and any(match.covers(at) for at in clicks)
-                }
+                    for at in clicks
+                )
                 guess = None
                 if progress.unknown and len(clicks) == 1:
-                    guess = progress.unknown, picture.jpeg, clicks[0]
-                    walked_to = {progress.unknown}
-                if walked_to:
-                    fresh, opened = await self.arrive(process, fresh, walked_to)
+                    guess, walks = (progress.unknown, picture.jpeg, clicks[0]), True
+                if walks:
+                    fresh, opened = await self.arrive(
+                        process, fresh, picture.jpeg, clicks[-1], found
+                    )
                     if fresh is None:
                         aborted = "找不到游戏窗口，已停止操作。"
                         note(aborted)
                         break
                     if not opened:
+                        progress.entering = False
                         history[-1] += f"；等了 {WALK_SECONDS:.0f} 秒，没看到窗口打开"
                 pointers = picture.pointer, fresh[2].pointer
                 missed = [
@@ -491,32 +499,41 @@ class Companion:
         return found, matches, nodes, button is not None
 
     def learn(self, name: str, jpeg: bytes, at: tuple[float, float]) -> None:
-        """Remembers a thing whose click opened its window, unless the player has shown the companion which one it is."""
-        if name in {landmark.name for landmark in landmarks.load()}:
-            return
+        """Remembers what a thing looked like that was not recognized, but whose click has opened its window."""
         try:
-            saved = landmarks.remember(name, jpeg, at)
+            saved = landmarks.remember(name, jpeg, at, again=True)
         except ValueError as error:
             note(f"没记住物体：{error}")
         else:
             note(f"自己记住了物体：{saved.label} -> {saved.crop}")
 
-    async def arrive(self, process: int, looked, names: set[str]):
-        """Looks again until the window of a thing in the world has opened. Gives the last look, and whether it has."""
+    async def arrive(
+        self,
+        process: int,
+        looked,
+        jpeg: bytes,
+        at: tuple[float, float],
+        before: panels.Panels,
+    ):
+        """Looks again until a click on a thing in the world has opened its window. Gives the last look, and whether it
+        has.
+
+        The click was at a point of the picture `jpeg`, with the windows `before`. They can stay open for a while.
+        """
         until = time.perf_counter() + WALK_SECONDS
-        known = {landmark.name for landmark in landmarks.load()}
+        spot = await asyncio.to_thread(landmarks.spot, jpeg, at, before.edge)
         while looked is not None:
             _, frame, picture = looked
-            found, matches, nodes = await self.find(picture, frame[3])
-            # The stash can still be open while the character walks to the map device.
-            walking = found.kinds and names == {landmarks.MAP_DEVICE}
-            if nodes or any(found.bag_cell) and not walking:
-                return looked, True
-            if names & known and not names & {m.landmark.name for m in matches}:
-                # Something covers it.
-                return looked, True
-            if time.perf_counter() > until:
-                return looked, False
+            found, _, nodes = await self.find(picture, frame[3])
+            opened = (
+                bool(nodes)
+                or bool(found.kinds) > bool(before.kinds)
+                or any(found.bag_cell) > any(before.bag_cell)
+                # Another window covers the world, such as an Atlas with a few nodes.
+                or not await asyncio.to_thread(landmarks.in_sight, spot, picture.jpeg)
+            )
+            if opened or time.perf_counter() > until:
+                return looked, opened
             await asyncio.sleep(control.SETTLE_SECONDS)
             looked = await self.look(process)
         return None, False

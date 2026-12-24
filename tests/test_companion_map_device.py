@@ -36,8 +36,9 @@ SPACE = 49
 WINDOW = (1728, 1000)
 WORLD = ground(1, (2400, 1500))
 PAPER = ground(2, (1130, 1000)).convert("L").point(lambda level: 40 + level // 2)
-# In the world, and on the Atlas with the colours of their tiers.
+# In the world, and on the Atlas with the colours of their tiers. The device never looks the same twice: its rings turn.
 DEVICE = (1300, 800)
+RINGS = ground(3, (400, 400))
 NODES = {
     "Atoll": (250, 220, RED),
     "Beach": (420, 380, WHITE),
@@ -65,13 +66,18 @@ class Hideout(MapTab):
         super().__init__()
         # "stash", "world" or "atlas".
         self.shows = "stash"
-        # Where the player stands, as the left top corner of what the camera shows.
+        # The ground of the hideout, and where the player stands, as the left top corner of what the camera shows.
+        self.ground = WORLD
         self.camera = (500, 300)
+        # Whether the hideout is seen between the stash and the inventory.
+        self.between = False
         self.node: str | None = None
         self.in_device: int | None = None
         self.portals = 0
         # Whether Space closes the windows. The player can have given it to a skill.
         self.space = True
+        # How far the rings of the map device have turned.
+        self.turned = 0
         # How long the character walks to the map device, and when it gets there.
         self.walk = 0.0
         self.arrives = float("inf")
@@ -101,10 +107,10 @@ class Hideout(MapTab):
                 self.shows = "world"
                 self.done.append("closed")
             super().click(ctrl)
+            if self.between:
+                self.click_world()
         elif self.shows == "world":
-            if self.under_pointer({"device": self.device}, 60):
-                self.arrives = time.perf_counter() + self.walk
-                self.done.append("device")
+            self.click_world()
         elif self.on_pointer is not None:
             # A click puts it down, in the inventory or in the small window.
             if cell:
@@ -133,20 +139,39 @@ class Hideout(MapTab):
             self.node = node
             self.done.append(node)
 
+    def click_world(self) -> None:
+        if self.under_pointer({"device": self.device}, 60):
+            self.arrives = time.perf_counter() + self.walk
+            self.done.append("device")
+
+    def world(self) -> Image.Image:
+        left, top = self.camera
+        image = self.ground.crop((left, top, left + WINDOW[0], top + WINDOW[1]))
+        x, y = self.device
+        self.turned += 50
+        rings = RINGS.rotate(self.turned).crop((60, 60, 340, 340))
+        disc = Image.new("L", rings.size)
+        ImageDraw.Draw(disc).ellipse((0, 0, 279, 279), 255)
+        image.paste(rings, (round(x) - 140, round(y) - 140), disc)
+        draw = ImageDraw.Draw(image)
+        for portal in range(self.portals):
+            at = x - 150 + 60 * portal
+            draw.ellipse((at - 20, y - 160, at + 20, y - 90), fill=(90, 140, 255))
+        return image
+
     def picture(self) -> bytes:
         if time.perf_counter() > self.arrives:
             self.shows, self.arrives = "atlas", float("inf")
         if self.shows == "stash":
-            return super().picture()
-        left, top = self.camera
-        image = WORLD.crop((left, top, left + WINDOW[0], top + WINDOW[1]))
+            beside = super().picture()
+            if not self.between:
+                return beside
+            image, box = Image.open(io.BytesIO(beside)), (610, 0, 1120, WINDOW[1])
+            image.paste(self.world().crop(box), box)
+            return jpeg(image)
+        image = self.world()
         draw = ImageDraw.Draw(image)
-        if self.shows == "world":
-            x, y = self.device
-            for portal in range(self.portals):
-                at = x - 150 + 60 * portal
-                draw.ellipse((at - 20, y - 160, at + 20, y - 90), fill=(90, 140, 255))
-        else:
+        if self.shows == "atlas":
             image.paste(PAPER, (0, 0))
             for x, y, colour in NODES.values():
                 draw_node(image, (x, y), colour)
@@ -501,25 +526,32 @@ def test_only_what_opened_its_window_is_remembered(
     at = as_pixels(hideout.device)
     play(hideout, "DeepSeek", [f"click 300 300\nclick {at}", "done"], "开图")
     assert hideout.shows == "atlas" and landmarks.load() == []
-    # The player knows better, even if the thing is not in sight.
+    # The player may have shown something else. That is kept, and what the click has opened is one more look of it.
     hideout.shows, hideout.camera, hideout.pointer = "world", (0, 0), (300, 300)
     play(hideout, "DeepSeek", ["done"], "记住这个是地图装置")
-    taught = landmarks.load()[0].crop.read_bytes()
+    crop = landmarks.load()[0].crop
+    shown = crop.read_bytes()
     hideout.camera = (600, 500)
     at = as_pixels(hideout.device)
     play(hideout, "DeepSeek", [f"click {at}", "done"], "开图")
-    assert hideout.shows == "atlas"
-    assert landmarks.load()[0].crop.read_bytes() == taught
+    assert hideout.shows == "atlas" and crop.read_bytes() == shown
+    assert [thing.name for thing in landmarks.load()] == [landmarks.MAP_DEVICE] * 2
+    hideout.shows = "world"
+    step = step_in(play(hideout, "DeepSeek", ["done"], "开图").text(0))
+    assert is_at(re.search(r"click (\d+ \d+)", step)[1], hideout.device)
 
 
+@pytest.mark.parametrize("shows", ["world", "stash"])
 def test_a_map_is_opened_in_a_new_league(
-    hideout: Hideout, monkeypatch: pytest.MonkeyPatch
+    hideout: Hideout, monkeypatch: pytest.MonkeyPatch, shows: str
 ) -> None:
     """With a few nodes the Atlas is known by the click on the map device, and the model has to find a node."""
     teach(hideout, "地图装置")
     hideout.choose(16)
     play(hideout, "DeepSeek", ["done"], "你好")
-    hideout.bag, hideout.shows = [16, 16], "world"
+    hideout.bag, hideout.shows = [16, 16], shows
+    # Between the windows the map device stands right beside the inventory, which stays open.
+    hideout.between, hideout.camera = True, (270, 300)
     for name in NODES.keys() - {"Beach", "Dunes", "Haven"}:
         monkeypatch.delitem(NODES, name)
 
@@ -565,6 +597,21 @@ def test_the_same_step_is_not_tried_for_ever(hideout: Hideout) -> None:
     assert len(played.asked) == 8
 
 
+def test_waiting_for_what_is_done_is_no_failure(hideout: Hideout) -> None:
+    teach(hideout, "地图装置")
+    hideout.choose(16)
+    play(hideout, "DeepSeek", ["done"], "你好")
+    hideout.bag, hideout.shows = [16], "world"
+
+    def replies(text: str) -> str:
+        return "wait 0" if "写 done" in step_in(text) else copying(text)
+
+    questions = "把地图放进地图装置", "激活"
+    played = play(hideout, "DeepSeek", replies, *questions)
+    assert hideout.done == ["device", "Dunes", "placed", "activated"]
+    assert played.speaker.said == ["地图放进去了，还没激活。", "传送门开了。"]
+
+
 def test_two_steps_that_undo_each_other_come_to_an_end(hideout: Hideout) -> None:
     teach(hideout, "地图装置")
     hideout.bag, hideout.shows = ["junk"], "world"
@@ -578,9 +625,16 @@ def test_the_check_shows_the_nodes(
     hideout: Hideout, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
 ) -> None:
     check = the_check(monkeypatch, tmp_path)
+    teach(hideout, "地图装置")
+    play(hideout, "DeepSeek", ["done"], "你好")
+    # It has two looks, but it is one thing.
+    hideout.shows = "world"
+    place = hideout.device[0] / WINDOW[0], hideout.device[1] / WINDOW[1]
+    landmarks.remember(landmarks.MAP_DEVICE, hideout.picture(), place, again=True)
     hideout.shows = "atlas"
     check.check_panels(hideout.capture(0))
     shown = capsys.readouterr().out
+    assert "教过它的有 地图装置，这张截图里有的都该认出来" in shown
     assert "，星图上 10 个节点（白 2、黄 2、红 5）。请看看" in shown
     assert "再自检一次" not in shown.partition("→ 想让它自己点地图装置")[0]
     marked = Image.open(tmp_path / "panels.jpg").convert("RGB")
@@ -622,6 +676,35 @@ def test_a_window_that_does_not_open_is_reported(
     played = play(hideout, "DeepSeek", [device, "done"], "开图")
     assert "；等了 0 秒，没看到窗口打开" in played.text(1)
     assert hideout.shows == "world"
+
+
+def test_the_windows_before_are_not_what_a_click_opens(hideout: Hideout) -> None:
+    """The map device can stand beside the stash. The windows stay open while the character walks to it."""
+    hideout.choose(16)
+    hideout.between, hideout.bag, hideout.walk = True, [16], 0.5
+    hideout.pointer = hideout.device
+    play(hideout, "DeepSeek", ["done"], "记住这个是地图装置")
+    # What the windows hide is no part of its place.
+    free = Image.open(landmarks.load()[0].crop).getchannel("A")
+    assert [free.getpixel((x, 300)) for x in (5, 432, 859)] == [0, 255, 0]
+    hideout.camera = (560, 260)
+    played = play(hideout, "DeepSeek", copying, "用背包里的地图开图")
+    assert hideout.done == ["device", "Dunes", "placed", "activated"]
+    assert "没看到窗口打开" not in played.text(1)
+
+
+def test_a_map_device_that_is_not_recognized_for_a_moment_is_no_open_atlas(
+    hideout: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "WALK_SECONDS", 0.0)
+    teach(hideout, "地图装置")
+    # In another hideout only the device itself is known, and only until it turns.
+    hideout.shows, hideout.ground, hideout.walk = "world", ground(9, WORLD.size), 60
+    hideout.turned = 0
+    device = f"click {as_pixels(hideout.device)}"
+    played = play(hideout, "DeepSeek", [device, "done"], "开图")
+    assert "（地图装置）" in step_in(played.text(0))
+    assert step_in(played.text(1)).startswith("没认出地图装置，也没认出星图")
 
 
 def test_a_look_is_not_learned_while_the_grid_may_show_the_maps_before(
@@ -675,9 +758,10 @@ def test_without_opencv_the_model_is_left_to_the_guide(
         ("打开地图", ""),
         ("点一下开图节点", ""),
         ("这张图刷完了，开个传送门", ""),
-        ("激活这个祭坛", ""),
-        # The map is in the device already.
-        ("激活", ""),
+        # These can be about a map that is in the device already.
+        ("激活", "activate"),
+        ("激活这个祭坛", "activate"),
+        ("先别激活", ""),
         ("打开星图", ""),
         ("打开地图装置", ""),
         ("离开这张图", ""),
@@ -927,6 +1011,23 @@ def test_the_next_step(question: str, found, matches, nodes, step: str) -> None:
     progress.see(found, matches, nodes)
     told = progress.next_step((1000, 1000))
     assert step in told and bool(step) == bool(told)
+
+
+def test_activate_alone_is_about_the_map_in_the_device() -> None:
+    progress = Progress("激活")
+    progress.see(seen(2, "T16"), [ACTIVATE], [NODE])
+    # The player can have put one there, or mean something else.
+    assert (
+        progress.next_step((1000, 1000)) == "" and str(progress) == "背包和开始时一样多"
+    )
+    assert progress.needed() == [ACTIVATE]
+    progress = Progress("激活")
+    progress.see(seen(2, "T16"), [ACTIVATE], [NODE], inside=True)
+    assert "下一步是 click 300 700（激活按钮）" in progress.next_step((1000, 1000))
+    progress.clicked(ACTIVATE.at, ctrl=False)
+    progress.see(seen(None), [MAP_DEVICE], [])
+    assert "看到传送门就办到了，写 done" in progress.next_step((1000, 1000))
+    assert progress.result == "传送门开了。"
 
 
 def test_what_the_player_is_told_when_the_model_says_nothing(hideout: Hideout) -> None:

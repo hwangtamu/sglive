@@ -148,7 +148,8 @@ def check_panels(picture: macos.Picture) -> None:
     the screen."""
     found = panels.read(picture.jpeg, picture.frame[3], picture.pointer)
     nodes = atlas.read(picture.jpeg) or []
-    taught = [landmark.label for landmark in landmarks.load()]
+    # A thing can have several looks.
+    taught = list(dict.fromkeys(landmark.label for landmark in landmarks.load()))
     matches = landmarks.match_all(picture.jpeg)
     if found.kinds or nodes or matches:
         path = PICTURES / "panels.jpg"

@@ -6,6 +6,7 @@ import io
 import json
 import random
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -144,7 +145,7 @@ def test_nothing_is_found_where_it_is_not() -> None:
     assert [places(picture) for picture in others] == [{}] * len(others)
 
 
-def test_the_pointer_is_not_part_of_the_thing() -> None:
+def test_the_pointer_alone_is_no_find() -> None:
     pointer = ground(5, (36, 36))
     first, second = window(200, 400), ground(6)
     first.paste(pointer, (800, 300))
@@ -155,6 +156,130 @@ def test_the_pointer_is_not_part_of_the_thing() -> None:
         pytest.approx(800, abs=1.5),
         pytest.approx(300, abs=1.5),
     )
+
+
+def turned(picture: Image.Image, at: tuple[int, int], seed: int) -> Image.Image:
+    """A picture in which all that is near a place looks different, as a map device does after a moment."""
+    picture = picture.copy()
+    picture.paste(ground(seed, (300, 220)), (at[0] - 150, at[1] - 110))
+    return picture
+
+
+def test_a_thing_is_known_by_itself_in_another_place() -> None:
+    """Also if it was taught where the game can draw the quests."""
+    first, second = window(200, 200), ground(30)
+    for picture, (x, y) in ((first, (1070, 420)), (second, (500, 300))):
+        picture.paste(ground(13, (240, 170)), (x - 120, y - 85))
+    landmarks.remember("map_device", jpeg(first), (1070 / 1200, 420 / 700))
+    assert places(second)["map_device"] == pytest.approx((500, 300), abs=2)
+
+
+def test_a_thing_that_never_looks_the_same_is_known_by_its_place() -> None:
+    first = turned(window(200, 200), (600, 350), 11)
+    landmarks.remember("map_device", jpeg(first), (0.5, 0.5))
+    for camera in ((200, 200), (330, 120), (20, 260)):
+        at = 800 - camera[0], 550 - camera[1]
+        found = places(turned(window(*camera), at, 12))
+        assert found["map_device"] == pytest.approx(at, abs=2)
+    # A part of a window is not known by what is around it: the Atlas is moved below its windows.
+    landmarks.remember("activate", jpeg(first), (0.5, 0.5))
+    assert set(places(turned(window(200, 200), (600, 350), 12))) == {"map_device"}
+
+
+def test_a_thing_is_known_by_its_place_while_it_glows() -> None:
+    """Then most of what is seen there is brighter, and looks different."""
+
+    def glowing(camera: tuple[int, int], at: tuple[int, int], seed: int) -> Image.Image:
+        picture = ImageEnhance.Contrast(window(*camera)).enhance(0.3)
+        picture.paste(ground(seed, (460, 340)), (at[0] - 230, at[1] - 170))
+        return picture
+
+    first = jpeg(glowing((200, 200), (600, 350), 11))
+    landmarks.remember("map_device", first, (0.5, 0.5))
+    found = places(glowing((330, 120), (470, 430), 12))
+    assert found["map_device"] == pytest.approx((470, 430), abs=2)
+
+
+# What the game draws over the world stays in its place: the effects, the minimap with the quests, and life and skills.
+DRAWN = [(0, 0, 1200, 68), (950, 0, 250, 700), (0, 555, 1200, 145)]
+
+
+def played(picture: Image.Image, drawn: list[tuple[int, int, int, int]]) -> Image.Image:
+    picture = picture.copy()
+    for seed, (x, y, across, down) in enumerate(drawn, 50):
+        picture.paste(ground(seed, (across, down)), (x, y))
+    return picture
+
+
+@pytest.mark.parametrize(
+    ("at", "drawn"),
+    [
+        ((500, 210), DRAWN[:1]),
+        ((850, 300), DRAWN[1:2]),
+        ((400, 470), DRAWN[2:]),
+        # The inventory, and another window on the left.
+        ((600, 350), [(0, 0, 400, 700), (800, 0, 400, 700)]),
+    ],
+)
+def test_what_the_game_draws_over_a_dark_world_does_not_count(
+    at: tuple[int, int], drawn: list[tuple[int, int, int, int]]
+) -> None:
+    def seen(camera: tuple[int, int], at: tuple[int, int], seed: int) -> Image.Image:
+        dark = ImageEnhance.Contrast(window(*camera)).enhance(0.3)
+        return played(turned(dark, at, seed), drawn)
+
+    first, edge = jpeg(seen((200, 200), at, 11)), 2 / 3 if len(drawn) > 1 else 1
+    landmarks.remember("map_device", first, (at[0] / 1200, at[1] / 700), edge)
+    there = at[0] - 60, at[1] + 40
+    found = places(seen((260, 160), there, 12))
+    assert found["map_device"] == pytest.approx(there, abs=3)
+
+
+def test_what_stays_in_its_place_in_every_picture_is_no_find() -> None:
+    """The game can also draw something elsewhere, such as the others of a party."""
+    party = [(150, 150, 130, 260)]
+    landmarks.remember("map_device", jpeg(played(window(200, 200), party)), (0.35, 0.5))
+    assert places(played(ground(30), party)) == {}
+    assert "map_device" in places(played(window(260, 160), party))
+
+
+def test_more_looks_of_a_thing_are_kept_until_it_is_taught_again(folder: Path) -> None:
+    scenes = [ground(seed) for seed in range(40, 47)]
+    at = 0.5, 0.45
+
+    def known() -> list[int]:
+        return [n for n, scene in enumerate(scenes) if places(scene)]
+
+    # Without one that is taught, the first look is it.
+    landmarks.remember("stash", jpeg(scenes[0]), at, again=True)
+    assert [path.name for path in folder.glob("*.json")] == ["stash.json"]
+    for scene in scenes[1:]:
+        landmarks.remember("stash", jpeg(scene), at, again=True)
+        time.sleep(0.01)
+    # The first one stays, and the oldest of the others have gone.
+    assert known() == [0, 3, 4, 5, 6]
+    landmarks.remember("guild_stash", jpeg(scenes[1]), at)
+    landmarks.remember("stash", jpeg(scenes[2]), at)
+    assert known() == [1, 2] and len(list(folder.iterdir())) == 4
+
+
+def test_a_place_is_in_sight_until_a_window_covers_it() -> None:
+    first = turned(window(200, 200), (600, 350), 11)
+    spot = landmarks.spot(jpeg(first), (0.5, 0.5))
+    assert landmarks.in_sight(spot, jpeg(turned(window(330, 120), (470, 430), 12)))
+    assert not landmarks.in_sight(spot, jpeg(ground(30)))
+    # Nobody can tell where there is nothing to be known by.
+    even = landmarks.spot(jpeg(Image.new("RGB", SIZE, "navy")), (0.5, 0.5))
+    assert landmarks.in_sight(even, jpeg(ground(30)))
+
+
+def test_what_was_taught_before_there_were_places_is_still_known(folder: Path) -> None:
+    folder.mkdir()
+    window(200, 400).crop((668, 209, 932, 391)).save(folder / "stash.png")
+    old = {"name": "stash", "label": "仓库", "crop": "stash.png"}
+    old["pointer"] = [800 / SIZE[0], 300 / SIZE[1]]
+    (folder / "stash.json").write_text(json.dumps(old), encoding="utf-8")
+    assert places(window(430, 250))["stash"] == pytest.approx((570, 450), abs=2)
 
 
 def test_what_could_not_be_found_again_is_refused(

@@ -36,8 +36,7 @@ NOT_WANTED = re.compile(
     re.IGNORECASE,
 )
 # These use a map up: "开图", "开一张 T16", "打开地图传送门" and "放进装置，开门". These do not: "打开地图页", "打开星图",
-# "打开地图装置", "离开这张图", "开过的图" and "开传送门回城". "打开地图" can also be the map over the world, and for "激活"
-# alone the map is in the device already.
+# "打开地图装置", "离开这张图", "开过的图" and "开传送门回城". "打开地图" can also be the map over the world.
 SHORT = "[^，。,.仓库拿取背]{0,8}?"
 OPEN = re.compile(
     rf"(?<![离打])开(?!过){SHORT}(?<!星)图(?![页标装设仪节])"
@@ -46,6 +45,8 @@ OPEN = re.compile(
     rf"|[放拿取塞插].*(?:开{SHORT}门(?![回离])|激活(?!我)|启动|activate)",
     re.IGNORECASE,
 )
+# This alone can be about anything, unless a map is in the device already.
+ACTIVATING = re.compile("激活(?!我)|启动|activate", re.IGNORECASE)
 # "把地图放进装置" and "放一张 T14 进去" leave it there. "放进仓库" is about something else, and "把这个放进去" can be.
 PLACE = re.compile(
     r"(?=.*(?:图|装置|T\d)).*(?:[放塞插]|装(?!置))[^，。,.]{0,10}?(?:[进入到在]|装置)(?!.{0,3}(?:仓库|背包))",
@@ -90,11 +91,14 @@ def _number(words: str) -> int | None:
 
 
 def goal(question: str) -> str:
-    """What is to become of a map: "open" if it is to be used up in the map device, "place" if only put there, or ""."""
+    """What is to become of a map: "open" if it is to be used up in the map device, "place" if only put there,
+    "activate" if that can be about one that is there already, or ""."""
     question = NOT_WANTED.sub("", "".join(question.split()))
     if OPEN.search(question):
         return "open"
-    return "place" if PLACE.match(question) else ""
+    if PLACE.match(question):
+        return "place"
+    return "activate" if ACTIVATING.search(question) else ""
 
 
 class Progress:
@@ -102,6 +106,9 @@ class Progress:
 
     def __init__(self, question: str, pointer: Point = (-1, -1)) -> None:
         self.goal = goal(question)
+        self.activating = self.goal == "activate"
+        if self.activating:
+            self.goal = ""
         # "开这张" is about what the player points at: a map in the inventory, a node, or what only the model can see.
         self.pointer = pointer if self.goal and THIS_ONE.search(question) else None
         self.this, self.unclear = "", False
@@ -186,6 +193,8 @@ class Progress:
         self.entering = False
         self.stuck |= self.closing and not self.in_world
         self.closing, self.inside = False, inside
+        if inside and self.activating:
+            self.goal = "open"
         if self.pointer and not self.seen:
             # The description of an item can hide so much of the inventory that it is not found beside the stash.
             hidden = found.kinds and not any(found.bag_cell) and self.pointer[0] > 0.5
@@ -310,7 +319,8 @@ class Progress:
         # points at.
         known = self.goal and self.nodes is not None and not self.unclear
         step = self._step(place) if known else ""
-        reached = step, str(self)
+        # The same place is not measured the same every time.
+        reached = re.sub(r"\d+ \d+", "", step), str(self)
         self.repeated = self.told[reached] if step else 0
         self.told[reached] += 1
         return f"\n\n程序看下来，{step}。和截图对不上就按截图来。" if step else ""
