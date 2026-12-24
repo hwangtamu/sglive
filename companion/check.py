@@ -7,13 +7,13 @@ import io
 import time
 
 import httpx
-from companion import macos, panels
+from companion import atlas, landmarks, macos, panels
 from companion.answer import Adviser
 from companion.app import DATABASE, names, save, speech_command, squeezed
 from companion.journal import Journal
 from companion.keys import KEYS
 from companion.log import default_logs, find_log
-from companion.pictures import prepare
+from companion.pictures import Shot, prepare
 from companion.voice import SILENT_RMS, Microphone, Speaker, loudness, recognize
 from gateway.config import Settings
 from PIL import Image, ImageDraw
@@ -144,14 +144,28 @@ async def check_model(adviser: Adviser) -> None:
 
 
 def check_panels(picture: macos.Picture) -> None:
-    """Whether the open windows of the game are recognized, for the player to compare with the screen."""
+    """Whether open windows, the nodes of the Atlas and taught things are recognized, for the player to compare with
+    the screen."""
     found = panels.read(picture.jpeg, picture.frame[3], picture.pointer)
-    if not found.kinds:
-        ask("想知道它认不认得出你的地图：打开仓库的地图页和背包，再自检一次")
-        return
-    path = PICTURES / "panels.jpg"
-    path.write_bytes(panels.mark(picture.jpeg, found))
-    result(True, f"仓库：{panels.summary(found)}。请看看 {path} 里的框对没对准")
+    nodes = atlas.read(picture.jpeg) or []
+    taught = [landmark.label for landmark in landmarks.load()]
+    matches = landmarks.match_all(picture.jpeg)
+    if found.kinds or nodes or matches:
+        path = PICTURES / "panels.jpg"
+        marked = panels.mark(picture.jpeg, found, [node.at for node in nodes])
+        path.write_bytes(landmarks.annotate(Shot(marked, b""), matches).whole)
+        known = (
+            f"{panels.summary(found)}{landmarks.summary(matches)}{atlas.summary(nodes)}"
+        )
+        result(True, f"认东西：{known}。请看看 {path} 里的框对没对准")
+    if not found.kinds and not nodes:
+        ask("想知道它认不认得出你的地图和星图：打开仓库的地图页或星图，再自检一次")
+    if taught:
+        ask(f"教过它的有 {'、'.join(taught)}，这张截图里有的都该认出来")
+    else:
+        ask(
+            "想让它自己点地图装置：把鼠标停在装置上，按住键说“记住这个是地图装置”，再自检一次"
+        )
 
 
 async def check_picture(settings: Settings, adviser: Adviser) -> None:

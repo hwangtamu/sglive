@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib
 import io
 import json
@@ -24,6 +25,7 @@ from companion.journal import Journal, Question
 from companion.keys import CONTROL, LEFT_CONTROL, LEFT_SHIFT, SHIFT
 from companion.landmarks import Landmark, Match, hint
 from companion.pictures import panel_unchanged
+from companion.progress import Progress, wanted
 from gateway.config import Settings
 from PIL import Image, ImageDraw
 
@@ -51,11 +53,36 @@ LEFT_CTRL, RIGHT_CTRL = 59, 62
 FRAME_SECONDS = 1 / 60
 
 
-def draw_map(draw: ImageDraw.ImageDraw, x: float, y: float) -> None:
-    draw.ellipse((x - 19, y - 19, x + 19, y + 19), fill=(60, 60, 60))
-    draw.ellipse((x - 19, y - 19, x + 19, y + 19), outline="silver", width=5)
-    for slope in (-8, 8):
-        draw.line((x - 8, y - slope, x + 8, y + slope), fill=(210, 40, 40), width=4)
+ROMAN = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI".split()
+
+
+@functools.cache
+def icon(item: int | str, size: int) -> Image.Image:
+    """A map with its tier on it, or something else, drawn large and made smaller as the game does it."""
+    image = Image.new("RGBA", (400, 400))
+    draw = ImageDraw.Draw(image)
+    if isinstance(item, int):
+        draw.ellipse((5, 5, 395, 395), (60, 60, 60), "silver", 50)
+        number = ROMAN[item - 1]
+        draw.text(
+            (200, 200),
+            number,
+            (210, 40, 40),
+            anchor="mm",
+            font_size=190,
+            stroke_width=6,
+        )
+    else:
+        draw.rectangle((5, 5, 395, 395), (70, 110, 60))
+        draw.polygon(((200, 5), (395, 200), (140, 395)), "wheat")
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def draw_item(
+    image: Image.Image, x: float, y: float, item: int | str, size: int
+) -> None:
+    drawn = icon(item, size)
+    image.paste(drawn, (round(x - size / 2), round(y - size / 2)), drawn)
 
 
 class MapTab:
@@ -63,7 +90,8 @@ class MapTab:
 
     def __init__(self) -> None:
         self.tier, self.stash = 1, {}
-        self.bag: list[int] = []
+        # The tiers of the maps, and the names of other things.
+        self.bag: list[int | str] = []
         self.on_pointer: int | None = None
         self.pointer = (900.0, 500.0)
         self.ctrl_since = self.pressed_at = float("inf")
@@ -138,15 +166,17 @@ class MapTab:
             inner = frame[0] + 8, frame[1] + 8, frame[2] - 8, frame[3] - 8
             draw.rectangle(inner, outline=(120, 115, 110), width=2)
             for x, y in places.values():
-                draw.rectangle((x - 22, y - 22, x + 22, y + 22), outline=(60, 52, 40))
+                cell = x - 22, y - 22, x + 22, y + 22
+                draw.rectangle(cell, outline=(90, 78, 60), width=2)
         for tier, (x, y) in {**TIERS, **SPECIAL}.items():
             fill = (230, 170, 60) if tier == self.tier else (20, 20, 20)
             draw.rectangle((x - 25, y - 25, x + 25, y + 25), fill=fill)
-            draw_map(draw, x, y)
-        cells = [STASH_CELLS[cell] for cell in self.stash]
-        cells += [at for at, _ in zip(BAG_CELLS.values(), self.bag, strict=False)]
-        for x, y in cells:
-            draw_map(draw, x, y)
+            draw_item(image, x, y, tier, 38)
+        # As large as their cells allow.
+        for cell, item in self.stash.items():
+            draw_item(image, *STASH_CELLS[cell], item, 38)
+        for (x, y), item in zip(BAG_CELLS.values(), self.bag, strict=False):
+            draw_item(image, x, y, item, 42)
         # The world between the panels is never still.
         shade = len(self.events) % 200
         draw.rectangle((610, 30, 1120, 900), fill=(shade, 90, 200 - shade))
@@ -187,7 +217,8 @@ class Speaker:
 def tab(monkeypatch: pytest.MonkeyPatch, tmp_path) -> MapTab:
     tab = MapTab()
     monkeypatch.setitem(sys.modules, "Quartz", tab)
-    monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path)
+    monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
+    monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.0)
     return tab
 
@@ -207,14 +238,16 @@ def play(
     tab: MapTab,
     model: str,
     replies: list[str] | Callable[[str], str],
-    question: str = "拿一张 T16 地图",
+    *questions: str,
 ) -> Played:
-    """Plays the model's replies, repeating the last one, until the companion ends."""
-    played = Played(asked=[], speaker=Speaker(), question=Question(datetime.now()))
+    """Plays the model's replies, repeating the last one, until the companion has done with all questions."""
+    played = Played(asked=[], speaker=Speaker())
+    spoken = questions or ("拿一张 T16 地图",)
+    heard = iter(spoken)
 
     def serve(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("transcriptions"):
-            return httpx.Response(200, json={"text": question})
+            return httpx.Response(200, json={"text": next(heard)})
         played.asked.append(json.loads(request.read()))
         if callable(replies):
             reply = replies(played.text(-1))
@@ -237,9 +270,12 @@ def play(
             companion = Companion(
                 settings, Journal(":memory:"), http, tab, played.speaker, None
             )
-            look = asyncio.create_task(companion.look(GAME[0]))
-            started = time.perf_counter()
-            await companion.answer(played.question, [LOUD], look, started, GAME[0])
+            for _ in spoken:
+                played.question = Question(datetime.now())
+                look = asyncio.create_task(companion.look(GAME[0]))
+                await companion.answer(
+                    played.question, [LOUD], look, time.perf_counter(), GAME[0]
+                )
 
     asyncio.run(run())
     return played
@@ -365,7 +401,7 @@ def test_as_many_maps_are_offered_as_are_wanted(
     ],
 )
 def test_the_number_of_maps_that_is_asked_for(question: str, count: int | None) -> None:
-    assert panels.wanted(question) == count
+    assert wanted(question) == count
 
 
 def test_maps_that_were_used_at_once_are_not_missing_again(tab: MapTab) -> None:
@@ -378,14 +414,14 @@ def test_maps_that_were_used_at_once_are_not_missing_again(tab: MapTab) -> None:
         offered = re.search(r"取 T16，一个动作取一张：(ctrl\+click \d+ \d+)", text)
         return offered[1] if offered else "done 好了。"
 
-    played = play(tab, "DeepSeek", use, "拿两张 T16 放进地图装置")
+    played = play(tab, "DeepSeek", use, "拿两张 T16")
     assert len(played.asked) == 5 and len(tab.stash) == 46
     assert "到现在背包和开始时一样多，还差 1 张。" in played.text(2)
     assert "到现在背包和开始时一样多，要的张数已经取够。" in played.text(4)
 
 
 def test_the_progress_is_counted_from_the_first_inventory_that_is_seen() -> None:
-    progress = panels.Progress("拿四张 T14")
+    progress = Progress("拿四张 T14")
     seen = []
     for cells in (None, 5, 6, None, 7, 9, 8):
         bag = None if cells is None else [(0.0, 0.0)] * cells
@@ -400,7 +436,7 @@ def test_the_progress_is_counted_from_the_first_inventory_that_is_seen() -> None
         "背包比开始时多了 4 格，要的张数已经取够",
         "背包比开始时多了 3 格，要的张数已经取够",
     ]
-    putting_away = panels.Progress("把这两张拿回仓库")
+    putting_away = Progress("把这两张拿回仓库")
     for cells in (3, 1):
         putting_away.see(panels.Panels(bag=[(0.0, 0.0)] * cells))
     assert str(putting_away) == "背包比开始时少了 2 格"
@@ -412,7 +448,7 @@ def test_nothing_is_done_with_places_that_are_gone(tab: MapTab) -> None:
     played = play(tab, "DeepSeek", replies)
     assert tab.tier == 16 and tab.bag == []
     assert (
-        f"第 1 轮：做了 click {tier} XVI；格子里换了地图，后面的动作没有执行；结果："
+        f"第 1 轮：做了 click {tier} XVI；画面会变，后面的动作没有执行；结果："
     ) in played.text(1)
     # The same again: now the click changes nothing, and the place is still right.
     played = play(tab, "DeepSeek", replies)
@@ -656,7 +692,8 @@ def test_no_places_are_given_for_anything_else(tab: MapTab) -> None:
         found = panels.read(output.getvalue(), 1000, (0.5, 0.5))
         assert found.kinds == {} and found.maps is None
         assert "地图" not in panels.describe(found, (1280, 741))
-    assert found.bag is None and panels.describe(found, (1280, 741)) == ""
+    assert found.bag is None
+    assert panels.describe(found, (1280, 741)) == ""
     assert panels.change(found, looked_at(tab)) == "地图页打开了"
 
 
@@ -673,18 +710,26 @@ def test_an_empty_page_and_the_changes_are_told(tab: MapTab) -> None:
     assert panels.change(two, two) == ""
 
 
-def test_the_check_shows_what_it_recognizes(
-    tab: MapTab, monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
-) -> None:
+def the_check(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """The module that tries everything on a Mac, without the Mac. Its pictures go into a folder of the test."""
     macos = types.ModuleType("companion.macos")
     monkeypatch.setitem(sys.modules, "companion.macos", macos)
     monkeypatch.setattr(companion, "macos", macos, raising=False)
     monkeypatch.delitem(sys.modules, "companion.check", raising=False)
     check = importlib.import_module("companion.check")
     monkeypatch.setattr(check, "PICTURES", tmp_path)
+    return check
+
+
+def test_the_check_shows_what_it_recognizes(
+    tab: MapTab, monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+) -> None:
+    check = the_check(monkeypatch, tmp_path)
     tab.choose(16)
     check.check_panels(tab.capture(GAME[0]))
-    assert "✓ 仓库：地图页选中 T16，格子里 48 张，背包 0 格" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "✓ 认东西：地图页选中 T16，格子里 48 张，背包 0 格。" in shown
+    assert "→ 想让它自己点地图装置" in shown
     marked = Image.open(tmp_path / "panels.jpg").convert("RGB")
     for (x, y), colour in ((TIERS[16], 0), (STASH_CELLS[7, 5], 2)):
         # The box around a place is 9 to each side in the smaller picture.
@@ -743,9 +788,11 @@ def test_a_window_of_another_size_is_not_compared() -> None:
 
 
 def test_a_landmark_is_given_in_the_coordinates_of_the_picture(tmp_path) -> None:
-    match = Match(Landmark("stash", "仓库", tmp_path), 500, 400, 220, 260, 0.9)
-    assert "框中心 (500, 400)，框约 220×260" in hint([match])
-    assert "框中心 (640, 296)，框约 281×192" in hint([match], (1280, 741))
+    match = Match(Landmark("stash", "仓库", tmp_path, (0.5, 0.5)), (0.5, 0.4), 90)
+    assert "- 红框 1：仓库，click 500 400" in hint([match], control.GRID)
+    assert "- 红框 1：仓库，click 640 296" in hint([match], (1280, 741))
+    # It is no help to a model that may only look.
+    assert hint([match]).endswith("- 红框 1：仓库")
 
 
 @pytest.mark.parametrize(

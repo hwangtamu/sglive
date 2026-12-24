@@ -172,7 +172,7 @@ class Settings(BaseModel):
     )
     companion_vocabulary: str = option(
         "流放之路, 神圣石, 崇高石, 混沌石, 圣甲虫, 裂隙, 深渊, 军团, 祭坛, 词缀, 抗性, 能量护盾, "
-        "升华, 塑界者, 裂界者, 异界, T16, T17, build, Atlas, Uber",
+        "升华, 塑界者, 裂界者, 异界, 星图, 地图装置, 传送门, T16, T17, build, Atlas, Uber",
         "companion",
         "names of the game the recognizer tends to mangle",
     )

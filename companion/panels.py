@@ -7,7 +7,6 @@ one. The frame around a grid can be found to the pixel, and everything else has 
 from __future__ import annotations
 
 import io
-import re
 from collections.abc import Iterator, Sequence
 from typing import NamedTuple
 
@@ -52,6 +51,8 @@ KIND_NAMES = [f"T{tier}" for tier in range(1, 17)] + ["橙色特殊地图", "皇
 PAGES = [(181 + 60.7 * page, 427) for page in range(6)]
 # From the middle of an icon or a tab to where a click no longer counts for it.
 TILE = 28
+# What closes the stash, and the inventory.
+MAPS_CROSS, BAG_CROSS = (630, 65), (-36, 64)
 
 # A line is brighter than what lies this far on either side of it. There is a second line only 8 further in.
 SIDE, LINE_LEVELS = 4, 15
@@ -65,12 +66,6 @@ CHOSEN_LEVELS = 90
 MOST_HIDDEN = 5
 # So many maps are listed for the model.
 MOST_LISTED = 12
-
-# "拿三张 T14" asks for three maps, "拿这张" and "取出地图" for one. "第三张", "下一张" and "三四张" are no numbers of maps.
-DIGITS = "一二两三四五六七八九十"
-COUNT = re.compile(rf"(?<![第上下{DIGITS}])([{DIGITS}]+|(?<!\d)\d+)[张个]")
-TAKE = re.compile(rf"拿|取(?!消)|掏|抽|给我|[来要](?=[{DIGITS}\d张个])")
-SEVERAL = re.compile("全|都|所有|每|几|些|多")
 
 
 class Panels(NamedTuple):
@@ -86,8 +81,18 @@ class Panels(NamedTuple):
     maps: Sequence[Point] | None = None
     # The one the pointer is on.
     pointed: Point | None = None
-    # The same for the inventory.
+    # The same two for the inventory.
     bag: Sequence[Point] | None = None
+    bag_pointed: Point | None = None
+    # The width and height of a cell in each of the two grids.
+    cell: Point = (0, 0)
+    bag_cell: Point = (0, 0)
+    # The maps in the inventory and their kinds, which are empty if not known. None if nobody can tell what is a map.
+    bag_maps: Sequence[tuple[Point, str]] | None = None
+    # Where the inventory begins, from 0 to 1 across the window. 1 if it is closed.
+    edge: float = 1
+    # The crosses that close the windows.
+    crosses: Sequence[Point] = ()
 
     def turns(self, at: Point) -> bool:
         """Whether a click at a point makes the grid show other maps."""
@@ -95,6 +100,18 @@ class Panels(NamedTuple):
         return any(
             abs(at[0] - x) < self.tile[0] and abs(at[1] - y) < self.tile[1]
             for x, y in (*others, *self.pages)
+        )
+
+    def item(self, at: Point) -> Point | None:
+        """The filled cell of the inventory at a point."""
+        return next(
+            (
+                (x, y)
+                for x, y in self.bag or ()
+                if abs(at[0] - x) < self.bag_cell[0] / 2
+                and abs(at[1] - y) < self.bag_cell[1] / 2
+            ),
+            None,
         )
 
 
@@ -207,7 +224,7 @@ class _Grid:
         )
 
     def above(self, at: Point) -> Point:
-        """A place that stays where it is when the grid is higher or lower: the game ends at the bottom of the window."""
+        """A place that does not move with the grid. It is measured from the bottom, where nothing covers the game."""
         return self.place(at)[0], HEIGHT - (HEIGHT - at[1]) * self.across
 
     def match(self, columns: bytes, rows: bytes) -> int:
@@ -225,6 +242,11 @@ class _Grid:
             max(max(_line(profile, i), _line(profile, i, -1)) for i in _around(at, 1))
             for profile, at in lines
         )
+
+    def pitch(self) -> Point:
+        """The size of a cell, as shares of the picture."""
+        pitch = self.layout.pitch
+        return self.picture.share(pitch * self.across, pitch * self.down)
 
     def cells(self) -> Iterator[Point]:
         (x, y), pitch = self.layout.cell, self.layout.pitch
@@ -272,7 +294,16 @@ def read(jpeg: bytes, height: float, pointer: Point) -> Panels:
     """Looks for both panels in the picture of a window that is `height` points high."""
     picture = _Picture(jpeg, height, pointer)
     bag, maps = picture.grid(BAG), picture.grid(MAPS)
-    found = Panels(bag=bag.filled()[0] if bag else None)
+    found = Panels()
+    if bag:
+        cells, pointed = bag.filled()
+        found = Panels(
+            bag=cells,
+            bag_pointed=pointed,
+            bag_cell=bag.pitch(),
+            edge=bag.left / picture.width,
+            crosses=[picture.share(*bag.above(BAG_CROSS))],
+        )
     if maps is None:
         return found
     icons = [maps.above(at) for at in KINDS]
@@ -293,6 +324,8 @@ def read(jpeg: bytes, height: float, pointer: Point) -> Panels:
         tile=picture.share(TILE * maps.across, TILE * maps.down),
         maps=cells,
         pointed=pointed,
+        cell=maps.pitch(),
+        crosses=[picture.share(*maps.above(MAPS_CROSS)), *found.crosses],
     )
 
 
@@ -303,17 +336,20 @@ def summary(found: Panels) -> str:
         count = "没数清" if found.maps is None else f"{len(found.maps)} 张"
         maps = f"地图页选中 {found.chosen or '不明'}，格子里 {count}"
     bag = "背包没数清" if found.bag is None else f"背包 {len(found.bag)} 格"
-    return f"{maps}，{bag}"
+    known = "、".join(kind or "等级不明" for _, kind in found.bag_maps or ())
+    return f"{maps}，{bag}{f'，里面的地图：{known}' if known else ''}"
 
 
-def mark(jpeg: bytes, found: Panels) -> bytes:
-    """The picture with a box at every place, for a person to see whether they are right."""
+def mark(jpeg: bytes, found: Panels, nodes: Sequence[Point] = ()) -> bytes:
+    """The picture with a box at every place, and at the nodes of the Atlas, for a person to see whether they are
+    right."""
     image = Image.open(io.BytesIO(jpeg)).convert("RGB")
     canvas = ImageDraw.Draw(image)
     half, line = image.height // 80, max(1, image.height // 400)
     for places, colour in (
-        ((*found.kinds.values(), *found.pages), "red"),
+        ((*found.kinds.values(), *found.pages, *found.crosses), "red"),
         ((*(found.maps or ()), *(found.bag or ())), "cyan"),
+        (nodes, "lime"),
     ):
         for x, y in places:
             x, y = x * image.width, y * image.height
@@ -323,59 +359,7 @@ def mark(jpeg: bytes, found: Panels) -> bytes:
     return encode(image, WHOLE_SIDE)
 
 
-def wanted(question: str) -> int | None:
-    """How many maps the player asks for. None if that is not clear, or if it is all of them."""
-    question = "".join(question.split())
-    if SEVERAL.search(question) or not TAKE.search(question):
-        return None
-    found = [_number(words) for words in COUNT.findall(question)] or [1]
-    if None in found or sum(found) > BAG.columns * BAG.rows:
-        return None
-    return sum(found)
-
-
-def _number(words: str) -> int | None:
-    if words.isdigit():
-        return int(words)
-    units = {"": 0, "两": 2} | {
-        digit: n for n, digit in enumerate("一二三四五六七八九", 1)
-    }
-    tens, ten, ones = words.rpartition("十")
-    if tens not in units or ones not in units:
-        return None
-    return (units[tens] or 1) * 10 + units[ones] if ten else units[ones]
-
-
-class Progress:
-    """How many maps a request still needs, by what has come into the inventory since it began."""
-
-    def __init__(self, question: str) -> None:
-        self.missing = wanted(question)
-        # The filled cells at the start, and when they were last counted.
-        self.first = self.last = None
-
-    def see(self, found: Panels) -> None:
-        if found.bag is None:
-            return
-        count = len(found.bag)
-        if self.last is None:
-            self.first = count
-        elif self.missing and count > self.last:
-            # Nothing is missing again when a map goes on into the map device.
-            self.missing = max(0, self.missing - (count - self.last))
-        self.last = count
-
-    def __str__(self) -> str:
-        if self.last is None:
-            return ""
-        more = self.last - self.first
-        text = f"背包比开始时{_by(more)}" if more else "背包和开始时一样多"
-        if self.missing == 0:
-            return f"{text}，要的张数已经取够"
-        return f"{text}，还差 {self.missing} 张" if self.missing and more >= 0 else text
-
-
-def _by(more: int) -> str:
+def by(more: int) -> str:
     return f"{'多' if more > 0 else '少'}了 {abs(more)} 格"
 
 
@@ -387,14 +371,14 @@ def change(before: Panels, now: Panels) -> str:
     elif now.chosen != before.chosen and now.chosen:
         news.append(f"格子换成了 {now.chosen}")
     if None not in (before.bag, now.bag) and len(now.bag) != len(before.bag):
-        news.append(f"背包{_by(len(now.bag) - len(before.bag))}")
+        news.append(f"背包{by(len(now.bag) - len(before.bag))}")
     return "，".join(news)
 
 
 def describe(now: Panels, size: tuple[int, int], missing: int | None = None) -> str:
     """What is open and the measured places, for the model, in the coordinates it uses.
 
-    As many maps are offered as are still missing: a small model takes all that it is offered.
+    `missing` is how many maps are still to be taken. Only so many are offered: a small model takes all that it is offered.
     """
 
     def place(at: Point) -> str:

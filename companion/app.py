@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import control, landmarks, panels
+from companion import atlas, control, landmarks, looks, panels
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
@@ -27,7 +27,9 @@ from companion.captions import Captions
 from companion.journal import Journal, Question
 from companion.keys import KEYS
 from companion.log import find_log
+from companion.looks import Looks
 from companion.pictures import Shot, panel_unchanged, prepare, size_of
+from companion.progress import Progress
 from companion.voice import (
     SILENT_RMS,
     Microphone,
@@ -37,6 +39,7 @@ from companion.voice import (
     recognize,
 )
 from gateway.config import Settings
+from PIL import Image
 
 DATABASE = Path(__file__).resolve().parents[1] / "results/companion/poe1.sqlite3"
 
@@ -54,6 +57,8 @@ ANSWER_SECONDS = 30
 CONTROL_SECONDS = 180
 # So many rounds in a row whose clicks change nothing, and the companion gives up.
 MOST_MISSES = 3
+# The character walks to a chest or the map device before its window opens.
+WALK_SECONDS = 4.0
 # What "and that one?" can refer to.
 RECENT_QUESTIONS = 4
 RECENT_AGE = timedelta(minutes=10)
@@ -100,6 +105,9 @@ class Companion:
         self.desktop = desktop
         self.speaker, self.show, self.captions = speaker, speaker.show, captions
         self.adviser = Adviser(http, settings)
+        self.looks = Looks()
+        # The last thing that was moved out of the inventory beside the Atlas, and the node that was clicked before.
+        self.moved: tuple[Image.Image, tuple[float, float] | None] | None = None
         self.apps = [squeezed(name) for name in names(settings.companion_apps)]
         self.now = datetime.now
         self.log: Path | None = None
@@ -203,11 +211,14 @@ class Companion:
         question.picture = shot is not None
         now = self.now()
         if looked is not None and (name := landmarks.parse_remember(question.question)):
-            saved = await asyncio.to_thread(
-                landmarks.remember, name, looked[2].jpeg, looked[2].pointer
-            )
-            text = f"记住了，这是{saved.label}。"
-            note(f"记住物体：{saved.label} -> {saved.crop}")
+            try:
+                saved = await asyncio.to_thread(
+                    landmarks.remember, name, looked[2].jpeg, looked[2].pointer
+                )
+                text = f"记住了，这是{saved.label}。"
+                note(f"记住物体：{saved.label} -> {saved.crop}")
+            except ValueError as error:
+                text = str(error)
             question.answer = text
             question.status = "answered"
             self.speaker.say(text, text)
@@ -276,22 +287,32 @@ class Companion:
         pixels = uses_pixels(self.adviser.model)
         # Where "this" was when the player pressed the key.
         pressed_at = picture.pointer
-        before: panels.Panels | None = None
-        progress = panels.Progress(question.question)
+        progress = Progress(question.question, picture.pointer)
+        # What may have been clicked in the last round though it was never taught, in which picture and where.
+        guess: tuple[str, bytes, tuple[float, float]] | None = None
         try:
             for turn in range(1, self.settings.companion_max_steps + 1):
                 size = size_of(shot.whole) if pixels else control.GRID
-                matches, found = await asyncio.gather(
-                    asyncio.to_thread(landmarks.match_all, picture.jpeg),
-                    asyncio.to_thread(
-                        panels.read, picture.jpeg, frame[3], picture.pointer
-                    ),
-                )
-                note(f"画面：{panels.summary(found)}")
-                if before is not None and (news := panels.change(before, found)):
+                sight = await self.identify(picture, frame[3], progress)
+                if news := progress.see(*sight):
                     history[-1] += f"；结果：{news}"
-                before = found
-                progress.see(found)
+                if guess and progress.opened(guess[0]):
+                    await asyncio.to_thread(self.learn, *guess)
+                if progress.placed and progress.in_world:
+                    # The map was used up.
+                    self.moved = None
+                found, matches = progress.found, progress.needed()
+                step = progress.next_step(size)
+                if progress.repeated == MOST_MISSES:
+                    aborted = "同一步试了几次都没成，我先停下来。"
+                    if progress.unknown:
+                        thing = landmarks.KNOWN[progress.unknown][0]
+                        aborted = (
+                            f"没找到{thing}。把鼠标停在它上面，按住键说“记住这个是{thing}”，"
+                            "以后我就认得了。"
+                        )
+                    note(aborted)
+                    break
                 marked = (
                     await asyncio.to_thread(landmarks.annotate, shot, matches)
                     if matches
@@ -301,7 +322,9 @@ class Companion:
                     # The past comes before the present: what stands last weighs most.
                     with_facts(question.question, self.journal.situation(now), marked)
                     + control.pointed(
-                        pressed_at, size, "" if history else question.question
+                        pressed_at,
+                        size,
+                        "" if history or progress.this else question.question,
                     )
                     + control.so_far(history)
                     + landmarks.hint(matches, size)
@@ -310,7 +333,8 @@ class Companion:
                         control.next_round(question.question, str(progress))
                         if history
                         else ""
-                    ),
+                    )
+                    + step,
                     marked or (),
                     [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
                     system=control.prompt(size if pixels else None),
@@ -321,14 +345,15 @@ class Companion:
                 record = []
                 if thought := control.thought(reply):
                     self.show(thought)
-                    record.append(thought)
+                    if not progress.goal:
+                        # Where the program knows the way, an old thought only leads a small model back to it.
+                        record.append(thought)
                 if not actions and (plain or not thought):
                     await self.speak_answer(question, plain or reply, now, elapsed_ms)
                     return
                 if len(actions) == 1 and actions[0].name == "done":
-                    await self.speak_answer(
-                        question, actions[0].args or plain or "好了。", now, elapsed_ms
-                    )
+                    said = actions[0].args or plain or progress.result
+                    await self.speak_answer(question, said, now, elapsed_ms)
                     return
                 # Where this round's clicks went.
                 clicks: list[tuple[float, float]] = []
@@ -348,15 +373,32 @@ class Companion:
                             held.append(key)
                         elif action.name == "release" and key in held:
                             held.remove(key)
+                        elif action.name == "key":
+                            progress.pressed(key)
                         at = control.clicked(action, size)
                         if at:
                             clicks.append(at)
+                            if progress.in_atlas and found.item(at):
+                                look = await asyncio.to_thread(
+                                    looks.item, picture.jpeg, at, found
+                                )
+                                self.moved = look, progress.node
+                            ctrl = control.moves_items((*action.modifiers, *held))
+                            progress.clicked(at, ctrl)
                         record.append(f"做了 {control.brief(action)}")
-                        if at and found.turns(at):
+                        turns = at and (
+                            found.turns(at)
+                            or progress.node == at
+                            or any(match.covers(at) for match in matches)
+                        )
+                        if turns or progress.closing and not progress.in_world:
                             # The places the model has seen are gone, and the game takes a moment to show the new ones.
                             settle *= 2
-                            if any(later.name != "done" for later in actions[number:]):
-                                record.append("格子里换了地图，后面的动作没有执行")
+                            if any(
+                                later.name not in ("done", "wait")
+                                for later in actions[number:]
+                            ):
+                                record.append("画面会变，后面的动作没有执行")
                             break
                     except Exception as error:
                         note(f"动作失败：{action.line}：{error}")
@@ -372,6 +414,24 @@ class Companion:
                     aborted = "找不到游戏窗口，已停止操作。"
                     note(aborted)
                     break
+                walked_to = {
+                    match.landmark.name
+                    for match in matches
+                    if match.landmark.name in landmarks.IN_WORLD
+                    and any(match.covers(at) for at in clicks)
+                }
+                guess = None
+                if progress.unknown and len(clicks) == 1:
+                    guess = progress.unknown, picture.jpeg, clicks[0]
+                    walked_to = {progress.unknown}
+                if walked_to:
+                    fresh, opened = await self.arrive(process, fresh, walked_to)
+                    if fresh is None:
+                        aborted = "找不到游戏窗口，已停止操作。"
+                        note(aborted)
+                        break
+                    if not opened:
+                        history[-1] += f"；等了 {WALK_SECONDS:.0f} 秒，没看到窗口打开"
                 pointers = picture.pointer, fresh[2].pointer
                 missed = [
                     panel_unchanged(shot.whole, fresh[0].whole, at, pointers)
@@ -399,6 +459,67 @@ class Companion:
                     control.key_up(key)
                 except Exception:
                     pass
+
+    async def find(self, picture, height: float):
+        """The open windows in a screenshot, what the player has taught, and the nodes of the Atlas."""
+        return await asyncio.gather(
+            asyncio.to_thread(panels.read, picture.jpeg, height, picture.pointer),
+            asyncio.to_thread(landmarks.match_all, picture.jpeg),
+            asyncio.to_thread(atlas.read, picture.jpeg),
+        )
+
+    async def identify(self, picture, height: float, progress: Progress):
+        """What `find` gives, with the maps in the inventory and the Activate button, and whether that was found."""
+        found, matches, nodes = await self.find(picture, height)
+        if not progress.seen or progress.found.chosen == found.chosen:
+            # Right after a click on another kind the grid can still show the one before.
+            await asyncio.to_thread(self.looks.learn, picture.jpeg, found)
+        maps = await asyncio.to_thread(self.looks.maps, picture.jpeg, found)
+        found, button = found._replace(bag_maps=maps), None
+        # Maps also lie in the small cells of other windows.
+        if self.moved and (nodes or progress.entered):
+            button = await asyncio.to_thread(
+                atlas.button, picture.jpeg, *self.moved, found.edge
+            )
+        if button:
+            activate = landmarks.named(landmarks.ACTIVATE, button)
+            others = [m for m in matches if m.landmark.name != landmarks.ACTIVATE]
+            matches = [*others, activate]
+        note(
+            f"画面：{panels.summary(found)}{landmarks.summary(matches)}{atlas.summary(nodes)}"
+        )
+        return found, matches, nodes, button is not None
+
+    def learn(self, name: str, jpeg: bytes, at: tuple[float, float]) -> None:
+        """Remembers a thing whose click opened its window, unless the player has shown the companion which one it is."""
+        if name in {landmark.name for landmark in landmarks.load()}:
+            return
+        try:
+            saved = landmarks.remember(name, jpeg, at)
+        except ValueError as error:
+            note(f"没记住物体：{error}")
+        else:
+            note(f"自己记住了物体：{saved.label} -> {saved.crop}")
+
+    async def arrive(self, process: int, looked, names: set[str]):
+        """Looks again until the window of a thing in the world has opened. Gives the last look, and whether it has."""
+        until = time.perf_counter() + WALK_SECONDS
+        known = {landmark.name for landmark in landmarks.load()}
+        while looked is not None:
+            _, frame, picture = looked
+            found, matches, nodes = await self.find(picture, frame[3])
+            # The stash can still be open while the character walks to the map device.
+            walking = found.kinds and names == {landmarks.MAP_DEVICE}
+            if nodes or any(found.bag_cell) and not walking:
+                return looked, True
+            if names & known and not names & {m.landmark.name for m in matches}:
+                # Something covers it.
+                return looked, True
+            if time.perf_counter() > until:
+                return looked, False
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            looked = await self.look(process)
+        return None, False
 
     async def speak_answer(
         self, question: Question, text: str, now: datetime, elapsed_ms

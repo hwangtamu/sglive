@@ -20,6 +20,8 @@ from gateway.config import Settings
 from PIL import Image
 
 FRAME = (100.0, 200.0, 800.0, 600.0)
+
+
 @pytest.fixture(autouse=True)
 def isolate_landmarks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
@@ -340,14 +342,35 @@ def test_control_stops_when_the_game_is_no_longer_in_front(
     assert question.answer == "游戏不在前台或窗口已关闭，已停止操作。"
 
 
+@pytest.mark.parametrize("control_on", [True, False])
 def test_remember_command_saves_the_hovered_crop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control_on: bool
 ) -> None:
+    pytest.importorskip("cv2")
+    noise = io.BytesIO()
+    Image.effect_noise((160, 120), 90).resize((800, 600)).save(noise, "PNG")
     model = Model([], transcript="记住这个是仓库")
-    companion, _, speaker = make_companion(tmp_path, model)
+    companion, desktop, speaker = make_companion(tmp_path, model, control_on=control_on)
+    monkeypatch.setattr(
+        desktop,
+        "capture",
+        lambda process: SimpleNamespace(
+            jpeg=noise.getvalue(), pointer=(0.5, 0.5), frame=FRAME
+        ),
+    )
     question = run_answer(companion, model)
     assert (tmp_path / "landmarks" / "stash.png").exists()
     assert (tmp_path / "landmarks" / "stash.json").exists()
     assert model.questions == []
     assert speaker.said == ["记住了，这是仓库。"]
     assert question.status == "answered"
+
+
+def test_a_remember_command_of_no_use_is_told(tmp_path: Path) -> None:
+    pytest.importorskip("cv2")
+    model = Model([], transcript="记住这个是仓库")
+    companion, _, speaker = make_companion(tmp_path, model)
+    question = run_answer(companion, model)
+    assert speaker.said == [question.answer] and "太平了" in question.answer
+    assert question.status == "answered" and model.questions == []
+    assert not (tmp_path / "landmarks").exists()
