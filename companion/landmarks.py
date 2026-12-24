@@ -194,16 +194,18 @@ def annotate(shot, matches: list[Match]):
     return Shot(output.getvalue(), shot.near)
 
 
-def hint(matches: list[Match]) -> str:
-    """The coordinates of the matches, added to the model's prompt."""
+def hint(matches: list[Match], size: tuple[int, int] = (1000, 1000)) -> str:
+    """The coordinates of the matches, added to the model's prompt. `size` is what its coordinates run to."""
     if not matches:
         return ""
     lines = [
-        f"- {match.landmark.label}（{match.landmark.name}）：框中心 ({match.x}, {match.y})，"
-        f"框约 {match.width}×{match.height}，可信度 {match.confidence:.2f}"
+        f"- {match.landmark.label}（{match.landmark.name}）："
+        f"框中心 ({match.x * size[0] // 1000}, {match.y * size[1] // 1000})，"
+        f"框约 {match.width * size[0] // 1000}×{match.height * size[1] // 1000}，"
+        f"可信度 {match.confidence:.2f}"
         for match in matches
     ]
     return (
-        "\n\n程序已在截图里用红框标出你记住的物体（0-1000 坐标），可以直接点框中心：\n"
+        "\n\n程序已在截图里用红框标出你记住的物体。要打开它时点框中心，它的面板已经开着就不用再点：\n"
         + "\n".join(lines)
     )

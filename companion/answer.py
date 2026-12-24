@@ -40,6 +40,11 @@ THOUGHT = re.compile(r"<think>.*?</think>", re.S)
 MARKUP = re.compile(r"[*#`]+|^\s*[-•]\s+", re.M)
 
 
+def uses_pixels(model: str) -> bool:
+    """Whether a model points at the pixels of the picture and not at a grid: gateway/executor.py has the same rule."""
+    return model.strip().lower().rsplit("/", 1)[-1].startswith(("claude-", "deepseek"))
+
+
 class Exchange(NamedTuple):
     question: str
     answer: str

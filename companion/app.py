@@ -13,20 +13,21 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import control, landmarks
+from companion import control, landmarks, panels
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
     Adviser,
     Exchange,
     sentences,
+    uses_pixels,
     with_facts,
 )
 from companion.captions import Captions
 from companion.journal import Journal, Question
 from companion.keys import KEYS
 from companion.log import find_log
-from companion.pictures import Shot, prepare
+from companion.pictures import Shot, panel_unchanged, prepare, size_of
 from companion.voice import (
     SILENT_RMS,
     Microphone,
@@ -51,6 +52,8 @@ LONGEST_HOLD_SECONDS = 25
 ANSWER_SECONDS = 30
 # A control task can take several screenshot-and-action rounds.
 CONTROL_SECONDS = 180
+# So many rounds in a row whose clicks change nothing, and the companion gives up.
+MOST_MISSES = 3
 # What "and that one?" can refer to.
 RECENT_QUESTIONS = 4
 RECENT_AGE = timedelta(minutes=10)
@@ -265,34 +268,59 @@ class Companion:
         elapsed_ms,
     ) -> None:
         """Runs action lines and looks again, until the model answers or the step cap is reached."""
+        # A line for each round: what the model meant to do, what was done, and what came of it.
         history: list[str] = []
         held: list[str] = []
         aborted = ""
+        misses = 0
+        pixels = uses_pixels(self.adviser.model)
+        # Where "this" was when the player pressed the key.
+        pressed_at = picture.pointer
+        before: panels.Panels | None = None
+        progress = panels.Progress(question.question)
         try:
-            for _ in range(self.settings.companion_max_steps):
-                extra = (
-                    "\n\n你已经执行过的动作：\n" + "\n".join(history[-16:])
-                    if history
-                    else ""
+            for turn in range(1, self.settings.companion_max_steps + 1):
+                size = size_of(shot.whole) if pixels else control.GRID
+                matches, found = await asyncio.gather(
+                    asyncio.to_thread(landmarks.match_all, picture.jpeg),
+                    asyncio.to_thread(
+                        panels.read, picture.jpeg, frame[3], picture.pointer
+                    ),
                 )
-                matches = await asyncio.to_thread(landmarks.match_all, picture.jpeg)
+                note(f"画面：{panels.summary(found)}")
+                if before is not None and (news := panels.change(before, found)):
+                    history[-1] += f"；结果：{news}"
+                before = found
+                progress.see(found)
                 marked = (
                     await asyncio.to_thread(landmarks.annotate, shot, matches)
                     if matches
                     else shot
                 )
                 pieces = self.adviser.ask(
+                    # The past comes before the present: what stands last weighs most.
                     with_facts(question.question, self.journal.situation(now), marked)
-                    + landmarks.hint(matches)
-                    + extra,
+                    + control.pointed(pressed_at, size)
+                    + control.so_far(history)
+                    + landmarks.hint(matches, size)
+                    + panels.describe(found, size, progress.missing)
+                    + (
+                        control.next_round(question.question, str(progress))
+                        if history
+                        else ""
+                    ),
                     marked or (),
                     [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
-                    system=control.CONTROL_PROMPT,
+                    system=control.prompt(size if pixels else None),
                 )
                 reply = "".join([piece async for piece in pieces])
                 note(f"模型：{reply.strip()[:300]!r}")
                 actions, plain = control.parse(reply)
-                if not actions:
+                record = []
+                if thought := control.thought(reply):
+                    self.show(thought)
+                    record.append(thought)
+                if not actions and (plain or not thought):
                     await self.speak_answer(question, plain or reply, now, elapsed_ms)
                     return
                 if len(actions) == 1 and actions[0].name == "done":
@@ -300,7 +328,10 @@ class Companion:
                         question, actions[0].args or plain or "好了。", now, elapsed_ms
                     )
                     return
-                for action in actions:
+                # Where this round's clicks went.
+                clicks: list[tuple[float, float]] = []
+                settle = control.SETTLE_SECONDS
+                for number, action in enumerate(actions, 1):
                     if action.name == "done":
                         # A done written with other actions waits for a fresh screenshot.
                         continue
@@ -308,27 +339,53 @@ class Companion:
                         aborted = "游戏不在前台或窗口已关闭，已停止操作。"
                         break
                     try:
-                        await control.perform(action, frame)
+                        await control.perform(action, frame, size, held)
                         note(f"动作：{action.line}")
+                        key = action.args.lower()
                         if action.name == "hold":
-                            held.append(action.args)
-                        elif action.name == "release" and action.args in held:
-                            held.remove(action.args)
-                        history.append(f"{action.line} -> 已执行")
+                            held.append(key)
+                        elif action.name == "release" and key in held:
+                            held.remove(key)
+                        at = control.clicked(action, size)
+                        if at:
+                            clicks.append(at)
+                        record.append(f"做了 {control.brief(action)}")
+                        if at and found.turns(at):
+                            # The places the model has seen are gone, and the game takes a moment to show the new ones.
+                            settle *= 2
+                            if any(later.name != "done" for later in actions[number:]):
+                                record.append("格子里换了地图，后面的动作没有执行")
+                            break
                     except Exception as error:
                         note(f"动作失败：{action.line}：{error}")
-                        history.append(f"{action.line} -> 失败：{error}")
+                        record.append(f"{control.brief(action)} 失败了：{error}")
                         break
+                history.append(f"第 {turn} 轮：" + "；".join(record))
                 if aborted:
                     note(aborted)
                     break
-                await asyncio.sleep(control.SETTLE_SECONDS)
+                await asyncio.sleep(settle)
                 fresh = await self.look(process)
                 if fresh is None:
                     aborted = "找不到游戏窗口，已停止操作。"
                     note(aborted)
                     break
+                pointers = picture.pointer, fresh[2].pointer
+                missed = [
+                    panel_unchanged(shot.whole, fresh[0].whole, at, pointers)
+                    for at in clicks
+                ]
+                if missed and all(missed):
+                    misses += 1
+                    history[-1] += "；画面没有变化，没点中或点了没用"
+                    note("点击没有效果")
+                elif clicks:
+                    misses = 0
                 shot, frame, picture = fresh
+                if misses == MOST_MISSES:
+                    aborted = "点了几次画面都没有变化，我先停下来。"
+                    note(aborted)
+                    break
             else:
                 await self.speak_answer(question, "这一轮操作先到这里。", now, elapsed_ms)
                 return

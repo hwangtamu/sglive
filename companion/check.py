@@ -7,7 +7,7 @@ import io
 import time
 
 import httpx
-from companion import macos
+from companion import macos, panels
 from companion.answer import Adviser
 from companion.app import DATABASE, names, save, speech_command, squeezed
 from companion.journal import Journal
@@ -143,6 +143,17 @@ async def check_model(adviser: Adviser) -> None:
         result(False, f"模型：{adviser.model} 出错：{error!r}")
 
 
+def check_panels(picture: macos.Picture) -> None:
+    """Whether the open windows of the game are recognized, for the player to compare with the screen."""
+    found = panels.read(picture.jpeg, picture.frame[3], picture.pointer)
+    if not found.kinds:
+        ask("想知道它认不认得出你的地图：打开仓库的地图页和背包，再自检一次")
+        return
+    path = PICTURES / "panels.jpg"
+    path.write_bytes(panels.mark(picture.jpeg, found))
+    result(True, f"仓库：{panels.summary(found)}。请看看 {path} 里的框对没对准")
+
+
 async def check_picture(settings: Settings, adviser: Adviser) -> None:
     ask(f"请在 {GAME_SECONDS} 秒内切到游戏，会截一张图；没开游戏就等它跳过")
     apps = [squeezed(name) for name in names(settings.companion_apps)]
@@ -161,6 +172,8 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
         save(shot, PICTURES)
         size = Image.open(io.BytesIO(picture.jpeg)).size
         result(True, f"截图：{app}，{size[0]}×{size[1]}，存在 {PICTURES}")
+        if settings.companion_control:
+            check_panels(picture)
     except Exception as error:
         result(False, f"截图：{error!r}")
         return

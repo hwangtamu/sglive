@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import app, control, landmarks
+from companion import control, landmarks
 from companion.app import Companion
 from companion.journal import Journal, Question
 from gateway.config import Settings
@@ -56,7 +56,7 @@ def test_action_lines_are_separated_from_prose() -> None:
 def test_perform_maps_points_and_calls_the_controls(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple] = []
 
-    def press_key(combo: str) -> None:
+    async def press_key(combo: str) -> None:
         calls.append(("key", combo))
 
     def key_down(combo: str) -> None:
@@ -74,8 +74,8 @@ def test_perform_maps_points_and_calls_the_controls(monkeypatch: pytest.MonkeyPa
     def scroll_by(dy: int) -> None:
         calls.append(("scroll", dy))
 
-    async def click_at(x: float, y: float, *, right: bool, double: bool) -> None:
-        calls.append(("click", x, y, right, double))
+    async def click_at(x: float, y: float, *, right, double, modifiers, flags) -> None:
+        calls.append(("click", x, y, right, double, *modifiers))
 
     async def drag_to(x1: float, y1: float, x2: float, y2: float) -> None:
         calls.append(("drag", x1, y1, x2, y2))
@@ -102,6 +102,7 @@ def test_perform_maps_points_and_calls_the_controls(monkeypatch: pytest.MonkeyPa
             "click 500 500 Enemy",
             "rclick 500 500 Ground",
             "double 500 500 Item",
+            "ctrl+click 500 500 Item",
             "drag 250 750 750 250 Map",
             "scroll 3",
             "wait 0",
@@ -121,6 +122,7 @@ def test_perform_maps_points_and_calls_the_controls(monkeypatch: pytest.MonkeyPa
         ("click", 500.0, 500.0, False, False),
         ("click", 500.0, 500.0, True, False),
         ("click", 500.0, 500.0, False, True),
+        ("click", 500.0, 500.0, False, False, "ctrl"),
         ("drag", 300.0, 650.0, 700.0, 350.0),
         ("scroll", 3),
     ]
@@ -223,10 +225,14 @@ def test_actions_run_and_a_second_screenshot_follows(
 ) -> None:
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.01)
     calls: list[tuple] = []
-    monkeypatch.setattr(control, "press_key", lambda combo: calls.append(("key", combo)))
 
-    async def click_at(x: float, y: float, *, right: bool, double: bool) -> None:
+    async def press_key(combo: str) -> None:
+        calls.append(("key", combo))
+
+    async def click_at(x: float, y: float, *, right, double, modifiers, flags) -> None:
         calls.append(("click", x, y, right, double))
+
+    monkeypatch.setattr(control, "press_key", press_key)
 
     monkeypatch.setattr(control, "click_at", click_at)
     model = Model(["click 500 500 Portal\nkey space\n", "done 传送门打开了。"])
@@ -238,7 +244,7 @@ def test_actions_run_and_a_second_screenshot_follows(
     ]
     assert desktop.captures == [501, 501]
     assert len(model.questions) == 2
-    assert "click 500 500 Portal -> 已执行" in (
+    assert "第 1 轮：做了 click 500 500 Portal；做了 key space\n" in (
         model.questions[1]["messages"][-1]["content"][-1]["text"]
     )
     assert speaker.said == ["传送门打开了。"]
@@ -249,7 +255,11 @@ def test_a_question_without_actions_just_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     called = []
-    monkeypatch.setattr(control, "press_key", lambda combo: called.append(combo))
+
+    async def press_key(combo: str) -> None:
+        called.append(combo)
+
+    monkeypatch.setattr(control, "press_key", press_key)
     model = Model(["能打，小心反射。"])
     companion, desktop, speaker = make_companion(tmp_path, model)
     question = run_answer(companion, model)
@@ -283,7 +293,11 @@ def test_done_written_with_actions_waits_for_a_fresh_screenshot(
 ) -> None:
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.01)
     calls = []
-    monkeypatch.setattr(control, "press_key", lambda combo: calls.append(combo))
+
+    async def press_key(combo: str) -> None:
+        calls.append(combo)
+
+    monkeypatch.setattr(control, "press_key", press_key)
     model = Model(["key space\ndone 打开了。\n", "done 这次真的打开了。"])
     companion, desktop, speaker = make_companion(tmp_path, model)
     question = run_answer(companion, model)
@@ -312,7 +326,11 @@ def test_control_stops_when_the_game_is_no_longer_in_front(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     called = []
-    monkeypatch.setattr(control, "press_key", lambda combo: called.append(combo))
+
+    async def press_key(combo: str) -> None:
+        called.append(combo)
+
+    monkeypatch.setattr(control, "press_key", press_key)
     model = Model(["key space\n"])
     companion, desktop, speaker = make_companion(tmp_path, model)
     desktop.front_app = lambda: (999, "Terminal com.apple.Terminal")
