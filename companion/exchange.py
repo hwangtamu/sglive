@@ -54,6 +54,11 @@ ORDER_COLUMNS, ORDER_ROWS = (-0.185, 0.153), tuple(0.223 + 0.1063 * n for n in r
 ORDER_WANT, ORDER_HAVE = (-0.075, -0.013, -0.018, 0.014), (0.016, -0.013, 0.078, 0.014)
 ORDER_STATE = (-0.075, 0.036, 0.075, 0.063)
 ORDER_BUYING, ORDER_SELLING = (-0.119, 0.016), (0.119, 0.016)
+# Its second line, with its own ratio and the best one of all orders like it, the numbers on its two icons, and the cross
+# that closes it.
+ORDER_OWN, ORDER_BEST = (-0.085, 0.018, -0.003, 0.0385), (0.003, 0.018, 0.085, 0.0385)
+ORDER_BOUGHT = (-0.147, -0.0115, -0.097, 0.0085)
+ORDER_LEFT, ORDER_CLOSE = (0.09, -0.0115, 0.142, 0.0085), (0.164, 0.0135)
 STATES = {"ORDERLISTED": "listed", "ORDERCOMPLETED": "completed"}
 STATES["ORDERCANCELLED"] = "cancelled"
 
@@ -64,12 +69,17 @@ RATIO_SPOTS = (-0.055, -0.004), (0.0, 0.0)
 TABLE_HEADS, TABLE_ROWS, TABLE_PITCH = (0.05, 0.074), (0.0695, 0.0945), 0.0213
 TABLE_HEAD, HEAD_ALIKE = (-0.075, -0.0105, 0.066, 0.0115), 0.6
 OFFERS = 5
-OFFER_RATIO, OFFER_STOCK = (-0.07, -0.0085, -0.012, 0.0095), (
+OFFER_RATIO, OFFER_STOCK = (-0.078, -0.0085, -0.01, 0.0095), (
     0.012,
     -0.0085,
     0.056,
     0.0095,
 )
+# With Alt held there are two such tables below each other: what can be had, and the offers of those who want the same.
+# From the title of a table to its first row. After the last row, one more says how much there is at worse prices.
+AVAILABLE, COMPETING = "AVAILABLE TRADES", "COMPETING TRADES"
+BOTH_BOX, TITLE_ROW = (-0.095, 0.035, 0.095, 0.41), 0.042
+TABLE_BOX = (-0.095, 0.035, 0.095, 0.23)
 
 # The list of items to choose from covers the exchange. The names have the same size in both, and three of them stand in
 # a row. A row that is not full stands in the middle.
@@ -91,7 +101,11 @@ ROW, ALIGNED = 0.0436, 0.02
 # there is only one line, the next one is further away than NEIGHBOUR. No name ends with one of the words of GOES_ON.
 SAME_NAME, NEIGHBOUR, GOES_ON = 0.0218, 0.029, re.compile(r"\b(?:of|the)$")
 OWNED = "owned"
-PERSON, OPTION = "faustus", "Currency Exchange"
+PERSON, OPTION, STASH, GUILD = "faustus", "Currency Exchange", "stash", "guild"
+# Where the title of the open stash stands: left, top, right and bottom from the corner of the window, in heights of it.
+STASH_TITLE = (0.2, 0.03, 0.42, 0.14)
+# What can stand on the button that closes an order for good, if the game asks about it.
+AGREES = {"OK", "YES", "CONFIRM", "ACCEPT"}
 # The whole window is looked through in these parts. In one piece, a few words in the middle are easily overlooked. What
 # lies on the border of one part is inside another one.
 PARTS = [
@@ -146,6 +160,21 @@ class Order(NamedTuple):
     # The middle of its two icons: what it has bought, and what is left to sell.
     buying: Point
     selling: Point
+    # The cross that closes it.
+    close: Point = (0, 0)
+    # Only if it was looked at closely: what the two icons say, and the ratio of the best order of this kind.
+    bought: int | None = None
+    left: int | None = None
+    best: float | None = None
+
+    @property
+    def price(self) -> float | None:
+        """How many pieces it asks for one."""
+        return self.want / self.have if self.want and self.have else None
+
+
+# The words are not found in exactly the same place in every picture, in heights of the game.
+SAME_PLACE = 0.01
 
 
 class Place(NamedTuple):
@@ -163,6 +192,11 @@ class Place(NamedTuple):
             for middle, part, length in zip(self.middle, spot, self.size, strict=True)
         )
         return x, y
+
+    def near(self, other: Place) -> bool:
+        """Whether the exchange was in the same place in another picture."""
+        moved = math.dist(self.middle, other.middle)
+        return self.size == other.size and moved < SAME_PLACE * self.height
 
     def spot(self, at: Point) -> Point:
         """The way back: how far from the middle a place is, in heights of the game."""
@@ -211,6 +245,28 @@ class Offer(NamedTuple):
 
     price: float
     stock: int
+
+
+class Side(NamedTuple):
+    """The offers of one side of the market, the best first, and how many pieces there are at worse prices."""
+
+    offers: Sequence[Offer] = ()
+    more: int = 0
+
+
+class Market(NamedTuple):
+    """Both sides of the market for the two chosen items."""
+
+    # What the player can have at once. The stock is counted in the wanted item.
+    available: Side
+    # Those who want the same as the player, and how many pieces of the player's item they give. The first one asks for
+    # the least. Orders of the player are among them.
+    competing: Side
+
+    @property
+    def shows(self) -> tuple:
+        """What has to stay the same for it to be read right. The stock changes at any moment."""
+        return tuple(tuple(offer.price for offer in side.offers) for side in self)
 
 
 class Entry(NamedTuple):
@@ -484,29 +540,88 @@ def _lit(view: _View) -> bool:
     return ImageStat.Stat(reddish).median[0] > LIT
 
 
-def orders(image: Image.Image, found: Exchange) -> list[Order]:
-    """The orders below, in the order in which the game fills the places."""
+def orders(image: Image.Image, found: Exchange, closely: bool = False) -> list[Order]:
+    """The orders below, in the order in which the game fills the places. `closely` also reads what is written small."""
     view = _View(image, found.place)
     spots = [(x, y) for y in ORDER_ROWS for x in ORDER_COLUMNS]
     texts = view.lines(*((ORDER_STATE, spot) for spot in spots))
     listed = []
-    for spot, text in zip(spots, texts, strict=True):
-        state = max(STATES, key=lambda state: alike(text, state))
-        if alike(text, state) < ALIKE:
+    for number_of, (spot, text) in enumerate(zip(spots, texts, strict=True)):
+        likely = max(STATES, key=lambda state: alike(text, state))
+        state = STATES[likely] if alike(text, likely) >= ALIKE else ""
+        if not state and number_of >= (found.count or 0):
             continue
         want, have = view.lines((ORDER_WANT, spot), (ORDER_HAVE, spot))
-        listed.append(
-            Order(
-                number(want),
-                number(have),
-                STATES[state],
-                *(
-                    found.place.at((spot[0] + x, spot[1] + y))
-                    for x, y in (ORDER_BUYING, ORDER_SELLING)
-                ),
-            )
+        if not state:
+            # A finished order of which a part was taken can be without a word, and without the second ratio.
+            own, best = view.lines((ORDER_OWN, spot), (ORDER_BEST, spot))
+            if not prices(own) or prices(best):
+                continue
+            state = "completed"
+        order = Order(
+            number(want),
+            number(have),
+            state,
+            *(
+                found.place.at((spot[0] + x, spot[1] + y))
+                for x, y in (ORDER_BUYING, ORDER_SELLING, ORDER_CLOSE)
+            ),
         )
+        listed.append(_closely(view, spot, order) if closely else order)
     return listed
+
+
+def _closely(view: _View, spot: Point, order: Order) -> Order:
+    """Adds what an order has brought so far, what is left of it, and how good the best one like it is."""
+    own, best, bought, left = view.lines(
+        (ORDER_OWN, spot), (ORDER_BEST, spot), (ORDER_BOUGHT, spot), (ORDER_LEFT, spot)
+    )
+    if not (order.want and order.have) and (order.want or order.have):
+        # One of the two numbers was not read, but the ratio says what it is.
+        each = prices(own)[:1]
+        if each and order.have:
+            order = order._replace(want=round(order.have * each[0]))
+        elif each:
+            order = order._replace(have=round(order.want / each[0]))
+    if not order.price:
+        return order
+    return order._replace(
+        **dict(zip(("bought", "left"), _progress(order, bought, left), strict=True)),
+        best=meant(best, order.price),
+    )
+
+
+def _progress(order: Order, bought: str, left: str) -> tuple[int | None, int | None]:
+    """How much an order has bought, and how much is left to sell. The pictures on the icons spoil some of the numbers.
+
+    Whoever takes a part of a listed order pays its price, so that the one follows from the other.
+    """
+    each = order.want / order.have
+
+    def readings(text: str, most: int) -> list[int]:
+        """What the digits can be. A part of the picture behind them can look like one more."""
+        digits = re.sub(r"\D", "", re.sub("[OoDQ]", "0", text))
+        found = [int(digits[:end]) for end in range(len(digits), 0, -1)]
+        return [one for one in found if one <= most]
+
+    # A better price can bring some more than was asked for.
+    haves = readings(left, order.have)
+    wants = readings(bought, max(order.want + 1, round(1.5 * order.want)))
+    if order.state == "listed":
+        # Otherwise it would be finished.
+        haves = [rest for rest in haves if rest]
+        wants = [got for got in wants if got < order.want]
+    for got in wants:
+        for rest in haves:
+            if abs(got - (order.have - rest) * each) <= 1 + each:
+                return got, rest
+    if order.state == "completed":
+        return (wants[0] if wants else None), (haves[0] if haves else None)
+    if haves:
+        return int((order.have - haves[0]) * each), haves[0]
+    if wants:
+        return wants[0], max(0, math.ceil(order.have - wants[0] / each))
+    return None, None
 
 
 def offers(image: Image.Image, found: Exchange, price: float) -> list[Offer]:
@@ -520,15 +635,91 @@ def offers(image: Image.Image, found: Exchange, price: float) -> list[Offer]:
     if max(likeness) < HEAD_ALIKE:
         return []
     top = TABLE_ROWS[likeness.index(max(likeness))]
-    for row in range(OFFERS):
-        spot = (0.0, top + TABLE_PITCH * row)
-        text, stock = view.lines((OFFER_RATIO, spot), (OFFER_STOCK, spot))
+    words = scan(image, view.box(TABLE_BOX), view.height)
+    for text, stock in _table(view, words, top)[:OFFERS]:
         each, pieces = meant(text, price), number(stock)
         # A worse offer never stands above a better one, so this one was read wrong.
         if not each or not pieces or listed and each > listed[-1].price:
             break
         listed.append(Offer(each, pieces))
     return listed
+
+
+def market(image: Image.Image, found: Exchange) -> Market | None:
+    """Both sides of the market. Only while the pointer is on the ratio and Alt is held."""
+    view = _View(image, found.place)
+    words = scan(image, view.box(BOTH_BOX), view.height)
+    texts, first = (
+        {},
+        view.middle[1] + (TABLE_HEADS[0] + 0.5 * TABLE_PITCH) * view.height,
+    )
+    for title in (AVAILABLE, COMPETING):
+        if word := _best(words, title):
+            top = (word.centre[1] - view.middle[1]) / view.height + TITLE_ROW
+            texts[title] = _table(view, words, top)
+            if AVAILABLE not in texts and word.centre[1] > first:
+                # There is a table above it, whose title was not read.
+                return None
+    # A lost point makes a price a hundred times as high. Most of them are read right, and all are close together.
+    ratios = [found.market, *(ratio for rows in texts.values() for ratio, _ in rows)]
+    firsts = [each[0] for each in map(prices, ratios) if each]
+    if not texts or not firsts:
+        return None
+    usual = statistics.median_low(firsts)
+    available = _side(texts.get(AVAILABLE, ()), usual, -1)
+    competing = _side(texts.get(COMPETING, ()), usual, 1)
+    if available is None or competing is None:
+        return None
+    if available.offers and competing.offers:
+        gives, asks = available.offers[0].price, competing.offers[0].price
+        # Whoever asks for less than somebody gives would have got it.
+        if asks < gives * (1 - 2 * ROUNDED):
+            return None
+    return Market(available, competing)
+
+
+def _table(view: _View, words: Sequence[Word], top: float) -> list[tuple[str, str]]:
+    """The ratio and the stock in each row of a table, and in the one below them.
+
+    The ratios begin and end at another place in every table. Where no words were found, the usual place is read.
+    """
+    rows, last = [], 0
+    for row in range(1, OFFERS + 2):
+        spot = (0.0, top + TABLE_PITCH * (row - 1))
+        y = view.middle[1] + spot[1] * view.height
+        line = [
+            word
+            for word in sorted(words, key=lambda word: word.left)
+            if abs(word.centre[1] - y) < 0.4 * TABLE_PITCH * view.height
+        ]
+        ratio = "".join(word.text for word in line if word.centre[0] < view.middle[0])
+        stock = "".join(word.text for word in line if word.centre[0] > view.middle[0])
+        if not prices(ratio):
+            (ratio,) = view.lines((OFFER_RATIO, spot))
+        if number(stock) is None:
+            (stock,) = view.lines((OFFER_STOCK, spot))
+        rows.append((ratio, stock))
+        if re.search("[:：]", ratio):
+            last = row
+    # A table with fewer rows is lower, and the numbers of the orders below it have no colon.
+    return rows[:last]
+
+
+def _side(rows: Sequence[tuple[str, str]], usual: float, sign: int) -> Side | None:
+    """One side of the market. The prices go up with the rows if `sign` is 1, and down if it is -1.
+
+    None if it has to be read again. A single row that was read wrong is left out.
+    """
+    listed: list[Offer] = []
+    for text, stock in rows[:OFFERS]:
+        each, pieces = meant(text, usual), number(stock)
+        if not each or not pieces or listed and sign * (each - listed[-1].price) < 0:
+            continue
+        listed.append(Offer(each, pieces))
+    if len(listed) < len(rows[:OFFERS]) - 1:
+        return None
+    more = number(rows[OFFERS][1]) if len(rows) > OFFERS else None
+    return Side(tuple(listed), more or 0)
 
 
 def choices(image: Image.Image, known: Choices | None = None) -> Choices | None:
@@ -793,12 +984,24 @@ def mark(image: Image.Image, found: Exchange | Choices) -> Image.Image:
     return marked
 
 
+def agreement(image: Image.Image) -> Point | None:
+    """The button to agree with, if the game asks something in the middle of the window."""
+    middle, height = image.width / 2, image.height
+    box = middle - 0.4 * height, 0.2 * height, middle + 0.4 * height, 0.8 * height
+    for word in scan(image, box, height):
+        if word.text.strip().upper() in AGREES:
+            return word.centre[0] / image.width, word.centre[1] / height
+    return None
+
+
 class Outside(NamedTuple):
     """What leads to the exchange while it is closed."""
 
     # The name over the head of Faustus, and the line to choose in a conversation.
     name: Point | None
     option: Point | None
+    # The name over the stash. The stash of the guild has another one.
+    stash: Point | None = None
 
 
 def outside(image: Image.Image) -> Outside:
@@ -815,15 +1018,53 @@ def outside(image: Image.Image) -> Outside:
     def share(word: Word) -> Point:
         return word.centre[0] / image.width, word.centre[1] / image.height
 
-    # Names over people are written in capitals. The map writes small ones, and the chat stands at the edge.
+    def nearest(found: Sequence[Word]) -> Point | None:
+        """The one that is closest to the character, who stands in the middle."""
+        return min(
+            map(share, found), key=lambda at: math.dist(at, (0.5, 0.5)), default=None
+        )
+
+    # Names in the world are written in capitals. The map writes small ones, and the chat stands at the edge.
     names = [
-        share(word)
+        word
         for word in words
-        if alike(letters(word.text)[: len(PERSON)], PERSON) >= ALIKE
-        and sum(map(str.isupper, word.text)) > sum(map(str.islower, word.text))
+        if sum(map(str.isupper, word.text)) > sum(map(str.islower, word.text))
     ]
     option = _best([word for word in words if not word.text.isupper()], OPTION)
+    left, top, right, bottom = (side * image.height for side in STASH_TITLE)
     return Outside(
-        min(names, key=lambda at: math.dist(at, (0.5, 0.5)), default=None),
+        nearest(
+            [
+                word
+                for word in names
+                if alike(letters(word.text)[: len(PERSON)], PERSON) >= ALIKE
+            ]
+        ),
         share(option) if option else None,
+        nearest(
+            [
+                word
+                for word in names
+                if letters(word.text) == STASH
+                and not (
+                    left < word.centre[0] < right and top < word.centre[1] < bottom
+                )
+                and not any(_follows(word, other) for other in names)
+            ]
+        ),
     )
+
+
+def _follows(word: Word, other: Word) -> bool:
+    """Whether a name in the world is only the end of a longer one that was read in two parts."""
+    high = word.bottom - word.top
+    level = abs(word.centre[1] - other.centre[1]) < high / 2
+    return level and other.left < word.left and word.left - other.right < high
+
+
+def stash_open(image: Image.Image) -> bool:
+    """Whether the window of the stash is open, by its title."""
+    box = [side * image.height for side in STASH_TITLE]
+    title = "".join(letters(word.text) for word in scan(image, box, image.height))
+    # That of the guild says so.
+    return STASH in title and GUILD not in title

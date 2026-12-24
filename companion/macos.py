@@ -6,10 +6,12 @@ gateway/macos_input.py can, so the event tap and the capture follow their code b
 
 from __future__ import annotations
 
+import contextlib
 import os
+import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from typing import NamedTuple
 
@@ -132,6 +134,17 @@ class KeyListener:
         Q.CFMachPortInvalidate(self.tap)
         Q.CFRunLoopStop(self.loop)
         self.thread.join(timeout=2)
+
+
+@contextlib.contextmanager
+def awake() -> Iterator[None]:
+    """Keeps the display on. It would go dark while the companion works and nobody touches the mouse."""
+    keeper = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
+    try:
+        yield
+    finally:
+        keeper.terminate()
+        keeper.wait()
 
 
 def front_app() -> tuple[int, str]:

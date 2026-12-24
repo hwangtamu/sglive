@@ -511,7 +511,7 @@ def test_the_window_is_checked_before_an_order(change: dict, reason: str) -> Non
         for side, amount in WINDOW.amounts.items()
     }
     window = WINDOW._replace(amounts=amounts, **change)
-    assert trade.wrong(window, OFFER, CHAOS, 30) == reason
+    assert trade.wrong(window, OFFER, CHAOS) == reason
 
 
 @pytest.mark.parametrize("why", ["stuck", "absent"])
@@ -1361,7 +1361,7 @@ def test_the_check_shows_what_is_read(
     game.chosen["have"], game.typed["have"] = WOE, "9"
     said = shown()
     assert said.startswith("✓ 浮士德的交易所：想要 Chaos Orb 12（游戏填的），")
-    assert f"拥有 {WOE} 9（红字）" in said and "，订单 1/10，30←0 completed。" in said
+    assert f"拥有 {WOE} 9（红字）" in said and "，订单 1/10，30←12 completed。" in said
     picture = Image.open(tmp_path / "exchange.jpg").convert("RGB")
     game.shown, game.side = "list", "have"
     said = shown()

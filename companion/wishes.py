@@ -297,6 +297,9 @@ def count(text: str) -> int:
             whole, part, digit = (whole + part + digit) * UNITS[sign], 0, 0
         else:
             part, digit = part + (digit or 1) * UNITS[sign], 0
+    if digit and text[-2:-1] in ("百", "千", "万"):
+        # 一千五 is 1500, and 一千零五 is 1005.
+        digit *= UNITS[text[-2]] // 10
     return whole + part + digit
 
 
@@ -376,7 +379,7 @@ def hear(text: str, open_already: bool = False) -> Wish | None:
     asks = bool(re.search(ASKS, plain))
     if asks and re.search(THIS, text):
         return None
-    without, plain = _without(plain)
+    without, plain = left_out(plain)
     if not re.search(TURN, re.sub(PLACE, "", plain, flags=re.IGNORECASE)):
         named = re.search(PLACE, text, re.IGNORECASE)
         if named and re.search("打开|开一?下|去|找", plain) and not asks:
@@ -427,7 +430,7 @@ def _known() -> str:
     return f"{one}(?:\\s*(?:和|跟|与|、|以及|还有)\\s*{one})*"
 
 
-def _without(text: str) -> tuple[tuple[str | Essences, ...], str]:
+def left_out(text: str) -> tuple[tuple[str | Essences, ...], str]:
     """What the player does not want to give, as far as the rules know it, and the rest of the text."""
     kinds = "|".join(called for called, *_ in KINDS.values())
     text = re.sub(f"{OTHERS}(?:{kinds})?{STAYS}", " ", text)

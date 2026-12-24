@@ -6,6 +6,7 @@ them from a picture, but ask this stand-in what the last picture shows. It can a
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import io
 import math
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 from companion import exchange
 from companion.control import KEY_CODES
+from companion.panels import Panels
 from companion.exchange import (
     FILLED,
     HAVE,
@@ -26,13 +28,16 @@ from companion.exchange import (
     Choices,
     Entry,
     Exchange,
+    Market,
     Offer,
     Order,
     Outside,
     Place,
     Point,
+    Side,
 )
 from PIL import Image, ImageDraw, ImageFont
+from tests.bazaar import Bazaar, Stand
 
 GAME = (501, "Path of Exile com.GGG.PathOfExile")
 # A window on a Mac with a title bar that is 28 high.
@@ -73,12 +78,21 @@ LEFT_CTRL, LEFT_ALT = 59, 58
 LETTERS = {code: key for key, code in KEY_CODES.items() if len(key) == 1}
 KEYS = {51: "backspace", 119: "end", 49: "space"}
 FAUSTUS = (0.62, 0.45)
+# The name over the stash, and how far the exchange moves if the inventory is open.
+STASH_NAME, ROOM_FOR_BAG = (0.36, 0.3), -0.296
+# The first cell of the inventory, from the right edge and the top of the game's picture, and how far the next one is.
+FIRST_CELL, CELL_PITCH = (-622.2 / 1080, 614.7 / 1080), 53 / 1080
+CELLS, ROWS_OF_BAG = 60, 5
+# The button of the question whether an order is really to be closed.
+CONFIRM = (0.0, 0.35)
+# So much time passes in the bazaar with every picture that is taken.
+LOOK_SECONDS = 0.35
 PLACES = [(x, y) for y in exchange.ORDER_ROWS for x in exchange.ORDER_COLUMNS]
 
 
 @dataclass
 class Listing:
-    """An order that was placed: what was asked for, how much of the items is left, and what they have brought."""
+    """An order that was placed: what was asked for and given, how much of that is left, and what it has brought."""
 
     want: str
     have: str
@@ -87,12 +101,32 @@ class Listing:
     bought: float = 0
     each: float = 0
     done: bool = False
+    give: int = 0
+    closed: bool = False
+    # The same order in the bazaar, and what was already taken out of it on both sides.
+    stand: Stand | None = None
+    taken: tuple[int, int] = (0, 0)
+
+    def __post_init__(self) -> None:
+        self.give = self.give or int(self.left)
+
+    def follow(self) -> None:
+        """Takes over what has happened in the bazaar."""
+        if self.stand:
+            self.done = self.stand.state == "completed"
+            self.closed = self.stand.closed
+            self.bought = self.stand.got - self.taken[0]
+            self.left = self.stand.left - self.taken[1]
 
 
 class Game:
-    """Gets its input as Quartz events, and is the desktop of the companion too."""
+    """Gets its input as Quartz events, and is the desktop of the companion too.
 
-    def __init__(self) -> None:
+    The market never moves, unless there is a bazaar.
+    """
+
+    def __init__(self, bazaar: Bazaar | None = None) -> None:
+        self.bazaar = bazaar
         # What Faustus knows of: what the player carries, and the stash tabs that were opened.
         self.owned: dict[str, int] = {CHAOS: 100}
         # What one piece brings, in Chaos Orbs, and how many of these are there at that price. The best comes first.
@@ -121,6 +155,16 @@ class Game:
         self.searched: set[str] = set()
         # Whether something keeps the order from being placed.
         self.refuses = False
+        # Whether the cross closes an order at once if it is clicked with Ctrl, and the order that the game asks about.
+        self.ctrl_closes, self.asks_about = True, None
+        # Whether Alt shows both sides of the market.
+        self.alt_shows = True
+        # The cells of the inventory with something in them, whether it is open, and the key that opens it.
+        self.filled: dict[int, tuple[str, int]] = {}
+        self.inventory, self.bag_key = False, "i"
+        # Whether an order takes what it gives from the stash before it takes it from the inventory, whether the name of
+        # the stash can be seen, and whether its open page takes what is moved there.
+        self.stash_first, self.stash_named, self.stash_takes = True, True, True
         # How many stacks of what an order has brought the right button takes, and whether a better price than the one
         # that was asked for leaves some pieces instead of bringing more.
         self.right_takes, self.gives_back = 99, False
@@ -154,10 +198,23 @@ class Game:
 
     def capture(self, process: int) -> SimpleNamespace:
         self.captures += 1
+        self.pass_time(LOOK_SECONDS)
         self.searched |= {self.word} - {""}
         self.seen = self.blur(self.snapshot())
         picture = jpeg(draw(self.seen)) if self.drawn else BLANK
         return SimpleNamespace(jpeg=picture, pointer=(0.5, 0.5), frame=FRAME)
+
+    @contextlib.contextmanager
+    def awake(self):
+        self.events.append({"kind": "awake"})
+        yield
+        self.events.append({"kind": "asleep"})
+
+    def pass_time(self, seconds: float) -> None:
+        if self.bazaar:
+            self.bazaar.advance(seconds)
+            for order in self.orders:
+                order.follow()
 
     # ---- What companion.control uses of Quartz. Every constant is its own name.
 
@@ -188,7 +245,7 @@ class Game:
             left, top, _, _ = FRAME
             # From the middle of MARKET RATIO, in heights of the game, as everything is measured.
             self.pointer = (
-                (event["at"][0] - left - MIDDLE[0]) / HEIGHT,
+                (event["at"][0] - left - MIDDLE[0]) / HEIGHT - self.shift()[0],
                 (event["at"][1] - top - MIDDLE[1]) / HEIGHT,
             )
             if kind in ("LeftMouseUp", "RightMouseUp"):
@@ -215,15 +272,46 @@ class Game:
     def near(self, spot: tuple[float, float], reach: float = 0.015) -> bool:
         return math.dist(self.pointer, spot) < reach
 
+    def shift(self) -> Point:
+        """The exchange makes room for the inventory."""
+        moves = self.inventory and self.shown in ("exchange", "list")
+        return (ROOM_FOR_BAG if moves else 0.0), 0.0
+
     def click(self, right: bool, ctrl: bool, double: bool) -> None:
         self.focus = "" if self.shown != "list" else self.focus
         at = self.pointer
+        if (
+            self.inventory
+            and (index := self.cell_at(both(at, self.shift()))) is not None
+        ):
+            if self.stash_open and ctrl and not right and self.stash_takes:
+                self.filled.pop(index, None)
+            return
         if not getattr(self, f"click_{self.shown}")(right, ctrl, double):
             self.lost.append((self.shown, at))
 
-    def person(self) -> tuple[float, float]:
-        """Faustus, seen from the middle of MARKET RATIO."""
-        x, y = FAUSTUS[0] * FRAME[2], FAUSTUS[1] * FRAME[3]
+    def cell_at(self, spot: Point) -> int | None:
+        """The cell of the inventory at a place that is measured from the middle of MARKET RATIO."""
+        x, y = share(spot)
+        near = (0.4 * CELL_PITCH * HEIGHT / side for side in FRAME[2:])
+        wide, high = near
+        return next(
+            (
+                index
+                for index in range(CELLS)
+                for at in [cell(index)]
+                if abs(at[0] - x) < wide and abs(at[1] - y) < high
+            ),
+            None,
+        )
+
+    def person(self) -> Point:
+        """Where Faustus stands."""
+        return self.seen_from_the_middle(FAUSTUS)
+
+    def seen_from_the_middle(self, at: Point) -> Point:
+        """A share of the window, measured from the middle of MARKET RATIO instead."""
+        x, y = at[0] * FRAME[2], at[1] * FRAME[3]
         return (x - MIDDLE[0]) / HEIGHT, (y - MIDDLE[1]) / HEIGHT
 
     # Each of these tells whether something was hit.
@@ -233,6 +321,8 @@ class Game:
         named = self.labelled() and self.near((x, y - 0.07), 0.02)
         if not self.stash_open and (named or self.near((x, y), 0.03)):
             self.shown = "exchange" if ctrl and self.ctrl_opens else "talk"
+        elif self.labelled() and self.near(self.seen_from_the_middle(STASH_NAME), 0.02):
+            self.stash_open = self.inventory = True
         # The character only walks there.
         return True
 
@@ -255,10 +345,22 @@ class Game:
                     self.tab = self.last_tab.get(side, "all")
                 self.word = self.word if self.word_stays else ""
                 return True
+        if self.asks_about:
+            if self.near(CONFIRM, 0.03):
+                self.close(self.asks_about)
+            self.asks_about = None
+            return True
         if self.over(exchange.BUTTON_BOX) and self.lit():
             self.place()
             return True
         for order, (x, y) in zip(self.orders, PLACES):
+            if self.near((x + exchange.ORDER_CLOSE[0], y + exchange.ORDER_CLOSE[1])):
+                if self.state(order) == "listed":
+                    if ctrl and self.ctrl_closes:
+                        self.close(order)
+                    else:
+                        self.asks_about = order
+                return True
             for which, spot in (
                 ("bought", exchange.ORDER_BUYING),
                 ("left", exchange.ORDER_SELLING),
@@ -292,6 +394,7 @@ class Game:
             if self.over((x - 0.04, y - 0.02, x + 0.16, y + 0.02)):
                 if name not in self.stuck:
                     self.chosen[self.side], self.shown = name, "exchange"
+                    self.focus = ""
                     self.picked.add(name)
                 return True
         return False
@@ -318,15 +421,36 @@ class Game:
             elif key.isdigit():
                 self.typed[self.focus] = text + key
         elif key == "space":
-            self.stash_open = False
+            self.stash_open = self.inventory = False
             self.shown = "world"
+        elif key == self.bag_key:
+            self.inventory = not self.inventory
         else:
             self.stray.append(key)
 
     # ---- The market
 
+    def sides(self) -> Market:
+        """What is offered for the two chosen items, and what others want for the same."""
+        want, have = self.chosen[WANT], self.chosen[HAVE]
+        if self.bazaar:
+            return self.bazaar.view(want, have)
+        available = [Offer(*offer) for offer in self.offers_for(want, have)]
+        # Those who want the same ask for a tenth more.
+        competing = [
+            Offer(1.1 * price, math.ceil(stock / price)) for price, stock in available
+        ]
+        return Market(
+            Side(tuple(available[: exchange.OFFERS])),
+            Side(tuple(reversed(competing[: exchange.OFFERS]))),
+        )
+
     def offers_for(self, want: str, have: str) -> list[tuple[float, int]]:
         """What one piece brings, and how many pieces of the wanted item there are. The best comes first."""
+        if self.bazaar:
+            return [
+                tuple(offer) for offer in self.bazaar.view(want, have).available.offers
+            ]
         if want == CHAOS:
             return self.market.get(have, [])
         price = self.market.get(want, [(0.0, 0)])[0][0]
@@ -340,6 +464,9 @@ class Game:
 
     def ratio(self) -> float | None:
         """At what price somebody takes the last one of the typed pieces."""
+        if self.bazaar:
+            pieces = int(self.typed[HAVE] or 0) or 1
+            return self.bazaar.price_of(self.chosen[WANT], self.chosen[HAVE], pieces)
         offers = self.offers_for(self.chosen[WANT], self.chosen[HAVE])
         rest = int(self.typed[HAVE] or 1)
         for price, stock in offers:
@@ -383,11 +510,16 @@ class Game:
         give, get = int(self.typed[HAVE]), int(self.typed[WANT])
         self.gold -= self.cost()
         have, want = self.chosen[HAVE], self.chosen[WANT]
+        self.use(have, give)
         self.owned[have] -= give
         self.placed.append((have, give, want, get))
         order = Listing(want, have, get, give, each=get / give)
         self.orders.append(order)
         self.typed = {WANT: "", HAVE: ""}
+        if self.bazaar:
+            order.stand = self.bazaar.place(want, get, have, give)
+            order.follow()
+            return
         # Those who offer as much or more take a part each.
         offers = self.offers_for(want, have)
         for number, (price, stock) in enumerate(offers):
@@ -402,20 +534,59 @@ class Game:
                 self.market[have][number] = price, stock - part * price
         order.left, order.bought = round(order.left), math.floor(order.bought + 1e-6)
 
+    def use(self, item: str, number: int) -> None:
+        """Takes what an order gives out of the inventory, as far as it does not come from the stash."""
+        inside = sum(some for name, some in self.filled.values() if name == item)
+        stashed = self.owned[item] - inside
+        rest = max(0, number - stashed) if self.stash_first else min(number, inside)
+        for index, (name, some) in list(self.filled.items()):
+            if name == item and rest:
+                part = min(rest, some)
+                rest -= part
+                self.filled[index] = name, some - part
+                if part == some:
+                    del self.filled[index]
+
     def state(self, order: Listing) -> str:
-        order.done = order.done or not order.left or order.bought >= order.get
+        if order.closed:
+            return "cancelled"
+        if not order.stand:
+            order.done = order.done or not order.left or order.bought >= order.get
         return "completed" if order.done else "listed"
+
+    def close(self, order: Listing) -> None:
+        if order.stand:
+            self.bazaar.close(order.stand)
+        order.closed = True
+
+    def best(self, order: Listing) -> float:
+        """The ratio of the best order like this one, or the one at which it was filled."""
+        if self.state(order) != "listed" or not self.bazaar:
+            return order.get / order.give
+        line = self.bazaar.line(order.want, order.have, True)
+        return min(stand.ratio for stand in line) if line else order.get / order.give
 
     def take(self, order: Listing, which: str, right: bool) -> None:
         """Moves as many stacks as there is room for, or a single one with the left button."""
+        if self.state(order) == "listed":
+            return
         number = getattr(order, which)
         most = self.right_takes if right else 1
-        stacks = min(math.ceil(number / 20), self.room, most)
+        stacks = min(math.ceil(number / 20), self.room, CELLS - len(self.filled), most)
         part = min(number, 20 * stacks)
         self.room -= stacks
         if part:
-            self.bag[order.want if which == "bought" else order.have] += part
+            item = order.want if which == "bought" else order.have
+            self.bag[item] += part
+            free = (index for index in range(CELLS) if index not in self.filled)
+            for stack, index in zip(range(stacks), list(free)):
+                self.filled[index] = item, min(20, int(part) - 20 * stack)
+            if self.bazaar:
+                # What is in the inventory can be given again.
+                self.owned[item] = self.owned.get(item, 0) + int(part)
         setattr(order, which, number - part)
+        got, rest = order.taken
+        order.taken = (got + part, rest) if which == "bought" else (got, rest + part)
         if not order.left and not order.bought:
             self.orders.remove(order)
 
@@ -462,6 +633,17 @@ class Game:
             for number, name in enumerate(row)
         ]
 
+    def spots(self, place: Point) -> list[Point]:
+        """The two icons of an order and its cross, as shares of the window."""
+        return [
+            share(both(place, spot), self.shift())
+            for spot in (
+                exchange.ORDER_BUYING,
+                exchange.ORDER_SELLING,
+                exchange.ORDER_CLOSE,
+            )
+        ]
+
     def hovers(self) -> bool:
         return self.shown == "exchange" and self.over((-0.078, -0.015, 0.078, 0.035))
 
@@ -491,16 +673,22 @@ class Game:
             gold=self.cost() if chosen and numbers.get(WANT) is not None else None,
             lit=self.lit() if self.shown == "exchange" else False,
             orders=[
-                Order(order.bought or order.get, order.left, self.state(order), *spots)
+                Order(
+                    *(order.get, order.give, self.state(order), *self.spots(place)),
+                    *(int(order.bought), int(order.left), self.best(order)),
+                )
                 for order, place in zip(self.orders, PLACES)
-                for spots in [
-                    [
-                        share((place[0] + x, place[1] + y))
-                        for x, y in (exchange.ORDER_BUYING, exchange.ORDER_SELLING)
-                    ]
-                ]
             ],
             offers=self.offers_for(*self.chosen.values()) if self.hovers() else [],
+            both=(
+                self.sides()
+                if chosen and self.hovers() and self.alt_shows and LEFT_ALT in self.held
+                else None
+            ),
+            asks=self.asks_about is not None,
+            shift=self.shift(),
+            stash_open=self.stash_open,
+            bag=[cell(index) for index in self.filled] if self.inventory else None,
             cells=self.cells() if self.shown == "list" else [],
             full=self.shown == "list" and len(self.rows()[self.scrolled :]) >= ROWS - 1,
             owned=dict(self.owned),
@@ -513,6 +701,7 @@ class Game:
     # ---- companion.exchange, for the last picture
 
     def where(self, image: Image.Image, off: Point = (0, 0)) -> Place:
+        off = both(off, self.seen.shift)
         x, y = (part + HEIGHT * more for part, more in zip(MIDDLE, off))
         return Place((x / SMALLER, y / SMALLER), HEIGHT / SMALLER, image.size)
 
@@ -545,6 +734,7 @@ class Game:
         if seen.shown != "list":
             return None
         counts = seen.owned if seen.counts and seen.side == HAVE else {}
+        off = both(OFF, seen.shift)
         return Choices(
             self.where(image, OFF),
             self.where(image, both(OFF, FIELD_OFF)),
@@ -553,14 +743,14 @@ class Game:
                 Entry(
                     name,
                     counts.get(name),
-                    share((x + 0.05, y), OFF),
-                    share((x - 0.02, y), OFF),
+                    share((x + 0.05, y), off),
+                    share((x - 0.02, y), off),
                 )
                 for name, (x, y) in seen.cells
             ],
             {
                 tab: share(
-                    (CATEGORY_LEFT + 0.04, CATEGORY_TOP + CATEGORY_PITCH * number), OFF
+                    (CATEGORY_LEFT + 0.04, CATEGORY_TOP + CATEGORY_PITCH * number), off
                 )
                 for number, tab in enumerate(seen.tabs)
             },
@@ -574,19 +764,42 @@ class Game:
     def offered(self, image: Image.Image, found: Exchange, price: float) -> list[Offer]:
         return [Offer(*offer) for offer in self.seen.offers[: exchange.OFFERS]]
 
-    def ordered(self, image: Image.Image, found: Exchange) -> list[Order]:
+    def ordered(
+        self, image: Image.Image, found: Exchange, closely: bool = False
+    ) -> list[Order]:
         return self.seen.orders
+
+    def market_read(self, image: Image.Image, found: Exchange) -> Market | None:
+        return self.seen.both
+
+    def agreement(self, image: Image.Image) -> Point | None:
+        return share(CONFIRM, self.seen.shift) if self.seen.asks else None
+
+    def panels_read(self, jpeg: bytes, height: float, pointer: Point) -> Panels:
+        """companion.panels, for the last picture."""
+        return Panels(bag=self.seen.bag)
+
+    def chest_open(self, image: Image.Image) -> bool:
+        return self.seen.stash_open
 
     def outside(self, image: Image.Image) -> Outside:
         person = FAUSTUS[0], FAUSTUS[1] - 0.07 * HEIGHT / FRAME[3]
         return Outside(
             person if self.seen.labelled else None,
             share((0.0, 0.3)) if self.seen.shown == "talk" else None,
+            STASH_NAME if self.seen.labelled and self.stash_named else None,
         )
 
 
 def both(off: Point, more: Point) -> Point:
     return off[0] + more[0], off[1] + more[1]
+
+
+def cell(index: int) -> Point:
+    """The middle of a cell of the inventory as a share of the window. It is measured from the right edge."""
+    column, row = divmod(index, ROWS_OF_BAG)
+    x, y = FIRST_CELL[0] + CELL_PITCH * column, FIRST_CELL[1] + CELL_PITCH * row
+    return 1 + x * HEIGHT / FRAME[2], (BAR + y * HEIGHT) / FRAME[3]
 
 
 def share(spot: Point, off: Point = (0, 0)) -> Point:
@@ -648,7 +861,7 @@ def draw(seen: SimpleNamespace) -> Image.Image:
     image = world().copy()
     pen = ImageDraw.Draw(image)
 
-    off = OFF if seen.shown == "list" else (0, 0)
+    off = both(OFF if seen.shown == "list" else (0, 0), seen.shift)
 
     def at(x: float, y: float) -> Point:
         return MIDDLE[0] + (x + off[0]) * HEIGHT, MIDDLE[1] + (y + off[1]) * HEIGHT
@@ -732,7 +945,7 @@ def draw(seen: SimpleNamespace) -> Image.Image:
             name(x, y, item, 0.0204)
             if seen.side == HAVE and seen.counts and seen.owned.get(item):
                 text(x - 0.04, y - 0.012, f"{seen.owned[item]}", TINY, WHITE, "lm")
-        off = both(OFF, FIELD_OFF)
+        off = both(off, FIELD_OFF)
         box(-0.05, 0.68, 0.2, 0.712, FIELD)
         words = seen.word or "Type keywords here..."
         text(

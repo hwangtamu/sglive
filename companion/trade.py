@@ -15,7 +15,7 @@ import math
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
@@ -32,6 +32,7 @@ from companion.exchange import (
     Exchange,
     Offer,
     Order,
+    Place,
     Point,
 )
 from companion.ocr import same
@@ -94,6 +95,7 @@ NOTHING = (
     "没看到能换的{kind}。先打开仓库，点一下放它们的那一页，游戏读到以后再跟我说一次。"
 )
 NOTHING_LEFT = "那就没有要换的了。"
+TOO_FEW, GREY = "数量不够了", "下单按钮是灰的，可能金币不够"
 NO_PLAN = "现在没有等着下的单。先告诉我要拿什么换什么。"
 FOR_WHAT = "要拿什么换{get}？说具体一点，比如“把高价值精华换成混沌石”。"
 CHOOSE_SYSTEM = "你帮《流放之路》一代国际服的玩家在通货交易所卖东西。玩家说中文，物品是英文名。严格按要求的格式回答。"
@@ -126,6 +128,10 @@ class Trouble(Exception):
 
 class Missing(Trouble):
     """The same for a single item that cannot be chosen. It can go on with the others."""
+
+
+class Away(Trouble):
+    """The game cannot be seen any more."""
 
 
 @dataclass(frozen=True)
@@ -268,12 +274,12 @@ class Hands:
     def __init__(self, desktop, process: int) -> None:
         self.desktop, self.process = desktop, process
         self.frame = 0.0, 0.0, 1.0, 1.0
-        # The last picture, as it came from the screen.
-        self.jpeg = b""
+        # The last picture, as it came from the screen, and where the pointer was.
+        self.jpeg, self.pointer = b"", (0.0, 0.0)
 
     def check(self) -> None:
         if self.desktop.front_app()[0] != self.process:
-            raise Trouble("游戏不在最前面了，我先停下来。")
+            raise Away("游戏不在最前面了，我先停下来。")
 
     async def look(self) -> Image.Image:
         self.check()
@@ -283,8 +289,9 @@ class Hands:
                 break
             except Exception as error:
                 if tries == TRIES:
-                    raise Trouble("截不到游戏画面，我先停下来。") from error
+                    raise Away("截不到游戏画面，我先停下来。") from error
         self.jpeg, self.frame = picture.jpeg, picture.frame
+        self.pointer = picture.pointer
         return await asyncio.to_thread(
             lambda: Image.open(io.BytesIO(picture.jpeg)).convert("RGB")
         )
@@ -349,10 +356,16 @@ class Trader:
         self.near: Exchange | None = None
         self.side = ""
         self.lists: dict[str, Choices] = {}
+        # Where the exchange was then.
+        self.base: Place | None = None
         # How many the player has of some items, as the list says. A digit can be missing.
         self.counts: dict[str, int] = {}
         # Whether letters arrive in the search field. An input method can keep them for itself.
         self.can_search = True
+
+    def attach(self, process: int) -> None:
+        """Gets ready to look at the window of a process. Nothing is clicked yet."""
+        self.hands, self.can_search = Hands(self.desktop, process), True
 
     async def answer(
         self, words: str, process: int, begin: Callable[[], None]
@@ -361,7 +374,7 @@ class Trader:
 
         `begin` is called before the first click.
         """
-        self.hands, self.can_search = Hands(self.desktop, process), True
+        self.attach(process)
         plan = self.plan if self.plan and self.plan.lots else None
         last = self.wish or (plan.again() if plan else None)
         about = time.monotonic() < self.attentive or wishes.orders(words)
@@ -586,7 +599,7 @@ class Trader:
                 await asyncio.sleep(control.SETTLE_SECONDS)
             # A click on the name over the head does as well as one on the body.
             for lower in (0, BODY):
-                name, option = await self.until(exchange.outside)
+                name, option, _ = await self.until(exchange.outside)
                 self.note(f"浮士德的名字：{name}，对话选项：{option}")
                 if option:
                     yield (option,)
@@ -595,24 +608,24 @@ class Trader:
                 else:
                     break
             for lower, *modifiers in ((BODY, "ctrl"), (0, "ctrl", "alt")):
-                if not (name := await self.hidden_name()):
+                name = await self.labelled(lambda image: exchange.outside(image).name)
+                self.note(f"按住 Alt 看到浮士德的名字：{name}")
+                if not name:
                     break
                 yield (name[0], name[1] + lower), *modifiers
             for match in await asyncio.to_thread(landmarks.match_all, self.hands.jpeg):
                 if match.landmark.name == landmarks.FAUSTUS:
                     yield match.at, "ctrl"
 
-    async def hidden_name(self) -> Point | None:
-        """Where the name of Faustus is while the key is held that shows the names."""
+    async def labelled(self, see: Callable[[Image.Image], T | None]) -> T | None:
+        """What `see` finds while the key is held that shows the names of everything."""
         self.hands.check()
         control.key_down("alt")
         try:
             await asyncio.sleep(control.SETTLE_SECONDS)
-            name, _ = await self.until(exchange.outside)
+            return await self.until(see)
         finally:
             control.key_up("alt")
-        self.note(f"按住 Alt 看到浮士德的名字：{name}")
-        return name
 
     # ---- The list of items
 
@@ -623,9 +636,11 @@ class Trader:
 
     async def unfold(self, side: str) -> None:
         """Opens the list of items for one of the two boxes."""
-        place, known = self.near.place, self.lists.get(side)
-        if known and known.place.size != place.size:
-            known = None
+        place = self.near.place
+        if self.base is None or not self.base.near(place):
+            # The lists are where they were only as long as the exchange is. It makes room for the inventory.
+            self.lists.clear()
+        self.base, known = place, self.lists.get(side)
 
         def see(image: Image.Image) -> Choices | None:
             if known:
@@ -858,6 +873,11 @@ class Trader:
         for _ in range(signs):
             await self.hands.press("backspace")
 
+    async def clear(self) -> None:
+        """Makes the game fill in the wanted amount, which it only does if nothing was typed there."""
+        if self.near.amounts[WANT].state not in (FILLED, ""):
+            await self.erase(WANT)
+
     async def fill(self, side: str, number: int) -> Exchange:
         """Types an amount, and gives what the window shows then."""
 
@@ -942,9 +962,7 @@ class Trader:
         """What can be had for the pieces of an item, or for so many of them that they bring `enough`. If there is no lot
         to make of it, "none", "cheap" or "unclear"."""
         await self.choose(HAVE, name)
-        if self.near.amounts[WANT].state not in (FILLED, ""):
-            # The game only fills in what was not typed.
-            await self.erase(WANT)
+        await self.clear()
         pieces = await self.pieces(name, wish)
         if not pieces:
             return "none"
@@ -1129,8 +1147,7 @@ class Trader:
     async def worth(self, name: str) -> float | None:
         """What one piece of an item brings now."""
         await self.choose(HAVE, name)
-        if self.near.amounts[WANT].state not in (FILLED, ""):
-            await self.erase(WANT)
+        await self.clear()
         # More than the player has can be typed too, and the game still says what it would bring.
         for pieces in (1, 100, 10000):
             await self.fill(HAVE, pieces)
@@ -1202,20 +1219,31 @@ class Trader:
                 "浮士德那里 10 个订单位置都占满了，要先等成交，或者取消几个。"
             )
         await self.choose(HAVE, lot.name)
-        if self.near.amounts[WANT].state not in (FILLED, ""):
-            await self.erase(WANT)
+        await self.clear()
         await self.fill(HAVE, lot.pieces)
         now = await self.offered(lot.pieces) or 0
         # An order is filled at its price or a better one. The new price is taken if it is about as good.
         price = now if now >= STILL_GOOD * lot.price else lot.price
         await self.fill(WANT, price)
-        found = await self.ready(lambda found: not wrong(found, lot, plan.get, price))
-        if found is None:
-            seen = await self.until(self.window)
-            return None, wrong(seen, lot, plan.get, price) if seen else "窗口不见了"
-        self.note(f"下单：{found}")
+        lot = replace(lot, price=price)
+        if problem := await self.checked(lot, plan.get):
+            return None, problem
         # From here on it counts as done, so that it is never placed twice.
         plan.lots.pop(0)
+        await self.submit(lot.name)
+        return lot, ""
+
+    async def checked(self, lot: Lot, get: str) -> str:
+        """Waits until the window shows an order as it is to be placed. Otherwise gives the reason why it does not."""
+        if await self.ready(lambda found: not wrong(found, lot, get)):
+            return ""
+        seen = await self.until(self.window)
+        return wrong(seen, lot, get) if seen else "窗口不见了"
+
+    async def submit(self, name: str) -> None:
+        """Places the order that the window shows."""
+        found = self.near
+        self.note(f"下单：{found}")
         await self.hands.click(found.place.at(exchange.BUTTON))
         self.park()
 
@@ -1226,19 +1254,18 @@ class Trader:
 
         if not await self.ready(placed):
             raise Trouble(
-                f"点了下单，但没看到 {wishes.spoken(lot.name)} 的订单，请看看画面上有没有提示。"
+                f"点了下单，但没看到 {wishes.spoken(name)} 的订单，请看看画面上有没有提示。"
             )
-        return Lot(lot.name, lot.pieces, price, lot.gold, lot.waits), ""
 
     # ---- What the orders bring
 
-    async def rows(self) -> list[Order]:
+    async def rows(self, closely: bool = False) -> list[Order]:
         """The orders in the window below."""
         found = await self.ready()
         if found is None:
             raise Trouble("交易所的窗口不见了，我先停下来。")
         image = await self.hands.look()
-        rows = await asyncio.to_thread(exchange.orders, image, found)
+        rows = await asyncio.to_thread(exchange.orders, image, found, closely)
         self.note(f"订单：{[(row.want, row.have, row.state) for row in rows]}")
         return rows
 
@@ -1249,28 +1276,39 @@ class Trader:
             done = next((row for row in rows if row.state == "completed"), None)
             if done is None:
                 return rows
-
-            def moved(image: Image.Image) -> bool:
-                """Whether there is an order less, or less in one of them."""
-                found = self.window(image)
-                now = exchange.orders(image, found) if found else rows
-                return [row[:3] for row in now] != [row[:3] for row in rows]
-
-            # The right button moves all stacks and the left one a single stack. What is left of the items that were
-            # given lies on the other side.
-            for at, right in (
-                (done.buying, True),
-                (done.selling, True),
-                (done.buying, False),
-            ):
-                await self.hands.click(at, "ctrl", right=right)
-                self.park()
-                if await self.until(moved):
-                    break
-            else:
+            if not await self.take(rows, done):
                 raise Trouble(
                     "换到的东西没能全收进背包，可能背包满了。清一清再说“收一下浮士德那里换好的”。"
                 )
+
+    async def take(
+        self, rows: Sequence[Order], done: Order, closely: bool = False
+    ) -> bool:
+        """Moves what is in one of the orders into the inventory, or a part of it. False if nothing moves.
+
+        Where something is left of what was given, that only shows if the orders are looked at `closely`.
+        """
+
+        def shown(rows: Sequence[Order]) -> list[tuple]:
+            return [(*row[:3], row.bought, row.left) for row in rows]
+
+        def moved(image: Image.Image) -> bool:
+            """Whether there is an order less, or less in one of them."""
+            found = self.window(image)
+            now = exchange.orders(image, found, closely) if found else rows
+            return shown(now) != shown(rows)
+
+        # What is left of the items that were given lies on the other side.
+        sides = (done.buying, done.bought), (done.selling, done.left)
+        spots = [at for at, number in sides if number != 0] or [at for at, _ in sides]
+        # The right button moves all stacks and the left one a single stack.
+        for right in (True, False):
+            for at in spots:
+                await self.hands.click(at, "ctrl", right=right)
+                self.park()
+                if await self.until(moved):
+                    return True
+        return False
 
     async def gather(self, listed: int) -> int:
         """Collects until no more orders are listed than before, or it is no use to wait. Gives how many more there
@@ -1303,19 +1341,19 @@ def going_rate(offers: Sequence[Offer], pieces: int) -> float | None:
     return offers[-1].price if offers else None
 
 
-def wrong(found: Exchange, lot: Lot, get: str, price: int) -> str:
+def wrong(found: Exchange, lot: Lot, get: str) -> str:
     """What speaks against placing the order that the window shows. Empty if everything is as it was agreed."""
     give, want = found.amounts[HAVE], found.amounts[WANT]
     if not same(found.names[HAVE], lot.name) or not same(found.names[WANT], get):
         return "选中的物品不对"
     if give.state == SHORT:
-        return "数量不够了"
-    if (give.number, want.number) != (lot.pieces, price):
+        return TOO_FEW
+    if (give.number, want.number) != (lot.pieces, lot.price):
         return "数量没填对"
-    if not exchange.agrees(found.own, lot.pieces, price):
+    if not exchange.agrees(found.own, lot.pieces, lot.price):
         return "比例和数量对不上"
     if (give.state, want.state) != (TYPED, TYPED) or not found.lit:
-        return "下单按钮是灰的，可能金币不够"
+        return GREY
     return ""
 
 

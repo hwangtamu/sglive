@@ -180,12 +180,12 @@ def test_windows_of_other_sizes(reader: None, scale: float, bar: bool) -> None:
 def test_the_orders_and_where_to_collect_them(reader: None) -> None:
     game = opened()
     game.orders = [
-        Listing(CHAOS, have, get, left, bought)
-        for have, get, left, bought in (
-            (HATRED, 30, 12, 0),
-            (WOE, 1250, 0, 1250),
-            (DIVINE, 157, 1, 0),
-            (DIVINE, 7, 0, 7),
+        Listing(CHAOS, have, get, left, bought, give=give)
+        for have, get, left, bought, give in (
+            (HATRED, 30, 12, 0, 12),
+            (WOE, 1250, 0, 1250, 892),
+            (DIVINE, 157, 1, 0, 1),
+            (DIVINE, 7, 0, 7, 1),
         )
     ]
     seen, image = game.snapshot(), draw(game.snapshot())
@@ -259,11 +259,11 @@ def test_the_list_of_items(reader: None, side: str) -> None:
 
 def test_faustus_and_what_he_offers(reader: None) -> None:
     game = Game()
-    name, option = exchange.outside(draw(game.snapshot()))
+    name, option, _ = exchange.outside(draw(game.snapshot()))
     assert name == pytest.approx((0.62, 0.45 - 0.07 * 972 / FRAME[3]), abs=0.01)
     assert option is None
     game.shown = "talk"
-    name, option = exchange.outside(draw(game.snapshot()))
+    name, option, _ = exchange.outside(draw(game.snapshot()))
     assert option == pytest.approx(share((0, 0.3)), abs=0.01)
 
 
