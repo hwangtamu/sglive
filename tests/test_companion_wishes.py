@@ -403,6 +403,13 @@ def test_no_order_comes_from_noise() -> None:
     ("text", "expected"),
     [
         ("Help me trade essences for chaos orbs.", {"kinds": (ESSENCES,)}),
+        (
+            "Trade all the deafening tier essences to chaos orbs.",
+            {
+                "kinds": (ESSENCES,),
+                "essences": ((("Deafening",), ()),),
+            },
+        ),
         ("Trade all the high-tier essences.", {"kinds": (ESSENCES,), "valuable": True}),
         (
             "Exchange my high-tier essences for chaos orbs through Faustus.",

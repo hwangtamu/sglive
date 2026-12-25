@@ -278,14 +278,14 @@ def _english(text: str) -> str:
             _word(r"all(?:\s+of)?(?:\s+(?:the|my))?"), "全部", phrase, flags=re.IGNORECASE
         )
         phrase = re.sub(
-            _word(r"my|the|some|those|these|that|this|of"), " ", phrase, flags=re.IGNORECASE
-        )
-        phrase = re.sub(
             _word(
                 r"high[- ]tier|high[- ]value|highly?\s+valuable|valuable|expensive|"
                 r"top[- ]tier|best"
             ),
             "高价值", phrase, flags=re.IGNORECASE,
+        )
+        phrase = re.sub(
+            _word(r"my|the|some|those|these|that|this|of|tier"), " ", phrase, flags=re.IGNORECASE
         )
         for english, chinese in EN_TIERS.items():
             phrase = re.sub(_word(english), chinese, phrase, flags=re.IGNORECASE)
@@ -444,7 +444,7 @@ def adds(text: str) -> bool:
 
 def change(text: str) -> Wish | None:
     """What the words ask for if they are about a plan that is waiting."""
-    return hear(HERE + text)
+    return hear(HERE + _english(text))
 
 
 def limits(text: str) -> bool:

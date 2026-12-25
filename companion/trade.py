@@ -49,6 +49,8 @@ FOLDER = Path(__file__).resolve().parents[1] / "results/companion/exchange"
 SOON, WALK, FILL = 3.0, 6.0, 6.0
 FEWEST_LOOKS = 3
 PAUSE = 0.1
+# The game colours an amount red a moment after it is typed; wait before reading whether it is too much.
+COLOR_PAUSE = 0.25
 # Between two keys, so that the game does not take them for one.
 GAP = 0.02
 # How often something that did not work is tried in all.
@@ -891,6 +893,7 @@ class Trader:
             await self.erase(side, double=tries > 0)
             await self.hands.write(str(number))
             self.park()
+            await asyncio.sleep(COLOR_PAUSE)
             if found := await self.ready(entered):
                 return found
         raise Trouble(f"数量 {number} 没能输进去，我先停下来。")

@@ -46,8 +46,9 @@ BUTTON_BOX = (-0.075, 0.124, 0.068, 0.15)
 # Where to click: the box with the item, and the end of the field with the amount.
 CHOOSE = {WANT: (-0.225, 0.062), HAVE: (0.235, 0.062)}
 FIELDS = {WANT: (-0.066, 0.062), HAVE: (0.101, 0.062)}
-# The pointer hides nothing here, and nothing is explained below it.
-PARKED = (-0.3, 0.1)
+# The pointer hides nothing here, and nothing is explained below it. It must stay clear of the two item names and
+# amounts above, otherwise it covers the first letters and the reading sees only part of the name.
+PARKED = (0.0, 0.35)
 
 # The orders stand in two columns of five. These are from the middle of an order's first line.
 ORDER_COLUMNS, ORDER_ROWS = (-0.185, 0.153), tuple(0.223 + 0.1063 * n for n in range(5))

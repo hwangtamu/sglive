@@ -53,6 +53,7 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
         (control, "SETTLE_SECONDS", 0),
         (trade, "GAP", 0),
         (trade, "PAUSE", 0),
+        (trade, "COLOR_PAUSE", 0),
         (trade, "SOON", 0.02),
         (trade, "WALK", 0.02),
         (trade, "FILL", 0.02),
@@ -1563,3 +1564,12 @@ def test_english_trade_words_without_a_target_use_chaos(game: Game) -> None:
     player = Player(game)
     plan = player.says("Trade all the high-tier essences.")
     assert "3 种一共 17 个，能换 74 个混沌石" in plan
+
+
+def test_deafening_tier_essences_in_english(game: Game) -> None:
+    player = Player(game)
+    plan = player.says("Trade all the deafening tier essences to chaos orbs.")
+    assert "12 个 憎恨之破空精华 能换 30 个混沌石" in plan
+    assert "3 个 悲痛之破空精华 能换 4 个混沌石" in plan
+    assert plan.endswith(trade.CONFIRM)
+    assert spoken(HORROR) not in plan and spoken(SCREAMING) not in plan
