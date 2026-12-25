@@ -464,7 +464,10 @@ def test_the_part_around_the_pointer_keeps_its_pixels(
 def test_a_very_large_screen_is_made_smaller() -> None:
     shot = prepare(jpeg(5120, 2880), (0.5, 0.5))
     sizes = [Image.open(io.BytesIO(part)).size for part in shot]
-    assert sizes == [(WHOLE_SIDE, 720), (NEAR_SIDE, 1176)]
+    assert sizes == [
+        (WHOLE_SIDE, round(WHOLE_SIDE * 2880 / 5120)),
+        (NEAR_SIDE, round(NEAR_SIDE * 1728 / 2304)),
+    ]
 
 
 def test_names_are_separated_by_either_comma() -> None:

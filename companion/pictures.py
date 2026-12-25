@@ -9,8 +9,8 @@ from typing import NamedTuple
 from PIL import Image, ImageChops, ImageDraw
 
 # The whole window is for the overview; item text is only legible in the part around the pointer, which keeps its pixels.
-WHOLE_SIDE = 1280
-NEAR_SIDE = 1568
+WHOLE_SIDE = 960
+NEAR_SIDE = 1280
 NEAR_WIDTH, NEAR_HEIGHT = 0.45, 0.6
 QUALITY = 85
 

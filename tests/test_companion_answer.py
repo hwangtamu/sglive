@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 import pytest
+from companion import answer
 from companion.answer import (
     SYSTEM_PROMPT,
     Adviser,
@@ -266,3 +267,49 @@ def test_a_question_claude_declines_is_an_error(claude: Claude) -> None:
     claude.stop_reason = "refusal"
     with pytest.raises(RuntimeError, match="declined"):
         asyncio.run(ask_claude("claude-opus"))
+
+
+def test_a_slow_first_piece_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(answer, "FIRST_PIECE_SECONDS", 0.05)
+    requests: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            async def slow():
+                await asyncio.sleep(0.5)
+                yield text_chunk("太慢了。").encode()
+
+            return httpx.Response(200, content=slow())
+        return httpx.Response(200, text=text_chunk("能打。") + "data: [DONE]\n\n")
+
+    async def run() -> list[str]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+            return [piece async for piece in Adviser(http, settings()).ask("？")]
+
+    assert asyncio.run(run()) == ["能打。"]
+    assert len(requests) == 2
+
+
+def test_the_last_try_waits_longer_than_the_watchdog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(answer, "FIRST_PIECE_SECONDS", 0.05)
+    requests: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+
+        async def slow():
+            await asyncio.sleep(0.12)
+            yield text_chunk("慢慢来。").encode()
+            yield b"data: [DONE]\n\n"
+
+        return httpx.Response(200, content=slow())
+
+    async def run() -> list[str]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+            return [piece async for piece in Adviser(http, settings()).ask("？")]
+
+    assert asyncio.run(run()) == ["慢慢来。"]
+    assert len(requests) == 3

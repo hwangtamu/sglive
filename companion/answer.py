@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Sequence
 from typing import NamedTuple
 
@@ -30,6 +32,10 @@ SYSTEM_PROMPT = """\
 READ_ONLY_RULE = "- 你只能看和说，不能替玩家操作，也不要说你会去操作。"
 
 MAX_TOKENS = 300
+# A shared vision backend sometimes stalls ~30 s before the first streamed piece. If nothing arrives after
+# FIRST_PIECE_SECONDS, close the request and try again; the last attempt waits the full HTTP timeout.
+FIRST_PIECE_SECONDS = 8.0
+CHAT_ATTEMPTS = 3
 # Thinking takes its share of the limit.
 THINKING_TOKENS = 2000
 CLAUDE_TOKENS = 4000
@@ -43,6 +49,10 @@ MARKUP = re.compile(r"[*#`]+|^\s*[-•]\s+", re.M)
 def uses_pixels(model: str) -> bool:
     """Whether a model points at the pixels of the picture and not at a grid: gateway/executor.py has the same rule."""
     return model.strip().lower().rsplit("/", 1)[-1].startswith(("claude-", "deepseek"))
+
+
+class _SlowStart(Exception):
+    """No content arrived within FIRST_PIECE_SECONDS; the caller tries again."""
 
 
 class Exchange(NamedTuple):
@@ -110,22 +120,50 @@ class Adviser:
         else:
             body["chat_template_kwargs"] = {"enable_thinking": False}
             body["stop"] = ["</think>"]
-        async with self.http.stream(
-            "POST",
-            f"{self.base_url}/chat/completions",
-            json=body,
-            headers={"Authorization": f"Bearer {self.key}"} if self.key else {},
-        ) as reply:
-            reply.raise_for_status()
-            async for line in reply.aiter_lines():
-                payload = line.removeprefix("data:").strip()
-                if not payload.startswith("{"):
-                    continue
-                chunk = json.loads(payload)
-                if chunk.get("error"):
-                    raise RuntimeError(str(chunk["error"]))
-                for choice in chunk.get("choices") or []:
-                    yield (choice.get("delta") or {}).get("content") or ""
+        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        for attempt in range(CHAT_ATTEMPTS):
+            watchdog = attempt < CHAT_ATTEMPTS - 1
+            emitted = False
+            try:
+                async with self.http.stream(
+                    "POST",
+                    f"{self.base_url}/chat/completions",
+                    json=body,
+                    headers=headers,
+                ) as reply:
+                    reply.raise_for_status()
+                    lines = reply.aiter_lines()
+                    deadline = time.monotonic() + FIRST_PIECE_SECONDS
+                    while True:
+                        try:
+                            if watchdog and not emitted:
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0:
+                                    raise TimeoutError
+                                line = await asyncio.wait_for(anext(lines), remaining)
+                            else:
+                                line = await anext(lines)
+                        except StopAsyncIteration:
+                            break
+                        except TimeoutError:
+                            if watchdog and not emitted:
+                                raise _SlowStart from None
+                            raise
+                        payload = line.removeprefix("data:").strip()
+                        if not payload.startswith("{"):
+                            continue
+                        chunk = json.loads(payload)
+                        if chunk.get("error"):
+                            raise RuntimeError(str(chunk["error"]))
+                        for choice in chunk.get("choices") or []:
+                            piece = (choice.get("delta") or {}).get("content") or ""
+                            if piece:
+                                emitted = True
+                                yield piece
+                return
+            except (_SlowStart, httpx.ReadTimeout):
+                if emitted or attempt == CHAT_ATTEMPTS - 1:
+                    raise
 
     async def _claude(
         self, question: str, images: list[str], history: list[dict], system: str
