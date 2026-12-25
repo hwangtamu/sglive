@@ -92,6 +92,10 @@ STACK, WORN = 20, {"Boots"}
 # The exchange, and the part of it around the two icons of an order where a click counts for them. Their frame does too.
 WINDOW = -0.36, -0.075, 0.36, 0.735
 AROUND_ICON = -0.036, -0.034, 0.036, 0.034
+# The flasks and buttons of the game are at the bottom of the window, in shares of it. The game explains the one below the
+# pointer, and what it says covers a part of the list above. The words on the buttons stand below the list.
+ACTION_BAR = 0.0, 0.86, 0.36, 1.0
+BUTTONS = {"SHOP": (0.29, 0.945), "MENU": (0.29, 0.965)}
 # The button of the question whether an order is really to be closed.
 CONFIRM = (0.0, 0.35)
 # So much time passes in the bazaar with every picture that is taken.
@@ -199,6 +203,8 @@ class Game:
         self.keyless = 0
         # How likely it is that a small text is not read right.
         self.misread, self.dice = 0.0, random.Random(1)
+        # Items whose icon has white strokes, which look like a number.
+        self.streaked: set[str] = set()
         self.front = GAME
         self.pointer = (0.0, 0.0)
         self.held: set[int] = set()
@@ -767,6 +773,8 @@ class Game:
             numbers[self.focus] = int(self.draft) if self.draft else None
             states[self.focus] = TYPED
         chosen = all(self.chosen.values())
+        pointer = share(both(self.pointer, self.shift()))
+        left, top, right, bottom = ACTION_BAR
         return SimpleNamespace(
             shown=self.shown,
             side=self.side,
@@ -805,7 +813,8 @@ class Game:
             items=dict(self.filled) if self.inventory else {},
             tip=self.described(),
             carried=self.carried,
-            pointer=share(both(self.pointer, self.shift())),
+            pointer=pointer,
+            explains=left < pointer[0] < right and top < pointer[1] < bottom,
             cells=self.cells() if self.shown == "list" else [],
             full=self.shown == "list" and len(self.rows()[self.scrolled :]) >= ROWS - 1,
             # What the list says about how many there are.
@@ -860,7 +869,7 @@ class Game:
 
     def choices(self, image: Image.Image, known=None) -> Choices | None:
         seen = self.seen
-        if seen.shown != "list":
+        if seen.shown != "list" or seen.explains:
             return None
         off = both(OFF, seen.shift)
         entries = []
@@ -896,18 +905,18 @@ class Game:
             seen.full,
         )
 
-    def counted(self, image: Image.Image, entries, beside) -> list[Entry]:
+    def counted(self, image: Image.Image, entries, place, beside) -> list[Entry]:
         """What has no number that can be read has none, or one that cannot be read the second time either."""
-        if beside is None:
-            return entries
-        blank = [
-            not any(same(entry.name, name) for name in self.seen.numbers)
-            for entry in entries
-        ]
-        return [
-            entry._replace(count=0) if none else entry
-            for entry, none in zip(entries, blank, strict=True)
-        ]
+        completed = []
+        for entry in entries:
+            if any(same(entry.name, name) for name in self.streaked):
+                entry = entry._replace(count=entry.count or 7)
+            elif beside and not any(
+                same(entry.name, name) for name in self.seen.numbers
+            ):
+                entry = entry._replace(count=0)
+            completed.append(entry)
+        return completed
 
     def offered(self, image: Image.Image, found: Exchange, price: float) -> list[Offer]:
         return [Offer(*offer) for offer in self.seen.offers[: exchange.OFFERS]]
@@ -1016,7 +1025,7 @@ def font(text: str, width: float) -> ImageFont.FreeTypeFont:
 TITLE, SMALL_TITLE = font("MARKET RATIO", 0.137), font("ORDER LISTED", 0.082)
 NAME, FIGURE = font("Chaos Orb", 0.078), font("55", 0.021)
 TINY, HEAD, TAB = font("55", 0.0145), font("I HAVE", 0.055), font("CURRENCY", 0.082)
-LABEL = font("FAUSTUS", 0.054)
+LABEL, COUNT = font("FAUSTUS", 0.054), font("55", 0.0165)
 TIP_NAME, TIP_LINE = font("SCROLL OF WISDOM", 0.211), font("STACK SIZE: 0/40", 0.151)
 
 
@@ -1116,12 +1125,14 @@ def draw(seen: SimpleNamespace) -> Image.Image:
             y = CATEGORY_TOP + CATEGORY_PITCH * line
             text(CATEGORY_LEFT + 0.022, y, tab.upper(), TAB, anchor="lm")
         for item, (x, y) in seen.cells:
-            pen.ellipse(
-                (*at(x - 0.036, y - 0.015), *at(x - 0.006, y + 0.015)), "#6b5a35"
-            )
+            middle = at(x - exchange.ICON_MIDDLE, y)
+            spot = middle[0] / FRAME[2], middle[1] / FRAME[3]
+            paste(image, item, spot, exchange.ROW)
             name(x, y, item, 0.0204)
             if item in seen.numbers:
-                text(x - 0.04, y - 0.012, f"{seen.numbers[item]}", TINY, WHITE, "lm")
+                edge = dict(stroke_width=1, stroke_fill="black")
+                number, corner = f"{seen.numbers[item]}", at(x - 0.04, y - 0.012)
+                pen.text(corner, number, WHITE, COUNT, "lm", **edge)
         off = both(off, FIELD_OFF)
         box(-0.05, 0.68, 0.2, 0.712, FIELD)
         words = seen.word or "Type keywords here..."
@@ -1129,6 +1140,12 @@ def draw(seen: SimpleNamespace) -> Image.Image:
             exchange.SEARCH_LEFT, 0.696, words, NAME, WHITE if seen.word else GREY, "lm"
         )
         text(*CLEAR, "x", NAME)
+    for words, (x, y) in BUTTONS.items():
+        pen.text((x * FRAME[2], y * FRAME[3]), words, TAN, TINY, "mm")
+    if seen.explains:
+        x, y = seen.pointer[0] * FRAME[2], seen.pointer[1] * FRAME[3]
+        above = x, y - 0.02 * HEIGHT
+        explain(image, above, "DIVINE LIFE FLASK", "RECOVERS 2400 LIFE")
     if seen.stash_open:
         pen.rectangle((0, BAR, 0.61 * HEIGHT, FRAME[3]), PANEL)
         x, y = (0.31 * FRAME[3], 0.085 * FRAME[3])
@@ -1143,7 +1160,7 @@ def draw(seen: SimpleNamespace) -> Image.Image:
 
 
 @functools.cache
-def icon(item: str) -> Image.Image:
+def icon(item: str, size: float) -> Image.Image:
     """Something that looks different for every item. It is drawn large and made smaller, as the game does it."""
     dice, image = random.Random(item), Image.new("RGBA", (200, 200))
     pen = ImageDraw.Draw(image)
@@ -1151,13 +1168,13 @@ def icon(item: str) -> Image.Image:
         x, y, wide, high = (dice.randrange(10, 100) for _ in range(4))
         ink = tuple(dice.randrange(60, 256) for _ in range(3))
         pen.ellipse((x, y, x + 40 + wide / 2, y + 40 + high / 2), ink, "black")
-    side = round(0.9 * CELL_PITCH * HEIGHT)
+    side = round(0.9 * size * HEIGHT)
     return image.resize((side, side), Image.Resampling.LANCZOS, image.getbbox())
 
 
-def paste(image: Image.Image, item: str, spot: Point) -> None:
+def paste(image: Image.Image, item: str, spot: Point, size: float = CELL_PITCH) -> None:
     """Draws an item with its middle at a place that is a share of the window."""
-    drawn = icon(item)
+    drawn = icon(item, size)
     corner = (
         round(share * side - drawn.width / 2) for share, side in zip(spot, FRAME[2:])
     )
@@ -1201,15 +1218,21 @@ def draw_tip(image: Image.Image, index: int, item: str, number: int) -> None:
     """What the game writes above an item: its name, and how many of it there are if there can be several."""
     x, y = (share * side for share, side in zip(cell(index), FRAME[2:]))
     second = "EVASION RATING: 45" if item in WORN else f"STACK SIZE: {number}/{STACK}"
+    explain(image, (x, y - CELL_PITCH / 2 * HEIGHT), item.upper(), second)
+
+
+def explain(image: Image.Image, spot: Point, first: str, second: str) -> None:
+    """A description with its lower edge a little above a place, in pixels."""
+    x, y = spot
     lines = (
-        (item.upper(), TIP_NAME, GOLD, 0.0),
+        (first, TIP_NAME, GOLD, 0.0),
         (second, TIP_LINE, TAN, 0.04),
         ("Right click this item then left click", TIP_LINE, GREY, 0.075),
         ("another one to use it.", TIP_LINE, GREY, 0.097),
     )
     half = max(size.getlength(words) for words, size, *_ in lines) / 2 + 12
-    middle = min(x, FRAME[2] - half)
-    top = y - (CELL_PITCH / 2 + 0.14) * HEIGHT
+    middle = max(half, min(x, FRAME[2] - half))
+    top = y - 0.14 * HEIGHT
     pen = ImageDraw.Draw(image)
     pen.rectangle(
         (middle - half, top, middle + half, top + 0.135 * HEIGHT), "black", GREY

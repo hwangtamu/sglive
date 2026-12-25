@@ -537,6 +537,7 @@ class Trader:
         self,
         read: Callable[[Image.Image], T | None],
         fits: Callable[[T], bool] = lambda found: True,
+        seconds: float | None = None,
     ) -> T | None:
         """What `read` finds, as soon as two pictures show the same and it is as it should be.
 
@@ -550,7 +551,7 @@ class Trader:
             steady = before is not None and last is not None and last.like(before)
             return last if steady and fits(last) else None
 
-        found = await self.until(see)
+        found = await self.until(see, seconds)
         self.note(f"{'看到' if found else '没等到要的样子，最后看到'} {last}")
         return found
 
@@ -761,7 +762,7 @@ class Trader:
         """What the open list shows."""
         self.hands.move(self.open_list.place.at(exchange.LIST_PARKED))
         found = await self.settled(
-            lambda image: exchange.choices(image, self.open_list)
+            lambda image: exchange.choices(image, self.open_list), seconds=SOON * 2
         )
         if found is None:
             raise Trouble("物品列表看不清，我先停下来。")
@@ -939,7 +940,7 @@ class Trader:
             ]
             image = await self.hands.look()
             for entry in await asyncio.to_thread(
-                exchange.counted, image, fits, self.beside
+                exchange.counted, image, fits, self.open_list.place, self.beside
             ):
                 # The next page can begin with rows of this one.
                 name = next((one for one in names if same(one, entry.name)), None)

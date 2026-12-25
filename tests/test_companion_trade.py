@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import re
 import sys
@@ -235,7 +236,7 @@ def test_the_amount_is_found_out_whatever_the_list_says(
     game.market[HATRED] = [(2.5, 10**6)]
     counts = {"all": owned, "a digit less": owned // 10 or None, "too many": 3 * owned}
 
-    def misread(image, entries, beside):
+    def misread(image, entries, place, beside):
         return [entry._replace(count=counts.get(said)) for entry in entries]
 
     monkeypatch.setattr(exchange, "counted", misread)
@@ -1672,6 +1673,54 @@ def test_nothing_is_where_the_pointer_rests() -> None:
     for left, top, right, bottom in parts:
         aside, above = max(left - x, 0, x - right), max(top - y, 0, y - bottom)
         assert max(aside, above) > 0.016, (left, top, right, bottom)
+
+
+@pytest.mark.parametrize("bag_open", [True, False])
+def test_the_pointer_rests_above_the_items_of_the_list(
+    game: Game, bag_open: bool
+) -> None:
+    # In the lower left corner it was on a flask, and what the game says of it covered a part of the list.
+    game.shown, game.side, game.inventory = "list", exchange.HAVE, bag_open
+    for spot, explained in ((exchange.LIST_PARKED, False), ((-0.31, 0.705), True)):
+        game.pointer = faustus.both(spot, faustus.OFF)
+        assert game.snapshot().explains == explained
+    left, _, right, _ = exchange.LIST_BOX
+    x, y = exchange.LIST_PARKED
+    assert left < x < exchange.LIST_CLOSE[0] - 0.05 < right
+    assert exchange.LIST_BOX[1] < y < exchange.LIST_TOP
+
+
+def test_a_page_of_the_list_may_take_longer_than_anything_else(
+    game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It took more than a second on the Mac, and two readings have to show the same.
+    stocked(game, 3)
+    clock, read, choices = [0.0], collections.Counter(), game.choices
+    monkeypatch.setattr(trade, "SOON", 3)
+    monkeypatch.setattr(trade.time, "monotonic", lambda: clock[0])
+
+    def slow(image, known=None):
+        clock[0] += 1.2
+        found = choices(image, known)
+        if known and found and found.entries:
+            read[page := (found.typed, found.entries[0].name)] += 1
+            if read[page] < 3:
+                # It is still being drawn.
+                return found._replace(entries=found.entries[: read[page] - 1])
+        return found
+
+    monkeypatch.setattr(exchange, "choices", slow)
+    assert Player(game).says(ALL).startswith("换好了，3 单")
+
+
+def test_strokes_that_look_like_a_number_only_cost_a_try(game: Game) -> None:
+    stocked(game, 3)
+    game.owned_tab = False
+    game.streaked = {f"Deafening Essence of {mood}" for mood in faustus.MOODS[5:7]}
+    player = Player(game)
+    assert player.says(ALL).startswith("换好了，3 单")
+    assert not game.streaked & {have for have, *_ in game.placed}
+    assert all(f"拥有 {name}" in "\n".join(player.log) for name in game.streaked)
 
 
 @pytest.mark.parametrize("chosen", [CHAOS, "", HATRED])

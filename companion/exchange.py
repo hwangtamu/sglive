@@ -89,7 +89,7 @@ TABLE_BOX = (-0.095, 0.035, 0.095, 0.23)
 # The list of items to choose from covers the exchange. The names have the same size in both, and three of them stand in
 # a row. A row that is not full stands in the middle.
 LIST_BOX = (-0.42, -0.1, 0.42, 0.74)
-LIST_TITLE, LIST_CLOSE, LIST_PARKED = (0.0, -0.068), (0.404, -0.066), (-0.31, 0.705)
+LIST_TITLE, LIST_CLOSE, LIST_PARKED = (0.0, -0.068), (0.404, -0.066), (0.30, -0.066)
 # The items stand between these two lines, and below them is a field to search for them.
 LIST_TOP, LIST_BOTTOM = -0.055, 0.67
 SEARCH, SEARCH_LEFT, SEARCH_LINE = (0.15, 0.696), -0.036, (-0.046, 0.683, 0.172, 0.709)
@@ -99,11 +99,11 @@ HINT, HINT_ALIKE = "Type keywords here", 0.6
 # From the left edge of the categories to that of the names in the first column, half of the way to the next column, and
 # from the left edge of an item to its name.
 FIRST_NAMES, HALF_COLUMN, ICON = 0.2272, 0.1026, 0.039
-# From the middle of an icon to its name.
-ICON_MIDDLE = 0.0215
-# The number beside an item is white. Less than this share of the place of its first digit is, if none is written there.
+# From the middle of an icon to its name, and the part of the icon where the game writes how many there are.
+ICON_MIDDLE, ICON_NUMBER = 0.0215, (-0.0215, -0.022, 0.0135, -0.001)
+# That number is white. Less than this share of the place of its first digit is, if none is written there. It is measured
+# with the digit in this height.
 WHITER, PALER, BLANK = 150, 50, 0.01
-# A line of small text is read in this height.
 LINE_HEIGHT = 48
 ROW, ALIGNED = 0.0436, 0.02
 # Two lines of one name are a little closer together than the last line of a name and the first one of the next. Where
@@ -137,6 +137,7 @@ ALIKE = 0.8
 # By how much a ratio can be off, because it is written with two decimals.
 ROUNDED = 0.0051
 NUMBER_TEXT = re.compile(r"\d[\d.,]*(?=\D*$)")
+FIRST_NUMBER = re.compile(r"\d+(?:[.,]\d{3}(?!\d))*")
 # Six of ten. The line between the two numbers is often taken for a 1, or for nothing.
 COUNT_TEXT = re.compile(r"^(10|\d)(?:\D|1)?10$")
 # The letters of an amount are red if the player does not have so much, and grey if the game has filled it in. What is
@@ -877,7 +878,17 @@ def arrived(image: Image.Image, listed: Choices, word: str) -> Place | None:
 def _search_field(image: Image.Image, place: Place) -> Place:
     """The same for a list that has just been opened: by the hint in the empty field, or by the last word."""
     words = [word for word in _below(image, place) if len(letters(word.text)) > 1]
-    found = _best(words, HINT) or min(words, key=lambda word: word.left, default=None)
+    found = _best(words, HINT)
+    if found is None:
+        # Only words in the search bar itself count; stray words below the list (MENU, flasks, tooltips) must
+        # not be taken for the field.
+        left, top, right, bottom = _View(image, place).box((-0.12, 0.66, 0.26, 0.75))
+        inside = [
+            word
+            for word in words
+            if left <= word.left <= right and top <= word.centre[1] <= bottom
+        ]
+        found = max(inside, key=lambda word: len(letters(word.text)), default=None)
     return _by_field(found, place) if found else place
 
 
@@ -1014,39 +1025,48 @@ def _names(lines: Sequence[Word], height: float) -> list[list[Word]]:
 
 
 def counted(
-    image: Image.Image, entries: Sequence[Entry], beside: Beside | None
+    image: Image.Image,
+    entries: Sequence[Entry],
+    place: Place,
+    beside: Beside | None = None,
 ) -> list[Entry]:
-    """The same items with the numbers that were overlooked, such as a single digit.
+    """The same items with the numbers on their icons that were overlooked, such as a single digit.
 
-    `beside` is where the others have theirs. If nothing is written there, the player has none, and the count is 0. It
-    is None if something is there that cannot be read, or if no number was seen in the list at all.
+    `beside` is where others have theirs. If nothing is written there, the player has none, and the count is 0. It is
+    None if something is there that cannot be read, or if nobody knows where to look.
     """
-    completed = []
+    view, completed = _View(image, place), []
     for entry in entries:
-        if entry.count is None and beside:
-            x, y = entry.icon[0] * image.width, entry.icon[1] * image.height
-            at = x + beside.left, y + beside.middle
-            entry = entry._replace(count=_figure(image, at, beside.high))
-        completed.append(entry)
+        count = entry.count
+        if count is None and beside and _blank(image, entry, beside):
+            count = 0
+        elif count is None:
+            # It is read as it is: made larger, the strokes of the icon look like a digit beside the number.
+            spot = place.spot(entry.icon)
+            (text,) = ocr.lines([image.crop(view.box(ICON_NUMBER, spot))])
+            found = FIRST_NUMBER.search(text)
+            count = number(found[0]) or None if found else None
+        completed.append(entry._replace(count=count))
     return completed
 
 
-def _figure(image: Image.Image, at: Point, high: float) -> int | None:
-    """The white number that begins at a point. 0 if there is none, and None if it cannot be read."""
+def _blank(image: Image.Image, entry: Entry, beside: Beside) -> bool:
+    """Whether nothing white is where the first digit of an item's number would be."""
     import numpy as np
 
-    x, y = at
-    sides = x - 0.2 * high, y - 0.6 * high, x + 3 * high, y + 0.6 * high
-    corner = image.crop(tuple(map(round, sides))).convert("RGB")
-    shades = np.asarray(scaled(corner, LINE_HEIGHT / corner.height), dtype=int)
-    darkest, brightest = shades.min(axis=-1), shades.max(axis=-1)
-    white = (darkest > WHITER) & (brightest - darkest < PALER)
+    left = entry.icon[0] * image.width + beside.left
+    middle, high = entry.icon[1] * image.height + beside.middle, beside.high
     # A digit is not as wide as it is high.
-    if white[:, : round(high * LINE_HEIGHT / corner.height)].mean() < BLANK:
-        return 0
-    clean = Image.fromarray(np.where(white, 255 - darkest, 255).astype("uint8"))
-    (text,) = ocr.lines([clean.convert("RGB")])
-    return int(text) if text.isdecimal() and int(text) else None
+    sides = (
+        left - 0.2 * high,
+        middle - 0.6 * high,
+        left + 0.8 * high,
+        middle + 0.6 * high,
+    )
+    digit = image.crop(tuple(map(round, sides))).convert("RGB")
+    shades = np.asarray(scaled(digit, LINE_HEIGHT / digit.height), dtype=int)
+    darkest, brightest = shades.min(axis=-1), shades.max(axis=-1)
+    return ((darkest > WHITER) & (brightest - darkest < PALER)).mean() < BLANK
 
 
 def mark(image: Image.Image, found: Exchange | Choices) -> Image.Image:

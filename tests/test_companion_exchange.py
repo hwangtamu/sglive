@@ -252,7 +252,9 @@ def is_listed_as(game: Game, known: exchange.Choices | None) -> exchange.Choices
     for line, tab in enumerate(seen.tabs):
         middle = share((0, CATEGORY_TOP + CATEGORY_PITCH * line), OFF)[1]
         assert found.categories[tab][1] == pytest.approx(middle, abs=0.006)
-    return found._replace(entries=exchange.counted(image, found.entries, found.beside))
+    beside = found.beside or (known.beside if known else None)
+    counted = exchange.counted(image, found.entries, found.place, beside)
+    return found._replace(entries=counted)
 
 
 @pytest.mark.parametrize("side", [WANT, HAVE])
@@ -273,13 +275,15 @@ def test_the_list_of_items(reader: None, side: str) -> None:
     ):
         assert field.at(exchange.SEARCH) == pytest.approx(listed.field.at(exchange.SEARCH), abs=0.004)  # fmt: skip
     assert exchange.arrived(image, listed, "chaos") is None
-    counts = {entry.name: entry.count for entry in found.entries if entry.count}
-    # A single digit can be overlooked, but nothing is made up.
-    single = counts.pop("Deafening Essence of Rage", None)
-    assert counts == ({HATRED: 137, WOE: 25} if side == HAVE else {})
-    assert single is None or (side, single) == (HAVE, 7)
-    unread = {entry.name for entry in found.entries if entry.count is None}
-    assert unread <= {"Deafening Essence of Rage"} or side == WANT
+    counts = {entry.name: entry.count for entry in found.entries}
+    if side == HAVE:
+        assert (counts.pop(HATRED), counts.pop(WOE)) == (137, 25)
+        assert counts.pop("Deafening Essence of Rage") in (7, None)
+        # The strokes of an icon can look like a number, which costs a try. Most of them do not.
+        assert sum(count == 0 for count in counts.values()) > 0.7 * len(counts)
+    else:
+        # Nobody knows where the numbers would be, so none of them is certainly missing.
+        assert 0 not in counts.values()
     # The game could hide the categories while there is a word.
     game.tabs_stay = False
     is_listed_as(game, listed)
