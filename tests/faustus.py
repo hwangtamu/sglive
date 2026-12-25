@@ -880,7 +880,9 @@ class Game:
             if count:
                 left, middle = share((x - 0.04, y - 0.012), off)
                 left, middle = left * image.width, middle * image.height
-                figure = left, middle - 5, left + 7 * len(str(count)), middle + 5
+                digit, half = 0.0085 * HEIGHT / SMALLER, 0.0065 * HEIGHT / SMALLER
+                right = left + digit * len(str(count))
+                figure = left, middle - half, right, middle + half
             entries.append(
                 Entry(
                     self.smudged(name),

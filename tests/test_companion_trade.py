@@ -1624,6 +1624,25 @@ def test_a_misread_letter_is_no_other_page() -> None:
     assert not page(names, "wrath").like(shown) and not page([]).like(shown)
 
 
+def test_only_a_number_on_an_icon_says_where_the_others_are() -> None:
+    found = page([f"Deafening Essence of {mood}" for mood in faustus.MOODS[:6]])
+
+    def numbered(*spots: tuple[float, float]) -> exchange.Beside | None:
+        """The place of the numbers, if they begin so far from the middles of the first icons, in pixels."""
+        entries = list(found.entries)
+        for index, (x, y) in enumerate(spots):
+            entry = entries[index]
+            left, middle = entry.icon[0] * 1700 + x, entry.icon[1] * 1000 + y
+            figure = left, middle - 7, left + 17, middle + 7
+            entries[index] = entry._replace(figure=figure)
+        return found._replace(entries=entries).beside
+
+    assert numbered((-18, -12), (-17, -11), (-18, -12)) == (-18, -12, 14)
+    # To the right of the name, on the lower part of the icon, and nowhere.
+    assert numbered((150, 0)) is numbered((-18, 9)) is numbered() is None
+    assert numbered((150, 0), (-18, -12)) == (-18, -12, 14)
+
+
 # ---- What went wrong in the real game
 
 ALL = "Trade all the deafening tier essences to chaos orbs."

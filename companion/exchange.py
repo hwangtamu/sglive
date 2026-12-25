@@ -332,14 +332,20 @@ class Choices(NamedTuple):
 
     @property
     def beside(self) -> Beside | None:
-        """Where the numbers of this page stand, if any was seen apart from a name."""
+        """Where the numbers of this page stand on the icons, if any was seen there apart from a name."""
         width, height = self.place.size
+        first, highest, last, lowest = (
+            side * self.place.height for side in ICON_NUMBER
+        )
         found = []
         for entry in self.entries:
             if entry.figure and entry.figure[0] < entry.figure[2]:
-                left, top, _, bottom = entry.figure
+                left, top, right, bottom = entry.figure
                 x, y = entry.icon[0] * width, entry.icon[1] * height
-                found.append((left - x, (top + bottom) / 2 - y, bottom - top))
+                across, down = (left + right) / 2 - x, (top + bottom) / 2 - y
+                # What was read anywhere else says nothing about the others.
+                if first < across < last and highest < down < lowest:
+                    found.append((left - x, down, bottom - top))
         return (
             Beside(*map(statistics.median, zip(*found, strict=True))) if found else None
         )
