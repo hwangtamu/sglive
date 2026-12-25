@@ -1564,6 +1564,8 @@ def test_english_trade_words_without_a_target_use_chaos(game: Game) -> None:
     player = Player(game)
     report = player.says("Trade all the high-tier essences.")
     assert report.startswith("换好了") and len(game.placed) == 3
+    # A direct bulk trade does not query each item's market table first.
+    assert not any("别人的出价" in line for line in player.log)
 
 
 def test_deafening_tier_essences_in_english(game: Game) -> None:
@@ -1572,3 +1574,13 @@ def test_deafening_tier_essences_in_english(game: Game) -> None:
     assert report.startswith("换好了") and len(game.placed) == 2
     assert (HATRED, 12, CHAOS, 30) in game.placed
     assert (WOE, 3, CHAOS, 4) in game.placed
+
+
+def test_list_paging_ignores_ocr_jitter() -> None:
+    from companion.exchange import Entry
+
+    one = Entry("Deafening Essence of Woe", 10, (0.2, 0.2))
+    jitter = Entry("Deafening Essence o Woe", 10, (0.2, 0.2))
+    new = Entry("Deafening Essence of Fear", 4, (0.5, 0.2))
+    assert not trade._turned([one], [jitter])
+    assert trade._turned([one], [jitter, new])

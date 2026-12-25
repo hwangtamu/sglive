@@ -730,22 +730,24 @@ class Trader:
             if not listed.full:
                 return
             middle = listed.entries[len(listed.entries) // 2].at
-            known = {entry.name for entry in listed.entries}
+            known = listed.entries
             for factor in (1, 4, 16):
                 await self.hands.scroll(middle, factor * pixels)
                 after = await self.listed()
-                if {entry.name for entry in after.entries} != known:
+                if _turned(known, after.entries):
                     break
             else:
-                # The end, or the list cannot be moved.
+                # The end, or the list cannot be moved. OCR jitter on the same page does not count as a turn.
                 return
-            if known.isdisjoint(entry.name for entry in after.entries):
+            left = sum(1 for one in known if _matched(one, after.entries))
+            new = sum(1 for one in after.entries if not _matched(one, known))
+            if not left:
                 # Rows were left out. Back, and then less far.
                 await self.hands.scroll(middle, -factor * pixels)
                 pixels = max(1, factor * pixels // 3)
                 continue
             pixels *= factor
-            if 3 * len({entry.name for entry in after.entries} - known) < len(known):
+            if 3 * new < len(known):
                 # Most of it was there before.
                 pixels *= 2
             listed = after
@@ -979,7 +981,8 @@ class Trader:
         if price is None:
             return "unclear"
         each, waits, gold = price / pieces, False, self.near.gold or 0
-        if price and not wish.any_price:
+        if price and not wish.any_price and not wish.at_once:
+            # A direct bulk trade takes the game's own ratio, so it skips the market-table quote for every item.
             usual = going_rate(await self.offers(each), pieces) or each
             if fair := math.floor(FAIR * usual * pieces):
                 waits = price < fair
@@ -1362,6 +1365,20 @@ def wrong(found: Exchange, lot: Lot, get: str) -> str:
     if (give.state, want.state) != (TYPED, TYPED) or not found.lit:
         return GREY
     return ""
+
+
+def _matched(one: Entry, entries: Sequence[Entry]) -> bool:
+    """Whether an entry is still on the list, allowing for a misread letter."""
+    return any(same(one.name, entry.name) for entry in entries)
+
+
+def _turned(before: Sequence[Entry], after: Sequence[Entry]) -> bool:
+    """Whether scrolling changed the page, not just a letter that OCR read differently."""
+    if not before or not after:
+        return list(before) != list(after)
+    old = sum(1 for one in before if _matched(one, after))
+    new = sum(1 for one in after if not _matched(one, before))
+    return old < len(before) or new > 0
 
 
 def _listed(rows: Sequence[Order]) -> int:
