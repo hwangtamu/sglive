@@ -1195,6 +1195,8 @@ class Trader:
                 number, name = lots - len(plan.lots) + 1, plan.lots[0].name
                 self.show(f"下单 {number}/{lots}：{wishes.spoken(name)}")
                 try:
+                    # Collecting finished orders can reverse the two boxes, so put the wanted item back first.
+                    await self.choose(WANT, plan.get)
                     lot, problem = await self.place(plan)
                 except Missing as missing:
                     self.note(str(missing))
