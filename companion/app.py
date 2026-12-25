@@ -42,6 +42,8 @@ from gateway.config import Settings
 from PIL import Image
 
 DATABASE = Path(__file__).resolve().parents[1] / "results/companion/poe1.sqlite3"
+# A line written here is handled as if the player had asked it by voice (for testing and injecting input).
+INJECT_FILE = Path(__file__).resolve().parents[1] / "results/companion/input.txt"
 
 # People start to speak as they press. A frame lasts 128 ms.
 EARLIER_FRAMES = 3
@@ -183,6 +185,52 @@ class Companion:
                 f"松手后 {question.heard_ms} 毫秒听完，{question.first_ms} 毫秒开口"
             )
 
+    async def say_text(self, text: str) -> None:
+        """Handles words as if they had been heard, keeping the same state as a spoken question."""
+        process, app = self.desktop.front_app()
+        if not any(name in squeezed(app) for name in self.apps):
+            note(f"没有理会注入输入：前台是 {app}，不是游戏")
+            return
+        self.speaker.stop()
+        question = Question(self.now())
+        question.question = text
+        self.show("在听……")
+        look = asyncio.create_task(self.look(process))
+        released_at = time.perf_counter()
+        try:
+            async with asyncio.timeout(
+                CONTROL_SECONDS if self.settings.companion_control else ANSWER_SECONDS
+            ) as self.limit:
+                await self.answer(
+                    question, [], look, released_at, process, transcript=text
+                )
+        except Exception as error:
+            question.status = "failed"
+            note(f"模型出错：{error!r}")
+            self.speaker.say("模型出错了，这次没能回答。")
+        finally:
+            self.journal.add_question(question)
+            note(
+                f"问（{question.status}）：{question.question} | 答：{question.answer} | "
+                f"注入输入，{question.first_ms} 毫秒开口"
+            )
+
+    async def injected(self) -> None:
+        """Takes a question written into INJECT_FILE, as if the player had asked it by voice."""
+        while True:
+            if INJECT_FILE.exists():
+                try:
+                    text = INJECT_FILE.read_text(encoding="utf-8").strip()
+                    INJECT_FILE.unlink(missing_ok=True)
+                except OSError:
+                    text = ""
+                if text:
+                    note(f"注入输入：{text}")
+                    task = asyncio.create_task(self.say_text(text))
+                    self.question = task
+                    await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(POLL_SECONDS)
+
     async def answer(
         self,
         question: Question,
@@ -192,26 +240,31 @@ class Companion:
         ],
         released_at: float,
         process: int,
+        transcript: str | None = None,
     ) -> None:
         def elapsed_ms() -> int:
             return round((time.perf_counter() - released_at) * 1000)
 
-        if max(map(loudness, recording), default=0) < SILENT_RMS:
-            question.status = "unheard"
-            self.speaker.say("没听到声音，请检查麦克风。")
-            return
-        question.question = await recognize(
-            self.http,
-            self.settings.asr_base_url,
-            self.settings.asr_model,
-            self.settings.companion_vocabulary,
-            b"".join(recording),
-        )
-        question.heard_ms = elapsed_ms()
-        if not question.question:
-            question.status = "unheard"
-            self.speaker.say("没听清，请按住再说一次。")
-            return
+        if transcript is None:
+            if max(map(loudness, recording), default=0) < SILENT_RMS:
+                question.status = "unheard"
+                self.speaker.say("没听到声音，请检查麦克风。")
+                return
+            question.question = await recognize(
+                self.http,
+                self.settings.asr_base_url,
+                self.settings.asr_model,
+                self.settings.companion_vocabulary,
+                b"".join(recording),
+            )
+            question.heard_ms = elapsed_ms()
+            if not question.question:
+                question.status = "unheard"
+                self.speaker.say("没听清，请按住再说一次。")
+                return
+        else:
+            question.question = transcript
+            question.heard_ms = 0
         self.show(f"你：{question.question}")
         looked = await look
         shot = looked[0] if looked is not None else None
@@ -719,6 +772,7 @@ async def run(settings: Settings) -> None:
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(microphone.keep_open())
                 tasks.create_task(companion.follow_log())
+                tasks.create_task(companion.injected())
         finally:
             listener.stop()
             speaker.stop()
