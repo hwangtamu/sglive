@@ -520,6 +520,7 @@ class Trader:
         self,
         read: Callable[[Image.Image], T | None],
         fits: Callable[[T], bool] = lambda found: True,
+        seconds: float | None = None,
     ) -> T | None:
         """What `read` finds, as soon as two pictures show the same and it is as it should be."""
         last = None
@@ -527,12 +528,9 @@ class Trader:
         def see(image: Image.Image) -> T | None:
             nonlocal last
             before, last = last, read(image)
-            steady = before is not None and last is not None
-            return (
-                last if steady and before.shows == last.shows and fits(last) else None
-            )
+            return last if _steady(before, last) and fits(last) else None
 
-        found = await self.until(see)
+        found = await self.until(see, seconds)
         self.note(f"{'看到' if found else '没等到要的样子，最后看到'} {last}")
         return found
 
@@ -665,7 +663,7 @@ class Trader:
         """What the open list shows."""
         self.hands.move(self.open_list.place.at(exchange.LIST_PARKED))
         found = await self.settled(
-            lambda image: exchange.choices(image, self.open_list)
+            lambda image: exchange.choices(image, self.open_list), seconds=SOON * 2
         )
         if found is None:
             raise Trouble("物品列表看不清，我先停下来。")
@@ -1365,6 +1363,37 @@ def wrong(found: Exchange, lot: Lot, get: str) -> str:
     if (give.state, want.state) != (TYPED, TYPED) or not found.lit:
         return GREY
     return ""
+
+
+def _steady(before: T | None, after: T | None) -> bool:
+    """Whether two reads show the same thing, allowing OCR to misread a letter in an item name."""
+    if before is None or after is None or type(before) is not type(after):
+        return False
+    if isinstance(before, Choices) and isinstance(after, Choices):
+        return (
+            before.side == after.side
+            and same(before.typed, after.typed)
+            and len(before.entries) == len(after.entries)
+            and all(
+                same(one.name, two.name)
+                for one, two in zip(before.entries, after.entries, strict=True)
+            )
+        )
+    if isinstance(before, Exchange) and isinstance(after, Exchange):
+        return (
+            all(
+                same(one, two)
+                for one, two in zip(
+                    before.names.values(), after.names.values(), strict=True
+                )
+            )
+            and before.amounts == after.amounts
+            and before.market == after.market
+            and before.own == after.own
+            and before.lit == after.lit
+            and before.count == after.count
+        )
+    return before.shows == after.shows
 
 
 def _matched(one: Entry, entries: Sequence[Entry]) -> bool:

@@ -85,7 +85,7 @@ TABLE_BOX = (-0.095, 0.035, 0.095, 0.23)
 # The list of items to choose from covers the exchange. The names have the same size in both, and three of them stand in
 # a row. A row that is not full stands in the middle.
 LIST_BOX = (-0.42, -0.1, 0.42, 0.74)
-LIST_TITLE, LIST_CLOSE, LIST_PARKED = (0.0, -0.068), (0.404, -0.066), (-0.31, 0.705)
+LIST_TITLE, LIST_CLOSE, LIST_PARKED = (0.0, -0.068), (0.404, -0.066), (0.30, -0.066)
 # The items stand between these two lines, and below them is a field to search for them.
 LIST_TOP, LIST_BOTTOM = -0.055, 0.67
 SEARCH, SEARCH_LEFT, SEARCH_LINE = (0.15, 0.696), -0.036, (-0.046, 0.683, 0.172, 0.709)
@@ -811,7 +811,17 @@ def arrived(image: Image.Image, listed: Choices, word: str) -> Place | None:
 def _search_field(image: Image.Image, place: Place) -> Place:
     """The same for a list that has just been opened: by the hint in the empty field, or by the last word."""
     words = [word for word in _below(image, place) if len(letters(word.text)) > 1]
-    found = _best(words, HINT) or min(words, key=lambda word: word.left, default=None)
+    found = _best(words, HINT)
+    if found is None:
+        # Only words in the search bar itself count; stray words below the list (MENU, flasks, tooltips) must
+        # not be taken for the field.
+        left, top, right, bottom = _View(image, place).box((-0.12, 0.66, 0.26, 0.75))
+        inside = [
+            word
+            for word in words
+            if left <= word.left <= right and top <= word.centre[1] <= bottom
+        ]
+        found = max(inside, key=lambda word: len(letters(word.text)), default=None)
     return _by_field(found, place) if found else place
 
 
@@ -948,11 +958,18 @@ def _names(lines: Sequence[Word], height: float) -> list[list[Word]]:
 
 def counted(image: Image.Image, entries: Sequence[Entry], place: Place) -> list[Entry]:
     """Reads the small numbers on the icons of items whose number has been overlooked, such as a single digit."""
-    spots = [(ICON_NUMBER, place.spot(entry.icon)) for entry in entries]
-    texts = _View(image, place).lines(*spots)
+    view = _View(image, place)
+    crops = [
+        image.crop(view.box(ICON_NUMBER, place.spot(entry.icon))) for entry in entries
+    ]
+    # The crops are read as they are: the usual upscale makes the icon's strokes look like a digit beside the number.
+    texts = ocr.lines(crops)
+    counts = [
+        int(found[0]) if (found := re.search(r"\d+", text)) else None for text in texts
+    ]
     return [
-        entry._replace(count=entry.count or (int(text) if text.isdecimal() else None))
-        for entry, text in zip(entries, texts, strict=True)
+        entry._replace(count=entry.count or count)
+        for entry, count in zip(entries, counts, strict=True)
     ]
 
 
