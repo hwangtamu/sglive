@@ -401,7 +401,11 @@ class Companion:
                     if action.name == "done":
                         # A done written with other actions waits for a fresh screenshot.
                         continue
-                    if self.desktop.front_app()[0] != process:
+                    current, front = self.desktop.front_app()
+                    if current != process:
+                        note(
+                            f"前台已切换：{front!r}（pid {current}），游戏 pid {process}，停止操作"
+                        )
                         aborted = "游戏不在前台或窗口已关闭，已停止操作。"
                         break
                     try:
