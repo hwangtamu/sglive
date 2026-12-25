@@ -11,7 +11,7 @@ import math
 import time
 from collections.abc import AsyncIterator, Sequence
 
-from companion import control, exchange, landmarks, panels, trade, wishes
+from companion import control, exchange, landmarks, trade, wishes
 from companion.broker import Deal, Full, Refused
 from companion.exchange import HAVE, SHORT, WANT, Market, Order, Point
 from companion.ocr import same
@@ -37,10 +37,8 @@ FAR_LESS = 4
 MOST_WATCHED = 150
 CATEGORIES = "popular currency fragments scarabs essences delve catalysts oils delirium breach legion".split()
 
-# Opens the inventory, unless the player has chosen another key.
-INVENTORY_KEY = "i"
-# Two places that are closer together are in the same cell of the inventory, and where the pointer hides none of them.
-SAME_CELL, ASIDE = 0.01, (0.5, 0.5)
+# Two places that are closer together are in the same cell of the inventory.
+SAME_CELL = 0.01
 
 SLOW = "搜索框里打不进字。套利要选几百次物品，一页页翻太慢。把输入法切到英文，再说“继续套利”。"
 UNSEEN = "按住 Alt 看不到买卖两边的价格，没法套利。请看看游戏设置里 Alt 是不是被改了，或者把日志发给我。"
@@ -80,8 +78,7 @@ class Desk:
 
     async def choose(self, want: str, have: str) -> None:
         trader = self.trader
-        await trader.choose(WANT, want)
-        await trader.choose(HAVE, have)
+        await trader.pair(want, have)
         if not trader.can_search:
             raise Trouble(SLOW)
 
@@ -110,7 +107,7 @@ class Desk:
             """Right after an item was chosen, the game can still show the market of the one before. No two are alike,
             unless nobody trades them."""
             new = self.last is None or items == self.last[0] or seen != self.last[1]
-            return new or not any(seen.shows)
+            return new or not any(seen.ratios)
 
         trader.hands.move(found.place.at(exchange.RATIO_SPOTS[0]))
         control.key_down("alt")
@@ -122,7 +119,7 @@ class Desk:
             control.key_up("alt")
             trader.park()
 
-    async def count(self, item: str, hint: int) -> int:
+    async def count(self, item: str, hint: int | None) -> int:
         await self.trader.choose(HAVE, item)
         return await self.trader.most(hint)
 
@@ -145,7 +142,7 @@ class Desk:
                         continue
                     # The next page can begin with rows of this one, and an item can be in two categories.
                     if not any(same(entry.name, name) for name in names):
-                        names.append(_known(entry.name))
+                        names.append(wishes.known(entry.name))
         await trader.hands.click(trader.open_list.place.at(exchange.LIST_CLOSE))
         if not await trader.ready():
             await trader.open()
@@ -220,28 +217,10 @@ class Desk:
 
     # ---- The inventory
 
-    async def bag(self) -> list[Point] | None:
-        """The filled cells of the inventory. None if it cannot be seen."""
-        hands = self.trader.hands
-        await hands.look()
-        found = await asyncio.to_thread(
-            panels.read, hands.jpeg, hands.frame[3], hands.pointer
-        )
-        return None if found.bag is None else list(found.bag)
-
     async def unpack(self) -> None:
         """Looks at what is in the inventory before anything comes in."""
-        trader = self.trader
-        self.own = await self.bag()
-        if self.own is None:
-            await trader.hands.press(INVENTORY_KEY)
-            await asyncio.sleep(control.SETTLE_SECONDS)
-            self.own = await self.bag()
-            # The exchange makes room for the inventory, and moves back.
-            await trader.hands.press(INVENTORY_KEY)
-            await asyncio.sleep(control.SETTLE_SECONDS)
-            if not await trader.ready():
-                await trader.open()
+        async with self.trader.unpacked() as bag:
+            self.own = list(bag.bag) if bag else None
         filled = "看不到" if self.own is None else f"{len(self.own)} 格有东西"
         self.note(f"背包：{filled}")
 
@@ -267,6 +246,8 @@ class Desk:
     async def leave(self) -> bool:
         """Closes all windows. False if the exchange is still open."""
         trader = self.trader
+        # The first click outside would drop what hangs on the pointer.
+        await trader.free_pointer()
         for tries in range(TRIES):
             if tries:
                 # A box for numbers can have kept the key for itself. It does not after the list was open.
@@ -320,11 +301,10 @@ class Desk:
 
     async def cells(self) -> list[Point]:
         """The cells of the inventory with something that has come in."""
-        self.trader.hands.move(ASIDE)
-        await asyncio.sleep(control.SETTLE_SECONDS)
+        bag = await self.trader.bag()
         return [
             cell
-            for cell in await self.bag() or ()
+            for cell in (bag.bag if bag else ())
             if not any(math.dist(cell, own) < SAME_CELL for own in self.own)
         ]
 
@@ -335,8 +315,3 @@ def _still(rows: Sequence[Order], place: int, row: Order) -> bool:
         row.want,
         row.have,
     )
-
-
-def _known(name: str) -> str:
-    """The right spelling of a name that was read, if it is a known one."""
-    return next((one for one in wishes.ITEMS if same(one, name)), name)

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import arbitrage, atlas, control, landmarks, looks, panels, trade
+from companion import arbitrage, atlas, control, landmarks, looks, panels, stow, trade
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
@@ -76,7 +76,7 @@ def names(text: str) -> list[str]:
 
 
 def note(text: str) -> None:
-    print(f"{datetime.now():%H:%M:%S} {text}", flush=True)
+    print(f"{datetime.now():%m-%d %H:%M:%S} {text}", flush=True)
 
 
 def squeezed(text: str) -> str:
@@ -112,6 +112,7 @@ class Companion:
         self.adviser = Adviser(http, settings)
         self.trader = trade.Trader(desktop, self.consult, speaker.show, note)
         self.arbitrage = arbitrage.Arbitrage(self.trader, speaker.show, note)
+        self.stower = stow.Stower(self.trader, speaker.show, note)
         self.looks = Looks()
         # The last thing that was moved out of the inventory beside the Atlas, and the node that was clicked before.
         self.moved: tuple[Image.Image, tuple[float, float] | None] | None = None
@@ -292,6 +293,11 @@ class Companion:
             said = await self.arbitrage.answer(
                 question.question, process, self.begin_trade
             )
+            if said is None:
+                self.arbitrage.attentive = 0.0
+                said = await self.stower.answer(
+                    question.question, process, self.begin_trade
+                )
             # A short answer such as "go on" is meant for what was talked about last.
             if said is not None:
                 self.trader.attentive = 0.0
@@ -299,7 +305,6 @@ class Companion:
                 said = await self.trader.answer(
                     question.question, process, self.begin_trade
                 )
-                self.arbitrage.attentive = 0.0
             if said is not None:
                 await self.speak_answer(question, said, now, elapsed_ms)
                 return

@@ -430,13 +430,191 @@ def test_no_order_comes_from_noise() -> None:
             {"kinds": ("圣甲虫", "化石"), "get": DIVINE},
         ),
         ("sell all my essences for chaos orbs please", {"kinds": (ESSENCES,), "at_once": True}),
+        (
+            "Trade the deafening essence of hatred to chaos orbs.",
+            {"kinds": (ESSENCES,), "essences": ((("Deafening",), ("Hatred",)),)},
+        ),
+        (
+            "sell my shrieking essence of anger and deafening essences of fear and woe for chaos orbs",
+            {
+                "kinds": (ESSENCES,),
+                "essences": (
+                    (("Shrieking",), ("Anger",)),
+                    (("Deafening",), ("Fear", "Woe")),
+                ),
+            },
+        ),
+        (
+            "exchange all my essences except hatred for chaos orbs",
+            {
+                "kinds": (ESSENCES,),
+                "without": (((), ("Hatred",)),),
+                "at_once": True,
+            },
+        ),
+        (
+            "sell half of my scarabs for chaos orbs",
+            {"kinds": ("圣甲虫",), "half": True},
+        ),
+        (
+            "trade my fossils for chaos orbs but keep ten",
+            {"kinds": ("化石",), "keep": 10},
+        ),
+        (
+            "Trade two thousand five hundred chaos orbs for divine orbs.",
+            {"items": (CHAOS,), "amount": 2500, "get": DIVINE},
+        ),
+        (
+            "swap 1,000 chaos for divine",
+            {"items": (CHAOS,), "amount": 1000, "get": DIVINE},
+        ),
+        ("trade everything for divine orbs", {"get": DIVINE}),
     ],
 )
 def test_english_trade_requests(text: str, expected: dict) -> None:
     assert understood(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text, what, items",
+    [
+        ("How much is a divine orb worth at Faustus?", "ask", (DIVINE,)),
+        ("How many chaos orbs is a divine orb at Faustus?", "ask", (DIVINE,)),
+        ("What's the price of divine orbs at the currency exchange", "ask", (DIVINE,)),
+        ("Please collect my orders at Faustus.", "collect", ()),
+        ("Pick up what I sold.", "collect", ()),
+        ("Go to Faustus.", "open", ()),
+        ("Can you open the currency exchange?", "open", ()),
+    ],
+)
+def test_other_english_requests(text: str, what: str, items: tuple) -> None:
+    wish = wishes.hear(text)
+    assert (wish.what, tuple(wish.items), wish.rest) == (what, items, "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "How do I get to Faustus?",
+        "How much life does the boss have?",
+        "What is the price of a Mageblood?",
+        "Grab my essences and trade them for chaos orbs.",
+        "Don't touch the lava.",
+        "Swap my rage for anger.",
+        "Is hatred better than wrath?",
+    ],
+)
+def test_english_words_about_something_else(text: str) -> None:
+    assert wishes.hear(text) is None and not wishes.amends(text)
+
+
+@pytest.mark.parametrize(
+    "text, enough, amount",
+    [
+        ("用混沌石买十个神圣石", 10, None),
+        ("花五百混沌石去买神圣石", 0, 500),
+        ("Buy ten divine orbs with chaos orbs.", 10, None),
+        ("Can you use my chaos orbs to buy 3 divine orbs", 3, None),
+        ("Get me a divine orb for chaos orbs at Faustus", 0, None),
+    ],
+)
+def test_buying_is_an_exchange_too(text: str, enough: int, amount: int | None) -> None:
+    wish = wishes.hear(text)
+    assert (wish.what, wish.items, wish.get) == ("sell", (CHAOS,), DIVINE)
+    assert (wish.enough, wish.amount, wish.rest) == (enough, amount, "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "用神圣石买这把弓行不行",
+        "花两个神圣石买这个，划算吗",
+        "Buy a bow with divine orbs.",
+        "Get out of here with fear.",
+    ],
+)
+def test_other_things_are_not_bought_at_the_exchange(text: str) -> None:
+    assert wishes.hear(text) is None
+
+
 def test_english_answers_and_order_words() -> None:
     assert wishes.answer("yes") is True and wishes.answer("no") is False
     assert wishes.answer("order") is True and wishes.places("order")
     assert wishes.orders("place the order") and not wishes.places("do not order")
+    for words in (
+        "Yes, please.",
+        "OK, go ahead.",
+        "Sure, place the order.",
+        "Continue",
+        "Yes, sell them all.",
+        "Trade them.",
+        "All right, do it.",
+        "Place the orders",
+    ):
+        assert wishes.answer(words) is True, words
+    for words in (
+        "No, thanks.",
+        "Never mind.",
+        "Don't order.",
+        "Do not do it",
+        "Stop",
+        "No, don't sell them.",
+        "Not now",
+        "Cancel the order.",
+        "Forget it.",
+    ):
+        assert wishes.answer(words) is False, words
+    for words in (
+        "I don't know",
+        "Now what?",
+        "Go left",
+        "Not sure",
+        "Go right",
+        "Sell the scarabs",
+        "Not the hatred ones",
+        "Do it later",
+    ):
+        assert wishes.answer(words) is None, words
+    # A sentence begins with a capital letter.
+    assert wishes.orders("Order.") and wishes.orders("Sell them.")
+
+
+def test_english_changes_of_a_plan() -> None:
+    for words, change in {
+        "Don't sell the scarabs.": {"without": ("圣甲虫",)},
+        "OK, but leave out the fossils": {"without": ("化石",)},
+        "only the deafening essences": {
+            "kinds": (ESSENCES,),
+            "essences": ((("Deafening",), ()),),
+        },
+    }.items():
+        assert wishes.amends(words), words
+        wish = wishes.change(words)
+        assert {name: getattr(wish, name) for name in change} == change
+        assert wish.what == "sell" and not wish.rest
+    # In front of a plan these names are essences. Otherwise they are ordinary words.
+    for words in ("Leave out the hatred ones.", "Without hatred", "Not the hatred ones"):
+        assert wishes.amends(words) and wishes.hear(words) is None, words
+        assert wishes.change(words).without == (((), ("Hatred",)),)
+    assert wishes.change("Only the deafening ones").essences == ((("Deafening",), ()),)
+    assert wishes.adds("Sell the scarabs too.")
+    assert wishes.change("Sell the scarabs too.").kinds == ("圣甲虫",)
+    assert wishes.limits("Keep at least five of each.")
+    assert wishes.change("Keep at least five of each.").keep == 5
+    assert wishes.adds("also sell the scarabs") and wishes.adds("add the scarabs")
+    for words in ("Only one enemy is left.", "Keep the boss away from me."):
+        assert not wishes.amends(words) and not wishes.limits(words), words
+
+
+def test_english_numbers() -> None:
+    for words, digits in {
+        "five hundred": "500",
+        "a thousand": "1000",
+        "twelve hundred": "1200",
+        "two thousand and five": "2005",
+        "forty-two orbs": "42 orbs",
+        "1,500 chaos": "1500 chaos",
+        "2k chaos": "2000 chaos",
+        "someone": "someone",
+    }.items():
+        assert wishes.in_digits(words) == digits

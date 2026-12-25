@@ -44,7 +44,7 @@ CALLED = (
     "[套淘讨](?:一[轮次把遍]|一?会儿?)?[利力立例粒离丽历]|倒买倒卖|倒卖|倒货|倒腾|搬砖|低买高卖|"
     "(?:赚|吃|做|搞)(?:个|一?点儿?|些)?差价|炒(?:货|通货|股)"
 )
-SELL_OUT, PACK_UP = "清仓|平仓", "收摊|撤摊"
+SELL_OUT, PACK_UP = "清仓|平仓|liquidate", "收摊|撤摊"
 # The same about what was bought, if it is called by its name.
 SOLD = "(?:货|东西|买的|剩下的|存货).{0,6}(?:卖|清|出)(?:掉|光|了|完)"
 CLOSED = "(?:撤|取消|关).{0,6}单|单.{0,4}(?:撤|取消|关)"
@@ -56,8 +56,9 @@ HOW_MUCH = (
 STOPS = "(?<![别不])停|别(?!停)|不(?!停|断|限|管|考虑|算|计)|结束|取消|算了"
 GOES_ON = "继续|接着|再(?=套|来|跑|倒)|恢复"
 ONCE = "一轮|一次|一遍|一把|一圈"
-# These ask something about it that only the model can answer.
+# These ask something about it that only the model can answer, and this only sounds like it.
 QUESTION = f"{wishes.ADVICE}|多少|会不会|是不是|有没有|能赚|风险|封号"
+ALL_IT_BRINGS = "能?赚多少(?:就|是)?(?:赚|算|是)多少"
 WHOLE, HALF = "全部|所有|全都|都|剩下", "一半|半数"
 ENDLESS = "一直|不停|通宵|整晚|一晚上?|一整?[天夜]"
 # What the player pays with: the pattern of its name, without which a number means nothing.
@@ -65,6 +66,51 @@ MONEYS = {CHAOS: "混沌STONE?|c(?:haos)?", DIVINE: "神圣STONE?|d(?:ivine|iv)?
 MONEYS = {
     money: words.replace("STONE", wishes.STONE) for money, words in MONEYS.items()
 }
+
+# The same in English, as the words that the rules know. An earlier line can take a part of a later one with it.
+ENGLISH = [
+    (re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE), chinese)
+    for pattern, chinese in (
+        (
+            r"arbitra(?!ri|ry)\w*|(?:currency|orb)\s+flipping|flip(?:ping)?\s+(?:some\s+)?(?:currency|currencies|orbs)",
+            "套利",
+        ),
+        (r"(?:an?|one|1)\s+hour\s+and\s+a\s+half", "1个半小时"),
+        (r"(\d+)\s+and\s+a\s+half\s+hours?", r"\1个半小时"),
+        (r"half\s+an\s+hour", "半小时"),
+        (r"an\s+hour", "1小时"),
+        (r"hours?", "小时"),
+        (r"min(?:ute)?s?", "分钟"),
+        (r"all\s+(?:night|day)|nonstop|forever", "一直"),
+        (r"(?:only\s+)?(?:one|a\s+single|1)\s+(?:round|time)|once", "一轮"),
+        (
+            r"(?:sell|cash)\s+(?:it\s+|them\s+)?(?:everything|all|out|off)(?:\s+off)?|liquidate",
+            "清仓",
+        ),
+        (r"(?:pack|wrap)(?:ing)?\s+(?:it\s+|things\s+)?up", "收摊"),
+        (r"cancel|close|remove", "取消"),
+        (r"orders?", "单"),
+        (r"reset|start\s+over|forget", "重置"),
+        (
+            r"(?:do\s+not|don't|dont|never)\s+(?:touch|trade|buy|use|sell)|without|except(?:\s+for)?|excluding|leave\s+out",
+            "别碰",
+        ),
+        (r"do\s+not|don't|dont|never", "别"),
+        (
+            r"how\s+much\s+(?:did|has|have|was|is|are)|how(?:'s|\s+is|\s+are|\s+did|\s+was)|status|report|profits?|earn(?:ed|ings)?|progress|results?",
+            "赚了多少",
+        ),
+        (
+            r"what(?:'s|\s+is|\s+are)?|why|how|should|is\s+it|worth|risk\w*|ban(?:ned|s)?|explain|safe",
+            "是什么",
+        ),
+        (r"all(?:\s+of)?(?:\s+(?:the|my))?|everything", "全部"),
+        (r"half(?:\s+of)?(?:\s+(?:the|my))?", "一半"),
+        (r"continue|resume|go\s+on|keep\s+(?:going|on)|carry\s+on|again", "继续"),
+        (r"stop|quit|end|halt|pause", "停"),
+        (r"and", "和"),
+    )
+]
 
 FIRST = "说“用五百混沌石套利”我就开始。"
 HOW_MANY = "拿多少去套利？比如“用五百混沌石套利”，我最多只动这么多。"
@@ -95,10 +141,26 @@ class Errand(NamedTuple):
     sure: bool = False
 
 
+def _english(text: str) -> str:
+    """What was said in English, as the words that the rules know. What they do not know does not matter to them."""
+    if not re.search("[A-Za-z]{2}", text):
+        return text
+    text = wishes.in_digits(text.replace("’", "'"))
+    for pattern, chinese in ENGLISH:
+        text = pattern.sub(chinese, text)
+    # The rules want what belongs together without a space.
+    return re.sub(
+        r"(?<=[\d\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", wishes.in_chinese(text)
+    )
+
+
 def hear(text: str) -> Errand | None:
     """What the words want from the arbitrage. None if they are about something else."""
+    # In English, only its name tells whether the other orders and items of the player are meant.
+    named = re.search(f"{SELL_OUT}|{PACK_UP}", text, re.IGNORECASE)
+    text = _english(text)
     called = re.search(CALLED, text)
-    if not called and not re.search(f"{SELL_OUT}|{PACK_UP}", text):
+    if not called and not named:
         return None
     rest = re.sub(CALLED, " ", text)
     if called and not re.search(r"\w", rest):
@@ -119,13 +181,12 @@ def hear(text: str) -> Errand | None:
         re.sub("(?<=[别不])(?:再|要|去)?[买倒做]", "碰", rest)
     )
     budget, wanted = _budget(wanted)
-    if not budget:
-        if re.search(HOW_MUCH, wanted):
-            return Errand("report")
-        if re.search(QUESTION, wanted):
-            return None
-        if re.search(STOPS, wanted):
-            return Errand("stop")
+    if not budget and re.search(HOW_MUCH, wanted):
+        return Errand("report")
+    if re.search(QUESTION, re.sub(ALL_IT_BRINGS, " ", wanted)):
+        return None
+    if not budget and re.search(STOPS, wanted):
+        return Errand("stop")
     hours, wanted = _hours(wanted)
     items, wanted = wishes.find(wanted)
     kinds = [kind for kind, (words, *_) in KINDS.items() if re.search(words, wanted)]
@@ -142,6 +203,7 @@ def hear(text: str) -> Errand | None:
 
 def amount(text: str) -> dict[str, int | float | None]:
     """How much can be used, if the player only answers with that."""
+    text = _english(text)
     budget, _ = _budget(text)
     if not budget:
         if re.search(HALF, text):
@@ -265,7 +327,7 @@ class Arbitrage:
             return Errand("no")
         if asked and asked.what == "start" and (budget := amount(words)):
             return asked._replace(budget=budget)
-        plain = re.sub(wishes.SPACE, "", words)
+        plain = re.sub(wishes.SPACE, "", _english(words))
         if re.fullmatch(f"(?:{GOES_ON}|来|跑|做|吧|啊|了)+", plain) and not asked:
             return Errand("go on") if self.account and self.account.budget else None
         return None
@@ -300,6 +362,8 @@ class Arbitrage:
         desk, account, remark = Desk(self.trader), self.account, ""
         traded = Broker(desk, account, self.show, self.note, self.save)
         await self.trader.open()
+        # What an exchange has brought before is not all that comes in now.
+        self.trader.got = ""
         # Nothing has been typed yet, so that the key for the inventory is not taken for text.
         await desk.unpack()
         if order.what in ("start", "go on"):
@@ -347,7 +411,7 @@ class Arbitrage:
             return ""
         account, budget, remark = self.account, {}, ""
         for money, some in order.budget.items():
-            hint = some if isinstance(some, int) else 0
+            hint = some if isinstance(some, int) else None
             there = await desk.count(money, hint)
             if not account.idle:
                 # What the account says is among them.

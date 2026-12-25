@@ -116,6 +116,20 @@ def test_a_companion_that_cannot_start_shows_its_reason_at_once(
     assert time.monotonic() - started < 10
 
 
+def test_the_logs_from_before_a_restart_are_kept(folder: Folder) -> None:
+    for number in range(1, 8):
+        assert "就绪" in folder.run("start.sh", "companion", f"--start={number}")
+        log = folder.path / "logs/companion.log"
+        log.write_text(f"{number}\n{log.read_text()}")
+        # Starting it again while it runs changes nothing.
+        assert "already running" in folder.run("start.sh", "companion")
+        folder.run("stop.sh")
+    names = sorted(path.name for path in (folder.path / "logs").glob("companion*.log"))
+    assert names == ["companion.1.log", "companion.2.log", "companion.3.log", "companion.4.log", "companion.5.log", "companion.log"]  # fmt: skip
+    kept = [(folder.path / "logs" / name).read_text()[0] for name in names]
+    assert kept == ["6", "5", "4", "3", "2", "7"]
+
+
 def test_check_and_report_run_in_the_foreground(folder: Folder) -> None:
     assert "done" in folder.run(
         "start.sh", "companion", "check", "--companion-key", "f5"

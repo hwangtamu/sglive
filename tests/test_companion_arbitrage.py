@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 from pathlib import Path
 
@@ -76,6 +77,76 @@ def test_what_is_wanted(words: str, what: str, budget: dict) -> None:
 )
 def test_words_about_something_else(words: str) -> None:
     assert hear(words) is None
+
+
+@pytest.mark.parametrize(
+    "words, what, budget",
+    [
+        ("Start arbitrage with 500 chaos orbs.", "start", {CHAOS: 500}),
+        ("Do arbitrage with five hundred chaos orbs at Faustus", "start", {CHAOS: 500}),
+        (
+            "Use 1,000 chaos and 3 divine orbs for arbitrage",
+            "start",
+            {CHAOS: 1000, DIVINE: 3},
+        ),
+        ("Run arbitrage with all my chaos orbs.", "start", {CHAOS: None}),
+        ("use half of my chaos orbs for arbitrage", "start", {CHAOS: 0.5}),
+        ("Start the arbitrage.", "start", {}),
+        ("Continue the arbitrage.", "go on", {}),
+        ("Resume arbitrage", "go on", {}),
+        ("Arbitrage.", "report", {}),
+        ("How much did the arbitrage earn?", "report", {}),
+        ("How is the arbitrage going?", "report", {}),
+        ("What's the arbitrage profit so far?", "report", {}),
+        ("Stop the arbitrage", "stop", {}),
+        ("Don't do arbitrage", "stop", {}),
+        ("Sell everything from the arbitrage.", "sell out", {}),
+        ("Liquidate.", "sell out", {}),
+        ("Pack up the arbitrage", "pack up", {}),
+        ("Cancel all arbitrage orders.", "pack up", {}),
+        ("Reset the arbitrage account", "forget", {}),
+    ],
+)
+def test_what_is_wanted_in_english(words: str, what: str, budget: dict) -> None:
+    order = hear(words)
+    assert (order.what, order.budget) == (what, budget)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Trade all the deafening tier essences to chaos orbs.",
+        "Sell everything.",
+        "Cancel all orders",
+        "Pack up, we are done",
+        "What is arbitrage?",
+        "How does arbitrage work?",
+        "Is it safe to do arbitrage with 500 chaos orbs?",
+        "Should I use 500 chaos orbs for arbitrage?",
+        "拿五百混沌石套利划算吗",
+        "用五百混沌石套利能赚多少",
+        "This boss is arbitrary",
+    ],
+)
+def test_other_words_and_questions_start_nothing(words: str) -> None:
+    # In English these could also be about the player's own orders and items.
+    assert hear(words) is None
+
+
+def test_for_how_long_and_with_what_in_english() -> None:
+    assert hear("arbitrage with 500 chaos orbs for two hours").hours == 2
+    assert hear("arbitrage for an hour and a half").hours == 1.5
+    assert hear("arbitrage for half an hour").hours == 0.5
+    assert hear("Continue arbitrage for 30 minutes").hours == 0.5
+    assert hear("do arbitrage all night").hours == arbitrage.MOST_HOURS
+    assert hear("one round of arbitrage with 300 chaos").once
+    order = hear("arbitrage with 500 chaos, only essences and scarabs")
+    assert order.kinds == ("精华", "圣甲虫")
+    order = hear("arbitrage with 500 chaos, but don't touch divine orbs")
+    assert order.without == (DIVINE,) and order.budget == {CHAOS: 500}
+    assert arbitrage.amount("Five hundred.") == {CHAOS: 500}
+    assert arbitrage.amount("all of it") == {CHAOS: None}
+    assert arbitrage.amount("two divine orbs") == {DIVINE: 2}
 
 
 def test_for_how_long_and_with_what() -> None:
@@ -287,6 +358,27 @@ def test_orders_are_closed_with_or_without_a_question(
         assert not floor.orders
 
     asyncio.run(play())
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_misread_letters_and_a_stack_on_the_pointer_cost_nothing(
+    floor: Game, quick: None, tmp_path, seed: int  # noqa: F811
+) -> None:
+    # Now and then a letter is read wrong, and some clicks arrive without Ctrl: then a stack hangs on the pointer.
+    floor.misread, floor.dice = 0.02, random.Random(seed)
+    floor.keyless, floor.takes_over = 2 + seed, bool(seed % 2)
+
+    async def play() -> None:
+        one = evening(floor, tmp_path)
+        said = await one.ask("Start arbitrage with 500 chaos orbs for one hour.")
+        assert said.startswith("好，用 500 个混沌石套利，最多跑 1 小时。")
+        assert "这次赚了" in said, said
+        assert floor.owned[CHAOS] >= 4500 and not floor.carried
+        await one.ask("Pack up the arbitrage.")
+        assert not floor.orders
+
+    asyncio.run(play())
+    assert not floor.keyless
 
 
 def test_without_a_stash_nothing_is_lost(

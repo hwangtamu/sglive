@@ -144,6 +144,8 @@ TURN = "兑换|兑|换|卖|出售|出掉|处理掉?|清理?掉"
 # What comes after the first of these is what the player wants. After the second it is only if it is an item.
 INTO = "(?:兑换|兑|换|卖|变|转)(?:成|为|作)"
 SWAP = "兑换|兑|换"
+# "用混沌石买十个神圣石" is an exchange too. Anything but an item is bought from a merchant or another player.
+BUYS = "(?:用|拿|花)(?P<give>.{1,20}?)(?:来|去)?买(?P<get>.+)"
 # As if it were said there.
 HERE = "在交易所卖，"
 # These ask for a price only, or tell the companion to go on without asking.
@@ -170,16 +172,20 @@ OTHER = "地图|一张|张图|开图|传送门|星图|装备|技能|天赋|记�
 ADVICE = "怎么(?!样(?:$|\\W))|如何|为什么|为啥|要不要|该不该|应不应该|划算|划得来|值得|在哪|是什么|什么是"
 # What a yes or a no can be made of, and what can stand between.
 YES = re.compile(
-    "(?:嗯|好|行|可以|对|是|没问题|没错|确认|确定|下单?|开始|继续|成交|卖|换|来|走起|冲|ok|okay|yes|go|order|confirm|buy|do\\s*it)+",
+    "(?:嗯|好|行|可以|对|是|没问题|没错|确认|确定|下单?|开始|继续|成交|卖|换|来|走起|冲|ok|okay|yes|go|order|confirm|buy|do\\s*it|"
+    "yeah|yep|sure|fine|all?right|soundsgood|goahead|goon|goforit|continue|proceed|keepgoing|place(?=order)|orders|"
+    "do(?:that|so)?|(?:order|confirm|buy)(?:it|that|them|all)*|(?:sell|trade|exchange|swap)(?:it|that|them|all)+)+",
     re.IGNORECASE,
 )
 NO = re.compile(
-    "(?:(?:不|别|不用|不要|不必)(?:换|卖|下单?|要)*|算|取消|停下?|no|cancel)+",
+    "(?:(?:不|别|不用|不要|不必)(?:换|卖|下单?|要)*|算|取消|停下?|no|cancel|"
+    "nope|(?:don['’]?t|donot)(?:do|place|order|buy|sell|trade|it|that|them)*|nevermind|not(?:yet|today)?|"
+    "(?:stop|cancel|forget)(?:it|that|them|all|everything|orders?)*)+",
     re.IGNORECASE,
 )
-SAID = "那就?|就|都|全部?|先|现在|赶紧|快|帮我|给我|你|一?下(?!单)|掉|吧|了|啊|呀|的|呢"
+SAID = "那就?|就|都|全部?|先|现在|赶紧|快|帮我|给我|你|一?下(?!单)|掉|吧|了|啊|呀|的|呢|please|then|the(?!m)|just|now|and|thanks"
 # Words that can only be about an order, and what starts something again that did not work.
-ORDERS = "下单|成交|换|卖|价|order|confirm|buy"
+ORDERS = "下单|成交|换|卖|价|order|confirm|buy|sell|trade"
 AGAIN = re.compile(
     "(?:再|重新?|接着|从头)+(?:去|来|试|问|报|做|看|换)(?:一?[次下遍]|试|价)*(?:吧|了|啊)?"
 )
@@ -224,11 +230,28 @@ PLACE_EN = (
         r"faustus(?:'s)?(?:\s+the\s+\w+)?"
     )
     + "|"
-    + _word(r"(?:the\s+)?currency\s+exchange|exchange\s+at\s+faustus")
+    + _word(
+        r"(?:(?:at|through|via|using|with|to|from|by|on|in)\s+)?(?:the\s+)?currency\s+exchange|"
+        r"exchange\s+at\s+faustus"
+    )
 )
 SWAP_EN = re.compile(
     r"(?:to\s+)?(?:trade|exchange|swap|convert|turn|change|sell|get\s+rid\s+of)\s+"
     r"(?P<give>.+?)\s+(?:for|into|to|in\s+exchange\s+for)\s+(?P<get>.+)$",
+    re.IGNORECASE,
+)
+BUYS_EN = (
+    re.compile(
+        r"(?:to\s+)?(?:buy|purchase|get(?!\s+rid)(?:\s+me)?)\s+(?P<get>.+?)\s+(?:with|using|for)\s+(?P<give>.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:to\s+)?use\s+(?P<give>.+?)\s+to\s+(?:buy|purchase|get)\s+(?P<get>.+)$",
+        re.IGNORECASE,
+    ),
+)
+ALSO_EN = re.compile(
+    r"(?:to\s+)?(?:trade|sell|exchange|swap|convert|add)\s+(?P<items>.+?)[\s,]+(?:too|also|as\s+well)$",
     re.IGNORECASE,
 )
 GIVE_EN = re.compile(
@@ -240,10 +263,79 @@ EN_TIERS = {
     "screaming": "咆哮", "shrieking": "尖啸", "deafening": "破空",
     "horror": "极恐", "hysteria": "浮夸", "insanity": "错乱", "delirium": "谵妄",
 }
+EN_MOODS = {name.lower(): called.split("|")[0] for name, called in MOODS.items()}
+# "Essence of Hatred and Woe": what the essences are of comes first in Chinese.
+_MOOD = "|".join(name.lower() for name in MOODS | ALONE)
+ESSENCE_OF = re.compile(
+    rf"\bessences?\s+of\s+((?:{_MOOD})\b(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)(?:{_MOOD})\b)*)",
+    re.IGNORECASE,
+)
+# If a plan is waiting, "the hatred ones" and "deafening" are essences. Otherwise they are ordinary words.
+_MARK = rf"(?:{_MOOD}|{'|'.join(EN_TIERS)})\b"
+ONES = re.compile(
+    rf"^(?:(?:the|any|all|my)\s+)*({_MARK}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+){_MARK})*)(?:\s+ones?)?$",
+    re.IGNORECASE,
+)
+# The speech recognizer can write numbers as words.
+EN_DIGITS = dict(
+    zip(
+        (
+            "zero one two three four five six seven eight nine ten eleven twelve "
+            "thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+        ).split(),
+        range(20),
+    )
+) | dict(
+    zip(
+        "twenty thirty forty fifty sixty seventy eighty ninety".split(),
+        range(20, 100, 10),
+    )
+)
+_FIGURE = "|".join((*EN_DIGITS, "hundred", "thousand"))
+EN_NUMBER = re.compile(
+    rf"\b(?:an?\s+(?=hundred|thousand))?(?:{_FIGURE})\b(?:(?:\s+and\s+|\s+|-)(?:{_FIGURE})\b)*",
+    re.IGNORECASE,
+)
 EN_KINDS = (
     (r"essences?", "精华"), (r"scarabs?", "圣甲虫"), (r"fossils?", "化石"),
     (r"resonators?", "共振器"), (r"oils?", "圣油"), (r"catalysts?", "催化剂"),
     (r"tattoos?", "纹身"), (r"omens?", "预兆"),
+)
+# What orders have brought, a question for a price, and the exchange itself.
+COLLECT_EN = re.compile(
+    r"(?:collect|claim|grab|fetch|pick\s+up)\b(?!.*\b(?:trade|sell|exchange|swap|convert)\b.*\b(?:for|into|to)\b)"
+    r".*\b(?:orders?|trades?|sold|bought|faustus|exchange)\b",
+    re.IGNORECASE,
+)
+WORTH = r"(?:\s+(?:worth|cost|bring|(?:sell|go|trade)\s+for))?"
+ASKS_EN = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        rf"how\s+many\s+(?P<get>.+?)\s+(?:for|per|is|are|does|do|(?:can|do|would)\s+i\s+get\s+for)\s+(?P<give>.+?){WORTH}$",
+        rf"how\s+much\s+(?:is|are|does|do|for)\s+(?P<give>.+?){WORTH}(?:\s+in\s+(?P<get>.+))?$",
+        r"(?:.*\s)?the\s+(?:price|rate|ratio|value)\s+(?:of|for)\s+(?P<give>.+?)(?:\s+(?:in|to)\s+(?P<get>.+))?$",
+    )
+]
+OPEN_EN = re.compile(r"(?:open|visit|find|see|(?:go|walk|run|talk)\s+to)\b", re.IGNORECASE)
+# What takes something out of a waiting plan, and what adds something to it.
+AMENDS_EN = [
+    (re.compile(rf"(?:(?:but|and|ok|okay|yes|then)[\s,]+)*(?:{pattern})\s+(?P<items>.+)$", re.IGNORECASE), chinese)
+    for pattern, chinese in (
+        (
+            r"(?:do\s+not|don't|dont|never)\s+(?:trade|sell|exchange|swap|convert|touch|include)|"
+            r"without|except(?:\s+for)?|excluding|(?:but\s+)?not|leave\s+out|skip|remove|drop|take\s+out",
+            "别卖",
+        ),
+        (r"(?:only|just)(?:\s+(?:trade|sell|exchange|swap|convert))?", "只卖"),
+        (r"(?:keep|leave)(?=\s+(?:at\s+least\s+)?\d)(?:\s+at\s+least)?", "留"),
+        (r"keep", "别卖"),
+        (r"(?:also|add|plus)(?:\s+(?:trade|sell|exchange|swap|convert|add))?", "也卖"),
+    )
+]
+# How much of them is given, and what is not.
+EN_LIMITS = (
+    (r"half(?:\s+of)?", "一半"), (r"(?:but\s+)?(?:keep|leave)(?=\s+\d)", "留"),
+    (r"except(?:\s+for)?|excluding|but\s+not|without", "除了"),
 )
 EN_ITEMS = (
     (r"mirrors?\s+of\s+kalandra", "卡兰德的魔镜"),
@@ -256,54 +348,124 @@ EN_ITEMS = (
 )
 
 
-def _english(text: str) -> str:
-    """Common English trade requests rewritten into the Chinese words the rules already know."""
-    if not re.search(r"[A-Za-z]", text):
-        return text
-    has_place = bool(re.search(PLACE_EN, text, re.IGNORECASE))
-    plain = re.sub(PLACE_EN, " ", text, flags=re.IGNORECASE).replace("’", "'")
+def in_digits(text: str) -> str:
+    """The same text with its English numbers in digits: "two thousand five hundred", "1,000" and "2k"."""
+
+    def digits(match: re.Match) -> str:
+        whole = part = 0
+        for word in re.findall("[a-z]+", match[0].lower()):
+            if word == "hundred":
+                part = (part or 1) * 100
+            elif word == "thousand":
+                whole, part = whole + (part or 1) * 1000, 0
+            else:
+                part += EN_DIGITS.get(word, 0)
+        return str(whole + part)
+
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    text = re.sub(r"\b(\d+)\s?k\b", r"\g<1>000", text, flags=re.IGNORECASE)
+    return EN_NUMBER.sub(digits, text)
+
+
+def in_chinese(text: str) -> str:
+    """The same text with the English names of kinds and items as players of the Chinese client call them."""
+    for pattern, chinese in EN_KINDS + EN_ITEMS:
+        text = re.sub(_word(pattern), chinese, text, flags=re.IGNORECASE)
+    return text
+
+
+def asked_for(text: str) -> str:
+    """An English request without the polite words around it."""
     plain = re.sub(
         _word(r"please|now|thanks|thank\s+you|for\s+me"),
-        " ", plain, flags=re.IGNORECASE,
+        " ", text.replace("’", "'"), flags=re.IGNORECASE,
     )
     plain = re.sub(rf"^\s*(?:{LEASE}\s+)+", "", plain, flags=re.IGNORECASE)
-    plain = plain.strip().rstrip(".!?。！？ ")
-    swap = SWAP_EN.match(plain)
+    return plain.strip().rstrip(",.!?。！？ ")
+
+
+def _english(text: str, waiting: bool = False) -> str:
+    """Common English trade requests rewritten into the Chinese words the rules already know.
+
+    `waiting` says that they are about a plan that was told.
+    """
+    if not re.search(r"[A-Za-z]", text):
+        return text
+    text = in_digits(text)
+    has_place = bool(re.search(PLACE_EN, text, re.IGNORECASE))
+    request = asked_for(text)
+    plain = asked_for(re.sub(PLACE_EN, " ", text, flags=re.IGNORECASE))
+    if COLLECT_EN.match(request):
+        return "收一下浮士德那里换好的"
+    asked = next(filter(None, (pattern.match(plain) for pattern in ASKS_EN)), None)
+    swap = asked or SWAP_EN.match(plain)
+    bought = next(filter(None, (pattern.match(plain) for pattern in BUYS_EN)), None)
+    if not swap and bought and find(translated(bought["get"]))[0]:
+        # Anything else is bought from a merchant or another player.
+        swap = bought
+    if not swap and (also := ALSO_EN.match(plain)):
+        return f"也卖{translated(also['items'])}"
     give_only = None if swap else GIVE_EN.match(plain)
     if not swap and not give_only:
+        for pattern, chinese in AMENDS_EN:
+            if (found := pattern.match(plain)) and (named := _amended(found, waiting)):
+                return f"{chinese}{named}"
+        if has_place and OPEN_EN.match(request):
+            return "打开浮士德的交易所"
         return text
 
-    def items(phrase: str) -> str:
-        phrase = re.sub(
-            _word(r"all(?:\s+of)?(?:\s+(?:the|my))?"), "全部", phrase, flags=re.IGNORECASE
-        )
-        phrase = re.sub(
-            _word(
-                r"high[- ]tier|high[- ]value|highly?\s+valuable|valuable|expensive|"
-                r"top[- ]tier|best"
-            ),
-            "高价值", phrase, flags=re.IGNORECASE,
-        )
-        phrase = re.sub(
-            _word(r"my|the|some|those|these|that|this|of|tier"), " ", phrase, flags=re.IGNORECASE
-        )
-        for english, chinese in EN_TIERS.items():
-            phrase = re.sub(_word(english), chinese, phrase, flags=re.IGNORECASE)
-        phrase = re.sub(_word("and"), "和", phrase, flags=re.IGNORECASE)
-        for pattern, chinese in EN_KINDS + EN_ITEMS:
-            phrase = re.sub(_word(pattern), chinese, phrase, flags=re.IGNORECASE)
-        return re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]+", "", phrase) or "通货"
-
-    if swap:
-        result = f"把{items(swap['give'])}换成{items(swap['get'])}"
+    if asked:
+        result = f"{translated(asked['give'])}能换多少{translated(asked['get'] or 'chaos orbs')}"
+    elif swap:
+        result = f"把{translated(swap['give'])}换成{translated(swap['get'])}"
     else:
-        result = f"把{items(give_only['give'])}换了"
+        result = f"把{translated(give_only['give'])}换了"
     if has_place:
         result += "在浮士德那里"
     # "Trade all ..." is a request to go ahead without a separate price plan.
     if re.search(_word(r"(?:trade|sell|exchange|convert)\s+all\b"), text, re.IGNORECASE):
         result += "直接"
     return result
+
+
+def translated(phrase: str) -> str:
+    """What an English phrase names, in the Chinese words the rules know."""
+    phrase = re.sub(
+        _word(r"all(?:\s+of)?(?:\s+(?:the|my|it|them))?|everything"), "全部", phrase, flags=re.IGNORECASE
+    )
+    phrase = re.sub(
+        _word(
+            r"high[- ]tier|high[- ]value|highly?\s+valuable|valuable|expensive|"
+            r"top[- ]tier|best"
+        ),
+        "高价值", phrase, flags=re.IGNORECASE,
+    )
+    phrase = ESSENCE_OF.sub(r"\1 essences", phrase)
+    for pattern, chinese in EN_LIMITS:
+        phrase = re.sub(_word(pattern), chinese, phrase, flags=re.IGNORECASE)
+    phrase = re.sub(
+        _word(r"my|the|an?|some|those|these|that|this|it|them|of|each|tier|kinds?"), " ", phrase, flags=re.IGNORECASE
+    )
+    if re.search(_word(r"essences?|" + "|".join(EN_TIERS)), phrase, re.IGNORECASE):
+        # Otherwise these are ordinary words.
+        for english, chinese in EN_MOODS.items():
+            phrase = re.sub(_word(english), chinese, phrase, flags=re.IGNORECASE)
+    for english, chinese in EN_TIERS.items():
+        phrase = re.sub(_word(english), chinese, phrase, flags=re.IGNORECASE)
+    phrase = re.sub(_word("and"), "和", phrase, flags=re.IGNORECASE)
+    phrase = in_chinese(phrase)
+    return re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]+", "", phrase) or "通货"
+
+
+def _amended(found: re.Match, waiting: bool) -> str:
+    """What an English sentence takes out of a waiting plan or adds to it. Empty if it seems to be about something else.
+
+    "Only one enemy is left" is no request, but only the model knows what is meant by "don't sell the winged ones".
+    """
+    items = found["items"]
+    named = translated(ONES.sub(r"\1 essences", items) if waiting else items)
+    trades = re.search(_word("trade|sell|exchange|swap|convert"), found[0], re.IGNORECASE)
+    return named if trades or re.search(_known(), named) or named.isdigit() else ""
 
 
 class Essences(NamedTuple):
@@ -402,7 +564,7 @@ def count(text: str) -> int:
 
 def answer(text: str) -> bool | None:
     """Whether the player agrees to a plan. None if they say something else."""
-    plain = re.sub(SAID, "", re.sub(SPACE, "", text))
+    plain = re.sub(SAID, "", re.sub(SPACE, "", text), flags=re.IGNORECASE)
     if NO.fullmatch(plain):
         return False
     return True if YES.fullmatch(plain) else None
@@ -410,7 +572,7 @@ def answer(text: str) -> bool | None:
 
 def orders(text: str) -> bool:
     """Whether the words can only be about an order."""
-    return bool(re.search(ORDERS, text))
+    return bool(re.search(ORDERS, text, re.IGNORECASE))
 
 
 def places(text: str) -> bool:
@@ -432,7 +594,7 @@ def again(text: str) -> bool:
 
 def amends(text: str) -> bool:
     """Whether the words take something out of a waiting plan."""
-    return bool(re.search(AMENDS, text))
+    return bool(re.search(AMENDS, _english(text, waiting=True)))
 
 
 def whole(text: str) -> bool:
@@ -442,12 +604,12 @@ def whole(text: str) -> bool:
 
 def adds(text: str) -> bool:
     """Whether a new request is meant together with a waiting plan."""
-    return bool(re.search(ADDS, text))
+    return bool(re.search(ADDS, _english(text, waiting=True)))
 
 
 def change(text: str) -> Wish | None:
     """What the words ask for if they are about a plan that is waiting."""
-    return hear(HERE + _english(text))
+    return hear(HERE + _english(text, waiting=True))
 
 
 def limits(text: str) -> bool:
@@ -475,6 +637,9 @@ def hear(text: str, open_already: bool = False) -> Wish | None:
 
 
 def _hear(text: str, open_already: bool = False) -> Wish | None:
+    bought = re.search(BUYS, text)
+    if bought and find(bought["get"])[0]:
+        text = f"{text[: bought.start()]}用{bought['give']}换{bought['get']}"
     here = open_already or bool(re.search(PLACE, text, re.IGNORECASE))
     if _collects(text):
         return Wish("collect", text)
@@ -601,6 +766,17 @@ def _sides(text: str) -> tuple[str, str, str, int]:
             called = "" if re.fullmatch("钱|货币", called) else called
             return f"{give} {' '.join(others)}", "", called, enough
     return text, "", "", 0
+
+
+def about(text: str) -> Wish:
+    """What a text says about items, if it is no request to the exchange."""
+    without, plain = left_out(text)
+    return _given(Wish("name", text, without=without), plain)
+
+
+def known(name: str) -> str:
+    """The right spelling of an item's English name that was read, if it is one of those above."""
+    return next((one for one in ITEMS if ocr.same(one, name)), name)
 
 
 def find(text: str) -> tuple[list[str], str]:

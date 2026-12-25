@@ -12,12 +12,14 @@ import io
 import math
 import random
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from companion import exchange
+from companion import exchange, stow, wishes
 from companion.control import KEY_CODES
-from companion.panels import Panels
+from companion.ocr import same
+from companion.panels import BAG, Panels
 from companion.exchange import (
     FILLED,
     HAVE,
@@ -25,6 +27,7 @@ from companion.exchange import (
     TYPED,
     WANT,
     Amount,
+    Box,
     Choices,
     Entry,
     Exchange,
@@ -36,6 +39,7 @@ from companion.exchange import (
     Point,
     Side,
 )
+from companion.stow import Tip
 from PIL import Image, ImageDraw, ImageFont
 from tests.bazaar import Bazaar, Stand
 
@@ -83,6 +87,11 @@ STASH_NAME, ROOM_FOR_BAG = (0.36, 0.3), -0.296
 # The first cell of the inventory, from the right edge and the top of the game's picture, and how far the next one is.
 FIRST_CELL, CELL_PITCH = (-622.2 / 1080, 614.7 / 1080), 53 / 1080
 CELLS, ROWS_OF_BAG = 60, 5
+# So many Chaos Orbs lie in one cell. The description of what is worn has no number.
+STACK, WORN = 20, {"Boots"}
+# The exchange, and the part of it around the two icons of an order where a click counts for them. Their frame does too.
+WINDOW = -0.36, -0.075, 0.36, 0.735
+AROUND_ICON = -0.036, -0.034, 0.036, 0.034
 # The button of the question whether an order is really to be closed.
 CONFIRM = (0.0, 0.35)
 # So much time passes in the bazaar with every picture that is taken.
@@ -173,7 +182,23 @@ class Game:
         self.side, self.tab, self.word, self.scrolled = "", "all", "", 0
         self.chosen = {WANT: "", HAVE: ""}
         self.typed = {WANT: "", HAVE: ""}
-        self.focus = ""
+        # The field that has the focus, and the text in it. The game takes no notice of it before a click elsewhere.
+        self.focus, self.draft = "", ""
+        # Whether the last click has left such a field, and whether an order could be placed right before it.
+        self.left_field = self.was_lit = False
+        # Where the descriptions of the items in the inventory stand.
+        self.tips_stand = stow.ABOVE
+        # What was moved from the inventory into the stash, and how many clicks for that do nothing.
+        self.stored, self.deaf = Counter(), 0
+        # What hangs on the pointer, and what was let go of in the world, where it lies on the ground.
+        self.carried: tuple[str, int] | None = None
+        self.dropped: list[tuple[str, int]] = []
+        # Whether what is taken out of an order is chosen as what to give next.
+        self.takes_over = False
+        # So many clicks on an order arrive without the key that is held for them.
+        self.keyless = 0
+        # How likely it is that a small text is not read right.
+        self.misread, self.dice = 0.0, random.Random(1)
         self.front = GAME
         self.pointer = (0.0, 0.0)
         self.held: set[int] = set()
@@ -196,7 +221,7 @@ class Game:
     def front_app(self) -> tuple[int, str]:
         return self.front
 
-    def capture(self, process: int) -> SimpleNamespace:
+    def capture(self, process: int, cursor: bool = True) -> SimpleNamespace:
         self.captures += 1
         self.pass_time(LOOK_SECONDS)
         self.searched |= {self.word} - {""}
@@ -278,17 +303,38 @@ class Game:
         return (ROOM_FOR_BAG if moves else 0.0), 0.0
 
     def click(self, right: bool, ctrl: bool, double: bool) -> None:
+        self.was_lit, self.left_field = self.lit(), self.focus in (WANT, HAVE)
+        if self.left_field:
+            self.typed[self.focus] = self.draft
         self.focus = "" if self.shown != "list" else self.focus
         at = self.pointer
         if (
             self.inventory
             and (index := self.cell_at(both(at, self.shift()))) is not None
         ):
-            if self.stash_open and ctrl and not right and self.stash_takes:
-                self.filled.pop(index, None)
+            self.click_cell(index, right, ctrl)
             return
         if not getattr(self, f"click_{self.shown}")(right, ctrl, double):
             self.lost.append((self.shown, at))
+
+    def click_cell(self, index: int, right: bool, ctrl: bool) -> None:
+        if right:
+            return
+        if not ctrl:
+            # What hangs on the pointer and what lies in the cell change places.
+            here = self.filled.pop(index, None)
+            if self.carried:
+                self.filled[index] = self.carried
+                self.receive(*self.carried)
+            self.carried = here
+        elif self.stash_open:
+            if self.deaf:
+                self.deaf -= 1
+            elif self.stash_takes and index in self.filled:
+                item, number = self.filled.pop(index)
+                self.stored[item] += number
+        elif self.shown == "exchange" and index in self.filled:
+            self.give(HAVE, self.filled[index][0])
 
     def cell_at(self, spot: Point) -> int | None:
         """The cell of the inventory at a place that is measured from the middle of MARKET RATIO."""
@@ -318,6 +364,10 @@ class Game:
 
     def click_world(self, right: bool, ctrl: bool, double: bool) -> bool:
         x, y = self.person()
+        if self.carried:
+            self.dropped.append(self.carried)
+            self.carried = None
+            return True
         named = self.labelled() and self.near((x, y - 0.07), 0.02)
         if not self.stash_open and (named or self.near((x, y), 0.03)):
             self.shown = "exchange" if ctrl and self.ctrl_opens else "talk"
@@ -332,31 +382,35 @@ class Game:
         return self.shown == "exchange"
 
     def click_exchange(self, right: bool, ctrl: bool, double: bool) -> bool:
-        if self.near(exchange.PARKED, 0.03):
-            # An empty place in the window locks what was typed.
+        if self.asks_about:
+            if self.near(CONFIRM, 0.03):
+                self.close(self.asks_about)
+            self.asks_about = None
             return True
         for side in (WANT, HAVE):
             left, top, end, bottom = exchange.AMOUNTS[side]
             if self.over((left, top, end + 0.005, bottom)):
                 self.focus, self.selected = side, double
+                self.draft = self.typed[side]
                 return True
             left, top, end, bottom = exchange.NAMES[side]
             if self.over((left - 0.035, top, end, bottom)):
+                if self.carried:
+                    # It is chosen, and no list opens.
+                    self.give(side, self.carried[0])
+                    return True
                 self.shown, self.side, self.focus = "list", side, "search"
                 self.tab, self.scrolled = "all", 0
                 if self.tab_stays:
                     self.tab = self.last_tab.get(side, "all")
                 self.word = self.word if self.word_stays else ""
                 return True
-        if self.asks_about:
-            if self.near(CONFIRM, 0.03):
-                self.close(self.asks_about)
-            self.asks_about = None
-            return True
-        if self.over(exchange.BUTTON_BOX) and self.lit():
+        if self.over(exchange.BUTTON_BOX) and self.was_lit:
             self.place()
             return True
         for order, (x, y) in zip(self.orders, PLACES):
+            if self.keyless and self.over((x - 0.16, y - 0.04, x + 0.17, y + 0.063)):
+                self.keyless, ctrl = self.keyless - 1, False
             if self.near((x + exchange.ORDER_CLOSE[0], y + exchange.ORDER_CLOSE[1])):
                 if self.state(order) == "listed":
                     if ctrl and self.ctrl_closes:
@@ -368,10 +422,25 @@ class Game:
                 ("bought", exchange.ORDER_BUYING),
                 ("left", exchange.ORDER_SELLING),
             ):
-                if self.near((x + spot[0], y + spot[1])) and ctrl:
+                icon = x + spot[0], y + spot[1]
+                if self.near(icon) and ctrl:
                     self.take(order, which, right)
                     return True
-        return False
+                if self.over(
+                    (*both(icon, AROUND_ICON[:2]), *both(icon, AROUND_ICON[2:]))
+                ):
+                    if not (ctrl or right):
+                        self.pick_up(order, which)
+                    return True
+        # A click on an empty place does no more than leave a field.
+        return self.left_field and self.over(WINDOW)
+
+    def give(self, side: str, item: str) -> None:
+        """Chooses an item for one of the boxes. If it is in the other one, the two change places."""
+        other = WANT if side == HAVE else HAVE
+        if self.chosen[other] == item:
+            self.chosen[other] = self.chosen[side]
+        self.chosen[side] = item
 
     def click_list(self, right: bool, ctrl: bool, double: bool) -> bool:
         field = (
@@ -417,12 +486,12 @@ class Game:
                     0,
                 )
         elif self.focus and self.shown == "exchange":
-            text = "" if self.selected and key != "end" else self.typed[self.focus]
+            text = "" if self.selected and key != "end" else self.draft
             self.selected = self.selected and key == "end"
             if key == "backspace":
-                self.typed[self.focus] = text[:-1]
+                self.draft = text[:-1]
             elif key.isdigit():
-                self.typed[self.focus] = text + key
+                self.draft = text + key
         elif key == "space":
             self.stash_open = self.inventory = False
             self.shown = "world"
@@ -505,6 +574,7 @@ class Game:
             and int(have) <= self.owned.get(self.chosen[HAVE], 0)
             and self.cost() <= self.gold
             and len(self.orders) < 10
+            and self.focus not in (WANT, HAVE)
         )
 
     def place(self) -> None:
@@ -575,23 +645,40 @@ class Game:
             return
         number = getattr(order, which)
         most = self.right_takes if right else 1
-        stacks = min(math.ceil(number / 20), self.room, CELLS - len(self.filled), most)
-        part = min(number, 20 * stacks)
+        stacks = math.ceil(number / STACK)
+        stacks = min(stacks, self.room, CELLS - len(self.filled), most)
+        part = min(number, STACK * stacks)
         self.room -= stacks
         if part:
-            item = order.want if which == "bought" else order.have
-            self.bag[item] += part
+            item = self.take_out(order, which, part)
             free = (index for index in range(CELLS) if index not in self.filled)
             for stack, index in zip(range(stacks), list(free)):
-                self.filled[index] = item, min(20, int(part) - 20 * stack)
-            if self.bazaar:
-                # What is in the inventory can be given again.
-                self.owned[item] = self.owned.get(item, 0) + int(part)
-        setattr(order, which, number - part)
+                self.filled[index] = item, min(STACK, int(part) - STACK * stack)
+            self.receive(item, int(part))
+            if self.takes_over:
+                self.give(HAVE, item)
+
+    def pick_up(self, order: Listing, which: str) -> None:
+        """Takes a stack onto the pointer, as a click without Ctrl does."""
+        part = min(int(getattr(order, which)), STACK)
+        if part and not self.carried and self.state(order) != "listed":
+            self.carried = self.take_out(order, which, part), part
+
+    def receive(self, item: str, number: int) -> None:
+        """Counts what has come into the inventory."""
+        self.bag[item] += number
+        if self.bazaar:
+            # It can be given again.
+            self.owned[item] = self.owned.get(item, 0) + number
+
+    def take_out(self, order: Listing, which: str, part: float) -> str:
+        """Takes some pieces away from an order, which goes away with the last one. Gives their name."""
+        setattr(order, which, getattr(order, which) - part)
         got, rest = order.taken
         order.taken = (got + part, rest) if which == "bought" else (got, rest + part)
         if not order.left and not order.bought:
             self.orders.remove(order)
+        return order.want if which == "bought" else order.have
 
     # ---- What can be seen
 
@@ -650,6 +737,23 @@ class Game:
     def hovers(self) -> bool:
         return self.shown == "exchange" and self.over((-0.078, -0.015, 0.078, 0.035))
 
+    def below(self) -> int | None:
+        """The cell of the open inventory that the pointer is on."""
+        at = both(self.pointer, self.shift())
+        return self.cell_at(at) if self.inventory else None
+
+    def held_and_filled(self) -> list[int]:
+        """The cells that look filled. What hangs on the pointer covers the one below it."""
+        held = [self.below()] if self.carried and self.below() is not None else []
+        return [*self.filled, *(index for index in held if index not in self.filled)]
+
+    def described(self) -> tuple[int, str, int] | None:
+        """What the game explains: the cell below the pointer, the item in it, and how many there are."""
+        index = self.below()
+        if self.carried or index not in self.filled:
+            return None
+        return index, *self.filled[index]
+
     def snapshot(self) -> SimpleNamespace:
         numbers = self.numbers() if self.shown == "exchange" else {}
         states = {}
@@ -658,6 +762,10 @@ class Game:
                 self.chosen[HAVE], 0
             )
             states[side] = SHORT if text and short else TYPED if text else FILLED
+        if self.shown == "exchange" and self.focus:
+            # What is still being typed is white, and the other amount does not follow it.
+            numbers[self.focus] = int(self.draft) if self.draft else None
+            states[self.focus] = TYPED
         chosen = all(self.chosen.values())
         return SimpleNamespace(
             shown=self.shown,
@@ -689,16 +797,27 @@ class Game:
                 else None
             ),
             asks=self.asks_about is not None,
+            # The part of the margin that is covered by what hangs on the pointer.
+            covered=0.4 if self.carried and self.near(exchange.PARKED, 0.005) else 0.0,
             shift=self.shift(),
             stash_open=self.stash_open,
-            bag=[cell(index) for index in self.filled] if self.inventory else None,
+            bag=self.held_and_filled() if self.inventory else None,
+            items=dict(self.filled) if self.inventory else {},
+            tip=self.described(),
+            carried=self.carried,
+            pointer=share(both(self.pointer, self.shift())),
             cells=self.cells() if self.shown == "list" else [],
             full=self.shown == "list" and len(self.rows()[self.scrolled :]) >= ROWS - 1,
-            owned=dict(self.owned),
-            counts=self.counts_shown,
+            # What the list says about how many there are.
+            numbers={
+                name: number
+                for name, number in self.owned.items()
+                if number and self.counts_shown and self.side == HAVE
+            },
             tabs=self.tabs(),
             word=self.word,
             labelled=self.shown == "world" and self.labelled() and not self.stash_open,
+            stash_named=self.stash_named,
         )
 
     # ---- companion.exchange, for the last picture
@@ -708,13 +827,20 @@ class Game:
         x, y = (part + HEIGHT * more for part, more in zip(MIDDLE, off))
         return Place((x / SMALLER, y / SMALLER), HEIGHT / SMALLER, image.size)
 
+    def smudged(self, text: str) -> str:
+        """A text as it is read. Now and then a letter is taken for another one, for a sign, or for nothing."""
+        if not text or self.dice.random() >= self.misread:
+            return text
+        place = self.dice.randrange(len(text))
+        return text[:place] + self.dice.choice(("", "体", "c")) + text[place + 1 :]
+
     def read(self, image: Image.Image, near=None) -> Exchange | None:
         seen = self.seen
         if seen.shown != "exchange":
             return None
         return Exchange(
             self.where(image),
-            seen.names,
+            {side: self.smudged(name) for side, name in seen.names.items()},
             seen.amounts,
             seen.market,
             seen.own,
@@ -736,21 +862,30 @@ class Game:
         seen = self.seen
         if seen.shown != "list":
             return None
-        counts = seen.owned if seen.counts and seen.side == HAVE else {}
         off = both(OFF, seen.shift)
+        entries = []
+        for name, (x, y) in seen.cells:
+            count, figure = seen.numbers.get(name), None
+            if count and self.dice.random() < self.misread:
+                count = None
+            if count:
+                left, middle = share((x - 0.04, y - 0.012), off)
+                left, middle = left * image.width, middle * image.height
+                figure = left, middle - 5, left + 7 * len(str(count)), middle + 5
+            entries.append(
+                Entry(
+                    self.smudged(name),
+                    count,
+                    share((x + 0.05, y), off),
+                    share((x - 0.02, y), off),
+                    figure,
+                )
+            )
         return Choices(
             self.where(image, OFF),
             self.where(image, both(OFF, FIELD_OFF)),
             seen.side,
-            [
-                Entry(
-                    name,
-                    counts.get(name),
-                    share((x + 0.05, y), off),
-                    share((x - 0.02, y), off),
-                )
-                for name, (x, y) in seen.cells
-            ],
+            entries,
             {
                 tab: share(
                     (CATEGORY_LEFT + 0.04, CATEGORY_TOP + CATEGORY_PITCH * number), off
@@ -761,8 +896,18 @@ class Game:
             seen.full,
         )
 
-    def counted(self, image: Image.Image, entries, place: Place) -> list[Entry]:
-        return entries
+    def counted(self, image: Image.Image, entries, beside) -> list[Entry]:
+        """What has no number that can be read has none, or one that cannot be read the second time either."""
+        if beside is None:
+            return entries
+        blank = [
+            not any(same(entry.name, name) for name in self.seen.numbers)
+            for entry in entries
+        ]
+        return [
+            entry._replace(count=0) if none else entry
+            for entry, none in zip(entries, blank, strict=True)
+        ]
 
     def offered(self, image: Image.Image, found: Exchange, price: float) -> list[Offer]:
         return [Offer(*offer) for offer in self.seen.offers[: exchange.OFFERS]]
@@ -775,15 +920,40 @@ class Game:
     def market_read(self, image: Image.Image, found: Exchange) -> Market | None:
         return self.seen.both
 
+    def covers(self, image: Image.Image, found: Exchange) -> float:
+        return self.seen.covered
+
     def agreement(self, image: Image.Image) -> Point | None:
         return share(CONFIRM, self.seen.shift) if self.seen.asks else None
 
     def panels_read(self, jpeg: bytes, height: float, pointer: Point) -> Panels:
         """companion.panels, for the last picture."""
-        return Panels(bag=self.seen.bag)
+        if self.seen.bag is None:
+            return Panels()
+        free = [cell(index) for index in range(CELLS) if index not in self.seen.bag]
+        size = CELL_PITCH * HEIGHT / FRAME[2], CELL_PITCH * HEIGHT / FRAME[3]
+        filled = [cell(index) for index in self.seen.bag]
+        return Panels(bag=filled, bag_free=free, bag_cell=size)
 
     def chest_open(self, image: Image.Image) -> bool:
         return self.seen.stash_open
+
+    def tip_read(self, image: Image.Image, at: Point, where: Box) -> Tip | None:
+        """companion.stow, for the last picture."""
+        if self.seen.tip is None or where != self.tips_stand:
+            return None
+        _, name, number = self.seen.tip
+        # What is worn has no number.
+        return None if name in WORN else Tip(wishes.known(self.smudged(name)), number)
+
+    def grouped(
+        self, image: Image.Image, cells: Sequence[Point], size: Point
+    ) -> list[list[Point]]:
+        kinds: dict[str, list[Point]] = {}
+        for at in cells:
+            index = next(i for i in self.seen.items if math.dist(cell(i), at) < 0.01)
+            kinds.setdefault(self.seen.items[index][0], []).append(at)
+        return list(kinds.values())
 
     def outside(self, image: Image.Image) -> Outside:
         person = FAUSTUS[0], FAUSTUS[1] - 0.07 * HEIGHT / FRAME[3]
@@ -847,6 +1017,7 @@ TITLE, SMALL_TITLE = font("MARKET RATIO", 0.137), font("ORDER LISTED", 0.082)
 NAME, FIGURE = font("Chaos Orb", 0.078), font("55", 0.021)
 TINY, HEAD, TAB = font("55", 0.0145), font("I HAVE", 0.055), font("CURRENCY", 0.082)
 LABEL = font("FAUSTUS", 0.054)
+TIP_NAME, TIP_LINE = font("SCROLL OF WISDOM", 0.211), font("STACK SIZE: 0/40", 0.151)
 
 
 @functools.cache
@@ -890,8 +1061,11 @@ def draw(seen: SimpleNamespace) -> Image.Image:
     if seen.shown in ("world", "talk"):
         if seen.labelled:
             x, y = FAUSTUS[0] * FRAME[2], FAUSTUS[1] * FRAME[3] - 0.07 * HEIGHT
-            pen.rectangle((x - 34, y - 11, x + 34, y + 11), "black")
-            pen.text((x, y), "FAUSTUS", WHITE, LABEL, "mm")
+            chest = STASH_NAME[0] * FRAME[2], STASH_NAME[1] * FRAME[3]
+            for words, (x, y) in {"FAUSTUS": (x, y), "STASH": chest}.items():
+                if words != "STASH" or seen.stash_named:
+                    pen.rectangle((x - 34, y - 11, x + 34, y + 11), "black")
+                    pen.text((x, y), words, WHITE, LABEL, "mm")
         if seen.shown == "talk":
             box(-0.2, 0.18, 0.2, 0.4, PANEL)
             for line, words in enumerate(
@@ -946,8 +1120,8 @@ def draw(seen: SimpleNamespace) -> Image.Image:
                 (*at(x - 0.036, y - 0.015), *at(x - 0.006, y + 0.015)), "#6b5a35"
             )
             name(x, y, item, 0.0204)
-            if seen.side == HAVE and seen.counts and seen.owned.get(item):
-                text(x - 0.04, y - 0.012, f"{seen.owned[item]}", TINY, WHITE, "lm")
+            if item in seen.numbers:
+                text(x - 0.04, y - 0.012, f"{seen.numbers[item]}", TINY, WHITE, "lm")
         off = both(off, FIELD_OFF)
         box(-0.05, 0.68, 0.2, 0.712, FIELD)
         words = seen.word or "Type keywords here..."
@@ -955,4 +1129,90 @@ def draw(seen: SimpleNamespace) -> Image.Image:
             exchange.SEARCH_LEFT, 0.696, words, NAME, WHITE if seen.word else GREY, "lm"
         )
         text(*CLEAR, "x", NAME)
+    if seen.stash_open:
+        pen.rectangle((0, BAR, 0.61 * HEIGHT, FRAME[3]), PANEL)
+        x, y = (0.31 * FRAME[3], 0.085 * FRAME[3])
+        pen.text((x, y), "STASH", GOLD, SMALL_TITLE, "mm")
+    if seen.bag is not None:
+        draw_bag(image, seen.items)
+    if seen.carried:
+        paste(image, seen.carried[0], seen.pointer)
+    if seen.tip:
+        draw_tip(image, *seen.tip)
     return image
+
+
+@functools.cache
+def icon(item: str) -> Image.Image:
+    """Something that looks different for every item. It is drawn large and made smaller, as the game does it."""
+    dice, image = random.Random(item), Image.new("RGBA", (200, 200))
+    pen = ImageDraw.Draw(image)
+    for _ in range(5):
+        x, y, wide, high = (dice.randrange(10, 100) for _ in range(4))
+        ink = tuple(dice.randrange(60, 256) for _ in range(3))
+        pen.ellipse((x, y, x + 40 + wide / 2, y + 40 + high / 2), ink, "black")
+    side = round(0.9 * CELL_PITCH * HEIGHT)
+    return image.resize((side, side), Image.Resampling.LANCZOS, image.getbbox())
+
+
+def paste(image: Image.Image, item: str, spot: Point) -> None:
+    """Draws an item with its middle at a place that is a share of the window."""
+    drawn = icon(item)
+    corner = (
+        round(share * side - drawn.width / 2) for share, side in zip(spot, FRAME[2:])
+    )
+    image.paste(drawn, tuple(corner), drawn)
+
+
+def draw_bag(image: Image.Image, items: dict[int, tuple[str, int]]) -> None:
+    """The open inventory with what is in its cells."""
+    pen, scale = ImageDraw.Draw(image), HEIGHT / 1080
+
+    def at(x: float, y: float) -> Point:
+        return FRAME[2] + x * scale, BAR + y * scale
+
+    pen.rectangle((*at(-672, 0), *at(0, 1080)), PANEL)
+    # The line around the cells, and the metal edge inside of it.
+    for inner, ink in ((0, (150, 140, 130)), (8, (120, 115, 110))):
+        corner = at(BAG.left + inner, BAG.top + inner)
+        other = at(BAG.right - inner, BAG.bottom - inner)
+        pen.rectangle((*corner, *other), outline=ink, width=2)
+    half = CELL_PITCH * HEIGHT / 2
+    for index in range(CELLS):
+        x, y = (share * side for share, side in zip(cell(index), FRAME[2:]))
+        box = x - half, y - half, x + half, y + half
+        pen.rectangle(box, outline=(90, 78, 60), width=2)
+        if index in items:
+            item, number = items[index]
+            paste(image, item, cell(index))
+            if item not in WORN:
+                where = x - half + 4, y - half + 3
+                pen.text(
+                    where,
+                    f"{number}",
+                    "white",
+                    TINY,
+                    stroke_width=1,
+                    stroke_fill="black",
+                )
+
+
+def draw_tip(image: Image.Image, index: int, item: str, number: int) -> None:
+    """What the game writes above an item: its name, and how many of it there are if there can be several."""
+    x, y = (share * side for share, side in zip(cell(index), FRAME[2:]))
+    second = "EVASION RATING: 45" if item in WORN else f"STACK SIZE: {number}/{STACK}"
+    lines = (
+        (item.upper(), TIP_NAME, GOLD, 0.0),
+        (second, TIP_LINE, TAN, 0.04),
+        ("Right click this item then left click", TIP_LINE, GREY, 0.075),
+        ("another one to use it.", TIP_LINE, GREY, 0.097),
+    )
+    half = max(size.getlength(words) for words, size, *_ in lines) / 2 + 12
+    middle = min(x, FRAME[2] - half)
+    top = y - (CELL_PITCH / 2 + 0.14) * HEIGHT
+    pen = ImageDraw.Draw(image)
+    pen.rectangle(
+        (middle - half, top, middle + half, top + 0.135 * HEIGHT), "black", GREY
+    )
+    for words, size, ink, down in lines:
+        pen.text((middle, top + (0.02 + down) * HEIGHT), words, ink, size, "mm")

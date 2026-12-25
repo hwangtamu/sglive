@@ -46,9 +46,13 @@ BUTTON_BOX = (-0.075, 0.124, 0.068, 0.15)
 # Where to click: the box with the item, and the end of the field with the amount.
 CHOOSE = {WANT: (-0.225, 0.062), HAVE: (0.235, 0.062)}
 FIELDS = {WANT: (-0.066, 0.062), HAVE: (0.101, 0.062)}
-# The pointer hides nothing here, and nothing is explained below it. It must stay clear of the two item names and
-# amounts above, otherwise it covers the first letters and the reading sees only part of the name.
-PARKED = (0.0, 0.35)
+# A place where there is never anything, however many orders are listed: the margin to the right of them. The pointer rests
+# here, far away from the names and amounts, whose first letters it would hide. A click here only makes the game take
+# over a number that was typed. A click on a finished order would take what it has brought onto the pointer.
+PARKED = (0.344, 0.29)
+# What hangs on the pointer is drawn over it, and the margin is plain. So much of this part of it has another brightness
+# then than a part further down, by so many levels.
+AROUND, BELOW, OTHER_LEVEL, HANGS = (-0.02, -0.022, 0.014, 0.022), 0.106, 25, 0.05
 
 # The orders stand in two columns of five. These are from the middle of an order's first line.
 ORDER_COLUMNS, ORDER_ROWS = (-0.185, 0.153), tuple(0.223 + 0.1063 * n for n in range(5))
@@ -95,8 +99,12 @@ HINT, HINT_ALIKE = "Type keywords here", 0.6
 # From the left edge of the categories to that of the names in the first column, half of the way to the next column, and
 # from the left edge of an item to its name.
 FIRST_NAMES, HALF_COLUMN, ICON = 0.2272, 0.1026, 0.039
-# From the middle of an icon to its name, and the part of the icon where the game writes how many there are.
-ICON_MIDDLE, ICON_NUMBER = 0.0215, (-0.0215, -0.022, 0.0135, -0.001)
+# From the middle of an icon to its name.
+ICON_MIDDLE = 0.0215
+# The number beside an item is white. Less than this share of the place of its first digit is, if none is written there.
+WHITER, PALER, BLANK = 150, 50, 0.01
+# A line of small text is read in this height.
+LINE_HEIGHT = 48
 ROW, ALIGNED = 0.0436, 0.02
 # Two lines of one name are a little closer together than the last line of a name and the first one of the next. Where
 # there is only one line, the next one is further away than NEIGHBOUR. No name ends with one of the words of GOES_ON.
@@ -174,8 +182,9 @@ class Order(NamedTuple):
         return self.want / self.have if self.want and self.have else None
 
 
-# The words are not found in exactly the same place in every picture, in heights of the game.
-SAME_PLACE = 0.01
+# The words are not found in exactly the same place in every picture, in heights of the game. And so much of a page has
+# to be read in the same way twice.
+SAME_PLACE, SAME_PAGE = 0.01, 0.8
 
 
 class Place(NamedTuple):
@@ -224,11 +233,14 @@ class Exchange(NamedTuple):
     # How many of the ten places for orders are taken.
     count: int | None
 
-    @property
-    def shows(self) -> tuple:
-        """What has to stay the same for it to be read right."""
-        amounts = tuple(self.amounts.values())
-        return tuple(self.names.values()), amounts, self.market, self.lit, self.count
+    def like(self, other: Exchange) -> bool:
+        """Whether another picture shows the same. Not every letter of a name is read in the same way each time."""
+        return (
+            all(same(name, other.names[side]) for side, name in self.names.items())
+            and self.amounts == other.amounts
+            and prices(self.market) == prices(other.market)
+            and (self.lit, self.count) == (other.lit, other.count)
+        )
 
     def __str__(self) -> str:
         sides = [
@@ -265,9 +277,12 @@ class Market(NamedTuple):
     competing: Side
 
     @property
-    def shows(self) -> tuple:
-        """What has to stay the same for it to be read right. The stock changes at any moment."""
+    def ratios(self) -> tuple:
         return tuple(tuple(offer.price for offer in side.offers) for side in self)
+
+    def like(self, other: Market) -> bool:
+        """Whether another picture shows the same prices. The stock changes at any moment."""
+        return self.ratios == other.ratios
 
 
 class Entry(NamedTuple):
@@ -277,6 +292,24 @@ class Entry(NamedTuple):
     at: Point
     # The middle of the icon beside the name.
     icon: Point = (0, 0)
+    # Where that number was seen, in pixels.
+    figure: Box | None = None
+
+    def among(self, others: Sequence[Entry]) -> bool:
+        """Whether another picture has the same item in the same place."""
+        return any(
+            math.dist(self.at, other.at) < SAME_PLACE and same(self.name, other.name)
+            for other in others
+        )
+
+
+class Beside(NamedTuple):
+    """Where the number of an item stands in the list, in pixels: from the middle of its icon to its left edge and to its
+    middle, and how high it is."""
+
+    left: float
+    middle: float
+    high: float
 
 
 class Choices(NamedTuple):
@@ -297,8 +330,28 @@ class Choices(NamedTuple):
     full: bool
 
     @property
-    def shows(self) -> tuple:
-        return self.side, [entry.name for entry in self.entries], letters(self.typed)
+    def beside(self) -> Beside | None:
+        """Where the numbers of this page stand, if any was seen apart from a name."""
+        width, height = self.place.size
+        found = []
+        for entry in self.entries:
+            if entry.figure and entry.figure[0] < entry.figure[2]:
+                left, top, _, bottom = entry.figure
+                x, y = entry.icon[0] * width, entry.icon[1] * height
+                found.append((left - x, (top + bottom) / 2 - y, bottom - top))
+        return (
+            Beside(*map(statistics.median, zip(*found, strict=True))) if found else None
+        )
+
+    def like(self, other: Choices) -> bool:
+        """Whether another picture shows the same page. Of so many small names, a few are read in another way each time,
+        and one can be overlooked."""
+        most = max(len(self.entries), len(other.entries))
+        return (
+            alike(self.typed, other.typed) >= ALIKE
+            and sum(entry.among(other.entries) for entry in self.entries)
+            >= SAME_PAGE * most
+        )
 
     def find(self, name: str) -> Entry | None:
         """The item with a name, unless two could be meant."""
@@ -539,6 +592,19 @@ def _lit(view: _View) -> bool:
     red, green, blue = view.image.crop(view.box(BUTTON_BOX)).convert("RGB").split()
     reddish = ImageChops.subtract(red, ImageChops.lighter(green, blue))
     return ImageStat.Stat(reddish).median[0] > LIT
+
+
+def covered(image: Image.Image, found: Exchange) -> float:
+    """How much of the place where the pointer rests is covered, from 0 to 1: by the pointer itself, if the game draws
+    it into its picture, and by what hangs on it."""
+    import numpy as np
+
+    view, below = _View(image, found.place), (PARKED[0], PARKED[1] + BELOW)
+    here, there = (
+        np.asarray(view.image.crop(view.box(AROUND, spot)).convert("RGB")).max(axis=-1)
+        for spot in (PARKED, below)
+    )
+    return float((abs(here.astype(int) - np.median(there)) > OTHER_LEVEL).mean())
 
 
 def orders(image: Image.Image, found: Exchange, closely: bool = False) -> list[Order]:
@@ -891,9 +957,9 @@ def _entries(view: _View, words: Sequence[Word], first: float) -> list[Entry]:
     for column, lines in parts.items():
         for name in _names(sorted(lines, key=lambda word: word.centre[1]), height):
             y = sum(line.centre[1] for line in name) / len(name)
-            count = next(
+            figure = next(
                 (
-                    number(word.text)
+                    word
                     for word in numbers
                     if abs(word.centre[1] - y) < ROW * height / 2
                     and -1.3 * ICON * height < word.centre[0] - column
@@ -907,7 +973,7 @@ def _entries(view: _View, words: Sequence[Word], first: float) -> list[Entry]:
                     round((y - view.middle[1]) / (ROW * height)),
                     Entry(
                         " ".join(line.text.strip() for line in name),
-                        count,
+                        number(figure.text) if figure else None,
                         (
                             (column + right) / 2 / view.image.width,
                             y / view.image.height,
@@ -916,6 +982,7 @@ def _entries(view: _View, words: Sequence[Word], first: float) -> list[Entry]:
                             (column - ICON_MIDDLE * height) / view.image.width,
                             y / view.image.height,
                         ),
+                        figure[1:] if figure else None,
                     ),
                 )
             )
@@ -946,14 +1013,40 @@ def _names(lines: Sequence[Word], height: float) -> list[list[Word]]:
     return best[-1][1]
 
 
-def counted(image: Image.Image, entries: Sequence[Entry], place: Place) -> list[Entry]:
-    """Reads the small numbers on the icons of items whose number has been overlooked, such as a single digit."""
-    spots = [(ICON_NUMBER, place.spot(entry.icon)) for entry in entries]
-    texts = _View(image, place).lines(*spots)
-    return [
-        entry._replace(count=entry.count or (int(text) if text.isdecimal() else None))
-        for entry, text in zip(entries, texts, strict=True)
-    ]
+def counted(
+    image: Image.Image, entries: Sequence[Entry], beside: Beside | None
+) -> list[Entry]:
+    """The same items with the numbers that were overlooked, such as a single digit.
+
+    `beside` is where the others have theirs. If nothing is written there, the player has none, and the count is 0. It
+    is None if something is there that cannot be read, or if no number was seen in the list at all.
+    """
+    completed = []
+    for entry in entries:
+        if entry.count is None and beside:
+            x, y = entry.icon[0] * image.width, entry.icon[1] * image.height
+            at = x + beside.left, y + beside.middle
+            entry = entry._replace(count=_figure(image, at, beside.high))
+        completed.append(entry)
+    return completed
+
+
+def _figure(image: Image.Image, at: Point, high: float) -> int | None:
+    """The white number that begins at a point. 0 if there is none, and None if it cannot be read."""
+    import numpy as np
+
+    x, y = at
+    sides = x - 0.2 * high, y - 0.6 * high, x + 3 * high, y + 0.6 * high
+    corner = image.crop(tuple(map(round, sides))).convert("RGB")
+    shades = np.asarray(scaled(corner, LINE_HEIGHT / corner.height), dtype=int)
+    darkest, brightest = shades.min(axis=-1), shades.max(axis=-1)
+    white = (darkest > WHITER) & (brightest - darkest < PALER)
+    # A digit is not as wide as it is high.
+    if white[:, : round(high * LINE_HEIGHT / corner.height)].mean() < BLANK:
+        return 0
+    clean = Image.fromarray(np.where(white, 255 - darkest, 255).astype("uint8"))
+    (text,) = ocr.lines([clean.convert("RGB")])
+    return int(text) if text.isdecimal() and int(text) else None
 
 
 def mark(image: Image.Image, found: Exchange | Choices) -> Image.Image:
@@ -973,8 +1066,7 @@ def mark(image: Image.Image, found: Exchange | Choices) -> Image.Image:
             for part in (ORDER_WANT, ORDER_HAVE, ORDER_STATE)
         ]
     else:
-        icons = [found.place.spot(entry.icon) for entry in found.entries]
-        boxes = [view.box(ICON_NUMBER, spot) for spot in icons]
+        boxes = [entry.figure for entry in found.entries if entry.figure]
         boxes += [
             view.box(CATEGORY_LINE, found.place.spot(at))
             for at in found.categories.values()

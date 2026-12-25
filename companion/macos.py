@@ -185,8 +185,11 @@ def largest_window(pid: int) -> tuple[int, Frame]:
     return largest
 
 
-def capture(pid: int) -> Picture:
-    """The app's window at full resolution, without anything that lies over it or beside it."""
+def capture(pid: int, cursor: bool = True) -> Picture:
+    """The app's window at full resolution, without anything that lies over it or beside it.
+
+    The cursor can be left out, because it hides what is below it.
+    """
     deadline = time.monotonic() + CAPTURE_SECONDS
 
     def wait(result: Future) -> object:
@@ -215,7 +218,7 @@ def capture(pid: int) -> Picture:
         scale = only_window.pointPixelScale()
         config.setWidth_(round(width * scale))
         config.setHeight_(round(height * scale))
-        config.setShowsCursor_(True)
+        config.setShowsCursor_(cursor)
         config.setIgnoreShadowsSingleWindow_(True)
         # An empty event, which is read and never posted, knows where the pointer is.
         x, y = Q.CGEventGetLocation(Q.CGEventCreate(None))

@@ -24,7 +24,7 @@ from companion.app import MOST_MISSES, Companion
 from companion.journal import Journal, Question
 from companion.keys import CONTROL, LEFT_CONTROL, LEFT_SHIFT, SHIFT
 from companion.landmarks import Landmark, Match, hint
-from companion.pictures import panel_unchanged
+from companion.pictures import WHOLE_SIDE, panel_unchanged
 from companion.progress import Progress, wanted
 from gateway.config import Settings
 from PIL import Image, ImageDraw
@@ -287,8 +287,8 @@ def looked_at(tab: MapTab) -> panels.Panels:
 
 
 def as_pixels(at: tuple[float, float]) -> str:
-    """The way DeepSeek and Claude point: the pixels of the first picture, which is 1280 wide."""
-    return f"{at[0] * 1280 / 1728:.0f} {at[1] * 1280 / 1728:.0f}"
+    """The way DeepSeek and Claude point: the pixels of the first picture."""
+    return " ".join(f"{side * WHOLE_SIDE / 1728:.0f}" for side in at)
 
 
 def as_grid(at: tuple[float, float]) -> str:
@@ -501,7 +501,8 @@ def test_the_prompt_asks_for_the_coordinates_that_are_used(tab: MapTab) -> None:
         play(tab, model, ["好的。"]).asked[0]["messages"][0]["content"]
         for model in ("DeepSeek-V4.1-Flash", "Qwen/Qwen3.8-27B")
     ]
-    assert "右下 (1279,740)" in system[0] and "0-1000" not in system[0]
+    corner = f"({WHOLE_SIDE - 1},{round(WHOLE_SIDE * 1000 / 1728) - 1})"
+    assert f"右下 {corner}" in system[0] and "0-1000" not in system[0]
     assert "0-1000" in system[1] and "像素" not in system[1]
     assert all(guide.STASH_GUIDE in text for text in system)
 
@@ -732,8 +733,8 @@ def test_the_check_shows_what_it_recognizes(
     assert "→ 想让它自己点地图装置" in shown
     marked = Image.open(tmp_path / "panels.jpg").convert("RGB")
     for (x, y), colour in ((TIERS[16], 0), (STASH_CELLS[7, 5], 2)):
-        # The box around a place is 9 to each side in the smaller picture.
-        x, y = round(x * 1280 / 1728) - 9, round(y * 1280 / 1728)
+        # The box around a place is 12 to each side in the window, and the picture is smaller.
+        x, y = (round(side * panels.MARKED_SIDE / 1728) for side in (x - 12, y))
         line = [marked.getpixel((at, y)) for at in range(x - 2, x + 3)]
         assert max(pixel[colour] - pixel[2 - colour] for pixel in line) > 80
     # There is nothing to compare when the map tab is closed.

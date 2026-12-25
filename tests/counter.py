@@ -110,7 +110,7 @@ class Counter:
         for item, number in ((stand.want, stand.got), (stand.have, stand.left)):
             self.owned[item] = self.owned.get(item, 0) + int(number)
 
-    async def count(self, item: str, hint: int) -> int:
+    async def count(self, item: str, hint: int | None) -> int:
         self.choose("", item)
         self.bazaar.advance(PLACE)
         return self.owned.get(item, 0)

@@ -10,7 +10,7 @@ import io
 from collections.abc import Iterator, Sequence
 from typing import NamedTuple
 
-from companion.pictures import WHOLE_SIDE, encode, pointer_box
+from companion.pictures import encode, pointer_box
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 Point = tuple[float, float]
@@ -66,6 +66,8 @@ CHOSEN_LEVELS = 90
 MOST_HIDDEN = 5
 # So many maps are listed for the model.
 MOST_LISTED = 12
+# The longest side of the picture in which a person looks at the places, whatever size the model gets.
+MARKED_SIDE = 1280
 
 
 class Panels(NamedTuple):
@@ -84,6 +86,8 @@ class Panels(NamedTuple):
     # The same two for the inventory.
     bag: Sequence[Point] | None = None
     bag_pointed: Point | None = None
+    # Its cells with nothing in them.
+    bag_free: Sequence[Point] = ()
     # The width and height of a cell in each of the two grids.
     cell: Point = (0, 0)
     bag_cell: Point = (0, 0)
@@ -100,6 +104,18 @@ class Panels(NamedTuple):
         return any(
             abs(at[0] - x) < self.tile[0] and abs(at[1] - y) < self.tile[1]
             for x, y in (*others, *self.pages)
+        )
+
+    def roomiest(self) -> Point:
+        """The free cell of the inventory with the most free ones around it. A dark item can be taken for a free cell,
+        but it has filled ones around it."""
+        wide, high = (1.5 * side for side in self.bag_cell)
+        return max(
+            self.bag_free,
+            key=lambda at: sum(
+                abs(at[0] - x) < wide and abs(at[1] - y) < high
+                for x, y in self.bag_free
+            ),
         )
 
     def item(self, at: Point) -> Point | None:
@@ -297,9 +313,11 @@ def read(jpeg: bytes, height: float, pointer: Point) -> Panels:
     found = Panels()
     if bag:
         cells, pointed = bag.filled()
+        places = [picture.share(*at) for at in bag.cells()]
         found = Panels(
             bag=cells,
             bag_pointed=pointed,
+            bag_free=[at for at in places if cells is not None and at not in cells],
             bag_cell=bag.pitch(),
             edge=bag.left / picture.width,
             crosses=[picture.share(*bag.above(BAG_CROSS))],
@@ -356,7 +374,7 @@ def mark(jpeg: bytes, found: Panels, nodes: Sequence[Point] = ()) -> bytes:
             canvas.rectangle(
                 (x - half, y - half, x + half, y + half), None, colour, line
             )
-    return encode(image, WHOLE_SIDE)
+    return encode(image, MARKED_SIDE)
 
 
 def by(more: int) -> str:

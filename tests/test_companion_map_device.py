@@ -13,6 +13,7 @@ import pytest
 from companion import app, atlas, control, guide, landmarks, looks, panels
 from companion.atlas import OTHER, RED, WHITE, YELLOW, Node
 from companion.landmarks import Landmark, Match, Point
+from companion.pictures import WHOLE_SIDE
 from companion.progress import Progress, area, goal, tiers
 from PIL import Image, ImageDraw
 from test_companion_atlas import draw_node
@@ -231,7 +232,7 @@ def teach(hideout: Hideout, *names: str) -> None:
 
 def is_at(numbers: str, place: tuple[float, float]) -> bool:
     """Whether two numbers for DeepSeek are this place of the window."""
-    given = [int(number) * WINDOW[0] / 1280 for number in numbers.split()]
+    given = [int(number) * WINDOW[0] / WHOLE_SIDE for number in numbers.split()]
     return all(abs(a - b) < 4 for a, b in zip(given, place, strict=True))
 
 
@@ -579,8 +580,9 @@ def test_old_thoughts_are_left_out_where_the_way_is_known(hideout: Hideout) -> N
 
 
 def test_the_same_step_is_not_tried_for_ever(hideout: Hideout) -> None:
-    hideout.shows = "world"
-    played = play(hideout, "DeepSeek", ["move 100 300"], "开图")
+    # Above the maps in the stash, and beside the map device.
+    hideout.shows, aside = "world", f"move {as_pixels((135, 405))}"
+    played = play(hideout, "DeepSeek", [aside], "开图")
     assert len(played.asked) == app.MOST_MISSES
     assert "".join(played.speaker.said).startswith("没找到地图装置。把鼠标停在它上面")
     # Whoever says that must also be understood.
@@ -589,11 +591,11 @@ def test_the_same_step_is_not_tried_for_ever(hideout: Hideout) -> None:
     # The map is not taken out of the stash.
     hideout.shows = "stash"
     hideout.choose(16)
-    played = play(hideout, "DeepSeek", ["move 100 300"], "开一张 T16")
+    played = play(hideout, "DeepSeek", [aside], "开一张 T16")
     assert len(played.asked) == app.MOST_MISSES
     assert "".join(played.speaker.said) == "同一步试了几次都没成，我先停下来。"
     # Without a map to open, moving the pointer is as good as anything.
-    played = play(hideout, "DeepSeek", ["move 100 300"], "看看这些地图")
+    played = play(hideout, "DeepSeek", [aside], "看看这些地图")
     assert len(played.asked) == 8
 
 
@@ -639,7 +641,7 @@ def test_the_check_shows_the_nodes(
     assert "再自检一次" not in shown.partition("→ 想让它自己点地图装置")[0]
     marked = Image.open(tmp_path / "panels.jpg").convert("RGB")
     for x, y, _ in NODES.values():
-        x, y = round(x * 1280 / 1728) - 9, round(y * 1280 / 1728)
+        x, y = (round(side * panels.MARKED_SIDE / 1728) for side in (x - 12, y))
         line = [marked.getpixel((at, y)) for at in range(x - 3, x + 4)]
         # Paper and gold are never greener than they are red.
         assert max(green - max(red, blue) for red, green, blue in line) > 40

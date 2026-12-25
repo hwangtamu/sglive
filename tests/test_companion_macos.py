@@ -356,6 +356,9 @@ def test_only_the_games_own_window_is_captured(mac: Struct) -> None:
         "ShowsCursor": True,
         "IgnoreShadowsSingleWindow": True,
     }
+    # Whoever reads small letters does without the pointer in front of them.
+    mac.macos.capture(GAME, cursor=False)
+    assert mac.capture.shots[1] == (3, {**config, "ShowsCursor": False})
 
 
 @pytest.mark.parametrize("trouble", ["no window", "gone", "refused"])

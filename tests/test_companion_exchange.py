@@ -22,6 +22,8 @@ from tests.faustus import (
     FIELD_OFF,
     FRAME,
     GAME,
+    HEIGHT,
+    MIDDLE,
     OFF,
     Game,
     Listing,
@@ -106,6 +108,26 @@ def test_different_items_are_not_the_same() -> None:
         ("Deafening Essence of Scorn", "Deafening Essence of Sorrow"),
     ):
         assert not same(name, other)
+
+
+@pytest.mark.parametrize("scale", [0.75, 1, 2])
+def test_what_hangs_on_the_pointer_is_noticed(scale: float) -> None:
+    pytest.importorskip("numpy")
+    game = opened()
+    for orders in range(11):
+        game.orders = [Listing(CHAOS, HATRED, 30, 12, 0, 12)] * orders
+        for carried in ((), (CHAOS, 20), (HATRED, 1)):
+            game.pointer, game.carried = exchange.PARKED, carried
+            game.capture(GAME[0])
+            image = draw(game.seen)
+            image = image.resize(
+                (round(image.width * scale), round(image.height * scale))
+            )
+            middle = MIDDLE[0] * scale, MIDDLE[1] * scale
+            place = exchange.Place(middle, HEIGHT * scale, image.size)
+            covered = exchange.covered(image, game.read(image)._replace(place=place))
+            assert (covered > 4 * exchange.HANGS) == bool(carried), (orders, covered)
+            assert carried or covered < exchange.HANGS / 2
 
 
 # ---- With the text recognition itself
@@ -230,14 +252,14 @@ def is_listed_as(game: Game, known: exchange.Choices | None) -> exchange.Choices
     for line, tab in enumerate(seen.tabs):
         middle = share((0, CATEGORY_TOP + CATEGORY_PITCH * line), OFF)[1]
         assert found.categories[tab][1] == pytest.approx(middle, abs=0.006)
-    return found._replace(entries=exchange.counted(image, found.entries, found.place))
+    return found._replace(entries=exchange.counted(image, found.entries, found.beside))
 
 
 @pytest.mark.parametrize("side", [WANT, HAVE])
 def test_the_list_of_items(reader: None, side: str) -> None:
     game = opened("", "")
     game.shown, game.side = "list", side
-    game.owned = {HATRED: 137, WOE: 25, "Vaal Orb": 40}
+    game.owned = {HATRED: 137, WOE: 25, "Deafening Essence of Rage": 7, "Vaal Orb": 40}
     # It is looked for in the whole window at first, and then read where it is.
     listed = is_listed_as(game, None)
     game.word = "deafening"
@@ -252,7 +274,12 @@ def test_the_list_of_items(reader: None, side: str) -> None:
         assert field.at(exchange.SEARCH) == pytest.approx(listed.field.at(exchange.SEARCH), abs=0.004)  # fmt: skip
     assert exchange.arrived(image, listed, "chaos") is None
     counts = {entry.name: entry.count for entry in found.entries if entry.count}
+    # A single digit can be overlooked, but nothing is made up.
+    single = counts.pop("Deafening Essence of Rage", None)
     assert counts == ({HATRED: 137, WOE: 25} if side == HAVE else {})
+    assert single is None or (side, single) == (HAVE, 7)
+    unread = {entry.name for entry in found.entries if entry.count is None}
+    assert unread <= {"Deafening Essence of Rage"} or side == WANT
     # The game could hide the categories while there is a word.
     game.tabs_stay = False
     is_listed_as(game, listed)
@@ -296,6 +323,8 @@ def test_a_whole_exchange_is_read_from_the_screen(
     trader = Trader(game, None, log.append, log.append)
     words = "直接把圣甲虫换成混沌石"
     said = asyncio.run(trader.answer(words, GAME[0], lambda: None))
-    assert said == "换好了，1 单至少换到 80 个混沌石，都在背包里。", "\n".join(log)
+    assert (
+        said == "换好了，1 单至少换到 80 个混沌石，都在背包里。说“放回仓库”我就去放。"
+    ), "\n".join(log)
     assert game.placed == [("Ambush Scarab", 25, CHAOS, 80)]
     assert game.bag == {CHAOS: 80} and not game.orders and not game.stray

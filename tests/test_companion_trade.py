@@ -11,8 +11,9 @@ from datetime import datetime
 
 import httpx
 import pytest
-from companion import app, control, exchange, landmarks, ocr, trade
+from companion import app, control, exchange, landmarks, ocr, panels, trade
 from companion.app import Companion
+from companion.exchange import Choices, Entry
 from companion.journal import Journal
 from companion.trade import Trader
 from companion.wishes import spoken
@@ -43,10 +44,12 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr(trade, "FOLDER", tmp_path / "exchange")
     readers = {"offers": game.offered, "orders": game.ordered, "typed": game.written}
+    readers["covered"] = game.covers
     for name in ("read", "unfolded", "choices", "arrived", "counted", "outside"):
         readers[name] = getattr(game, name)
     for name, reader in readers.items():
         monkeypatch.setattr(exchange, name, reader)
+    monkeypatch.setattr(panels, "read", game.panels_read)
     for module, name, seconds in (
         (control, "HOVER_S", 0),
         (control, "HOLD_S", 0),
@@ -60,8 +63,8 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
     ):
         monkeypatch.setattr(module, name, seconds)
     yield game
-    # Whatever a test does, no click goes nowhere.
-    assert not game.lost
+    # Whatever a test does, no click goes nowhere, and nothing is left on the ground.
+    assert not game.lost and not game.dropped
 
 
 class Player:
@@ -118,7 +121,10 @@ def test_valuable_essences_are_sold_after_a_yes(
     if owned_tab or counts_shown:
         # Nobody has to be asked for the prices of what the player does not have.
         assert any(text.startswith("问价 3/3") for text in player.shown)
-    assert player.says("下单") == "换好了，3 单至少换到 74 个混沌石，都在背包里。"
+    assert (
+        player.says("下单")
+        == "换好了，3 单至少换到 74 个混沌石，都在背包里。说“放回仓库”我就去放。"
+    )
     assert game.placed == [
         (HORROR, 2, CHAOS, 40),
         (HATRED, 12, CHAOS, 30),
@@ -227,9 +233,9 @@ def test_the_amount_is_found_out_whatever_the_list_says(
 ) -> None:
     game.owned, game.counts_shown = {HATRED: owned}, False
     game.market[HATRED] = [(2.5, 10**6)]
-    counts = {"all": owned, "a digit less": owned // 10, "too many": 3 * owned}
+    counts = {"all": owned, "a digit less": owned // 10 or None, "too many": 3 * owned}
 
-    def misread(image, entries, place):
+    def misread(image, entries, beside):
         return [entry._replace(count=counts.get(said)) for entry in entries]
 
     monkeypatch.setattr(exchange, "counted", misread)
@@ -446,7 +452,10 @@ def test_nobody_waits_for_older_orders(game: Game) -> None:
     game.orders.append(older)
     player = Player(game)
     player.says(SELL)
-    assert player.says("下单") == "换好了，3 单至少换到 74 个混沌石，都在背包里。"
+    assert (
+        player.says("下单")
+        == "换好了，3 单至少换到 74 个混沌石，都在背包里。说“放回仓库”我就去放。"
+    )
     assert game.orders == [older] and not older.bought
 
 
@@ -455,7 +464,9 @@ def test_what_is_left_of_a_finished_order_is_taken_too(game: Game) -> None:
     game.gives_back, game.market[HATRED] = True, [(3, 6), (2, 5000)]
     game.owned = {HATRED: 12}
     said = Player(game).says("直接把破空精华换成混沌石")
-    assert said == "换好了，1 单至少换到 24 个混沌石，都在背包里。"
+    assert (
+        said == "换好了，1 单至少换到 24 个混沌石，都在背包里。说“放回仓库”我就去放。"
+    )
     assert game.bag == {CHAOS: 24, HATRED: 1} and not game.orders
 
 
@@ -778,14 +789,14 @@ def test_a_picture_that_cannot_be_taken(
 ) -> None:
     capture, tries = game.capture, []
 
-    def shaky(process: int):
+    def shaky(process: int, cursor: bool):
         tries.append(process)
         return capture(process) if len(tries) % 2 == 0 else 1 / 0
 
     player = Player(game)
     monkeypatch.setattr(game, "capture", shaky)
     assert "3 种一共 17 个，能换 74 个" in player.says(SELL)
-    monkeypatch.setattr(game, "capture", lambda process: 1 / 0)
+    monkeypatch.setattr(game, "capture", lambda process, cursor: 1 / 0)
     assert player.says(SELL) == "截不到游戏画面，我先停下来。"
 
 
@@ -1474,7 +1485,10 @@ def test_a_spoken_request_is_carried_out(
         assert plan.startswith(trade.START) and plan.endswith(trade.CONFIRM)
         assert "3 种一共 17 个，能换 74 个混沌石" in plan and not game.placed
         said = await evening.ask("下单。")
-        assert said == f"{trade.START}换好了，3 单至少换到 74 个混沌石，都在背包里。"
+        assert (
+            said
+            == f"{trade.START}换好了，3 单至少换到 74 个混沌石，都在背包里。说“放回仓库”我就去放。"
+        )
         assert len(game.placed) == 3 and not evening.asked
         assert any(text.startswith("问价 2/3") for text in evening.voice.shown)
         assert [tuple(row) for row in evening.statuses()] == [
@@ -1556,7 +1570,10 @@ def test_english_request_trades_at_faustus(game: Game) -> None:
         "Help me trade high-tier essences for chaos orbs through Faustus."
     )
     assert "3 种一共 17 个，能换 74 个混沌石" in plan and plan.endswith(trade.CONFIRM)
-    assert player.says("order") == "换好了，3 单至少换到 74 个混沌石，都在背包里。"
+    assert (
+        player.says("order")
+        == "换好了，3 单至少换到 74 个混沌石，都在背包里。说“放回仓库”我就去放。"
+    )
     assert game.bag == {CHAOS: 74} and game.placed
 
 
@@ -1576,11 +1593,157 @@ def test_deafening_tier_essences_in_english(game: Game) -> None:
     assert (WOE, 3, CHAOS, 4) in game.placed
 
 
-def test_list_paging_ignores_ocr_jitter() -> None:
-    from companion.exchange import Entry
+def page(names: list[str], typed: str = "deafening") -> Choices:
+    """A page of the list with three names in a row."""
+    here = exchange.Place((800, 200), 1000, (1700, 1000))
+    entries = [
+        Entry(name, 4, (0.4 + 0.12 * (place % 3), 0.2 + 0.0436 * (place // 3)))
+        for place, name in enumerate(names)
+    ]
+    return Choices(here, here, "have", entries, {}, typed, True)
 
-    one = Entry("Deafening Essence of Woe", 10, (0.2, 0.2))
-    jitter = Entry("Deafening Essence o Woe", 10, (0.2, 0.2))
-    new = Entry("Deafening Essence of Fear", 4, (0.5, 0.2))
-    assert not trade._turned([one], [jitter])
-    assert trade._turned([one], [jitter, new])
+
+def test_a_misread_letter_is_no_other_page() -> None:
+    names = [f"Deafening Essence of {mood}" for mood in faustus.MOODS]
+    shown = page(names)
+    misread = [
+        *names[:3],
+        "Deafening Essence o Anger",
+        *names[4:12],
+        "Deafeni",
+        *names[13:],
+    ]
+    assert page(misread).like(shown) and page(names[:-1]).like(shown)
+    assert page(names, "deafening|").like(shown) and page([]).like(page([]))
+    # A row further down, another tier, another word in the search field, and a page that is not there yet.
+    assert not page([*names[3:], "Essence of Horror"]).like(shown)
+    assert not page([name.replace("Deafening", "Wailing") for name in names]).like(
+        shown
+    )
+    assert not page(names, "wrath").like(shown) and not page([]).like(shown)
+
+
+# ---- What went wrong in the real game
+
+ALL = "Trade all the deafening tier essences to chaos orbs."
+
+
+def stocked(game: Game, kinds: int) -> None:
+    game.owned = {CHAOS: 100}
+    for number, mood in enumerate(faustus.MOODS[:kinds]):
+        name = f"Deafening Essence of {mood}"
+        game.owned[name] = 3 + number
+        game.market[name] = [(1.5 + number / 10, 100000)]
+
+
+@pytest.mark.parametrize("older", [0, 1, 4, 9])
+@pytest.mark.parametrize("takes_over", [False, True])
+def test_many_kinds_are_sold_whatever_is_listed_already(
+    game: Game, older: int, takes_over: bool
+) -> None:
+    # A click beside the numbers once hit the fourth order. From then on, no list opened any more.
+    stocked(game, 12)
+    game.takes_over = takes_over
+    mine = [Listing("Exalted Orb", "Vaal Orb", 3, 40) for _ in range(older)]
+    game.orders = list(mine)
+    said = Player(game).says(ALL)
+    assert said.startswith("换好了，12 单") and "没" not in said
+    assert len(game.placed) == 12 and game.orders == mine and not game.carried
+    assert game.bag == {CHAOS: sum(get for *_, get in game.placed)}
+
+
+def test_nothing_is_where_the_pointer_rests() -> None:
+    x, y = exchange.PARKED
+    left, top, right, bottom = faustus.WINDOW
+    assert left + 0.01 < x < right - 0.01 and top + 0.05 < y < bottom - 0.05
+    parts = [
+        *exchange.NAMES.values(),
+        *exchange.AMOUNTS.values(),
+        *(exchange.MARKET_LINE, exchange.OWN_LINE, exchange.GOLD_LINE),
+        *(exchange.COUNT_LINE, exchange.BUTTON_BOX),
+    ]
+    # An order with its frame, and the cross beside it.
+    for column, row in faustus.PLACES:
+        parts.append((column - 0.154, row - 0.03, column + 0.154, row + 0.066))
+        cross = column + exchange.ORDER_CLOSE[0], row + exchange.ORDER_CLOSE[1]
+        parts.append(
+            (cross[0] - 0.01, cross[1] - 0.013, cross[0] + 0.01, cross[1] + 0.013)
+        )
+    for left, top, right, bottom in parts:
+        aside, above = max(left - x, 0, x - right), max(top - y, 0, y - bottom)
+        assert max(aside, above) > 0.016, (left, top, right, bottom)
+
+
+@pytest.mark.parametrize("chosen", [CHAOS, "", HATRED])
+def test_what_hangs_on_the_pointer_goes_into_the_inventory(
+    game: Game, chosen: str
+) -> None:
+    # As long as it hangs there, a click on a box chooses it, and its list does not open.
+    game.shown, game.carried = "exchange", (CHAOS, 20)
+    game.chosen["want"] = chosen
+    player = Player(game)
+    assert "3 种一共 17 个，能换 74 个" in player.says(SELL)
+    assert not game.carried and game.bag == {CHAOS: 20} and not game.inventory
+    assert player.says("下单").startswith("换好了，3 单") and game.bag == {CHAOS: 94}
+
+
+def test_a_stack_that_was_taken_onto_the_pointer_is_not_lost(game: Game) -> None:
+    game.keyless = 2
+    player = Player(game)
+    player.says(SELL)
+    assert player.says("下单").startswith("换好了，3 单") and not game.keyless
+    assert not game.carried and game.bag == {CHAOS: 74}
+
+
+def test_what_cannot_be_put_down_is_told(game: Game) -> None:
+    # The inventory does not open with that key.
+    game.shown, game.carried, game.bag_key = "exchange", (CHAOS, 20), "b"
+    assert Player(game).says(SELL) == trade.CARRIED
+    assert game.carried == (CHAOS, 20) and not game.placed
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_small_letters_are_misread_now_and_then(game: Game, seed: int) -> None:
+    stocked(game, 20)
+    game.misread, game.dice = 0.03, faustus.random.Random(seed)
+    said = Player(game).says(ALL)
+    assert "看不清" not in said and "没打开" not in said and "没选上" not in said
+    assert len(game.placed) == 20 and said.startswith("换好了，20 单"), said
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_an_item_is_not_forgotten_because_its_number_cannot_be_read(
+    game: Game, monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    # The numbers of the others were taken to mean that there are none of it.
+    stocked(game, 5)
+    game.counts_shown, game.owned_tab = shown, False
+    unread = [f"Deafening Essence of {mood}" for mood in faustus.MOODS[1:3]]
+    choices = game.choices
+
+    def dim(image, known=None):
+        found = choices(image, known)
+        if found is None:
+            return None
+        entries = [
+            entry._replace(count=None, figure=None) if entry.name in unread else entry
+            for entry in found.entries
+        ]
+        return found._replace(entries=entries)
+
+    monkeypatch.setattr(exchange, "choices", dim)
+    player = Player(game)
+    assert player.says(ALL).startswith("换好了，5 单")
+    # A kind the player has none of costs a single try, and only if the list says nothing about it.
+    tried = re.findall(
+        r"拥有 Deafening Essence of (\w+) 1（红字", "\n".join(player.log)
+    )
+    assert len(set(tried)) == (0 if shown else len(faustus.MOODS) - 5)
+
+
+def test_a_number_that_is_seen_once_tells_where_the_others_stand(game: Game) -> None:
+    # The player has none of what is asked for, and nothing has to be tried.
+    game.owned, game.owned_tab = {CHAOS: 100, "Vaal Orb": 3}, False
+    player = Player(game)
+    assert "先打开仓库" in player.says(ALL)
+    assert player.trader.beside and "红字" not in "\n".join(player.log)

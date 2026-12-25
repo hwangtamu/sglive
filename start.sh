@@ -58,6 +58,12 @@ if [ "$PROGRAM" = companion ] && kill -0 "$(cat logs/gateway.pid 2>/dev/null)" 2
   echo "WARNING: the gateway is running too, and it can control this computer. Run ./stop.sh first when you play." >&2
 fi
 if ! kill -0 "$(cat logs/$PROGRAM.pid 2>/dev/null)" 2>/dev/null; then
+  # The last five logs stay, because a restart often follows what went wrong.
+  for i in 4 3 2 1 0; do
+    old="logs/$PROGRAM.$i.log"
+    if [ "$i" = 0 ]; then old="logs/$PROGRAM.log"; fi
+    if [ -f "$old" ]; then mv "$old" "logs/$PROGRAM.$((i + 1)).log"; fi
+  done
   nohup .venv/bin/python -m $PROGRAM --config sglive.yaml \
     --asr-base-url "http://127.0.0.1:$ASR_PORT/v1" --asr-model "$ASR_MODEL" "$@" \
     > logs/$PROGRAM.log 2>&1 &

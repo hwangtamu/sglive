@@ -325,7 +325,7 @@ class Floor(Protocol):
     async def tidy(self) -> bool:
         """Makes room in the inventory. False if that is not possible."""
 
-    async def count(self, item: str, hint: int) -> int:
+    async def count(self, item: str, hint: int | None) -> int:
         """How many pieces of an item the player has."""
 
 
