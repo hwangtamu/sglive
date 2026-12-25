@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,8 @@ LINE = re.compile(r"(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) .*?\[[A-Z]+ [^\]]*\] (.*)")
 GENERATING = re.compile(r'Generating level (\d+) area "([^"]+)" with seed (\d+)')
 LOGIN = re.compile(r"(?:async )?connect\w* to \S+\.login\.pathofexile\.com", re.I)
 OPENING = "LOG FILE OPENING"
+# Newer versions of the game write the second one too.
+LOG_NAMES = "Client.txt", "LatestClient.txt"
 # A log grows to hundreds of megabytes; only lines with one of these are worth a regular expression.
 MARKS = (
     b"Generating level ",
@@ -72,9 +75,13 @@ def line_time(line: bytes) -> str | None:
 
 def default_logs() -> list[Path]:
     library = Path.home() / "Library"
+    support = library / "Application Support"
     return [
         library / "Caches/com.GGG.PathOfExile/Logs/Client.txt",
-        library / "Application Support/Path of Exile/Cache/Logs/Client.txt",
+        support / "Path of Exile/Cache/Logs/Client.txt",
+        # In the folder of the game, as on Windows: from its own site, and from Steam.
+        support / "Path of Exile/logs/Client.txt",
+        support / "Steam/steamapps/common/Path of Exile/logs/Client.txt",
     ]
 
 
@@ -83,6 +90,25 @@ def find_log(configured: str) -> Path | None:
     paths = [Path(configured).expanduser()] if configured else default_logs()
     found = [path for path in paths if path.is_file()]
     return max(found, key=lambda path: path.stat().st_mtime, default=None)
+
+
+def log_of(process: int) -> Path | None:
+    """The log that a running game has open, wherever it is installed. None if the system knows of none."""
+    try:
+        listed = subprocess.run(
+            ["lsof", "-w", "-p", str(process), "-Fn"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # The name of an open file stands in a line of its own, after an n.
+    names = [Path(line[1:]) for line in listed.splitlines() if line.startswith("n")]
+    opened = [path for path in names if path.name in LOG_NAMES]
+    usual = [path.with_name(LOG_NAMES[0]) for path in opened]
+    return next((path for path in (*usual, *opened) if path.is_file()), None)
 
 
 def read_lines(path: Path, position: int, limit: int) -> tuple[list[bytes], int]:

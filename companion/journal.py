@@ -185,6 +185,10 @@ class Journal:
             pass
         return news
 
+    def catch_up(self, path: Path) -> bool:
+        """Takes in the next part of a log that nobody waits for. False when there is no more."""
+        return self._read_block(path, News())
+
     def _read_block(self, path: Path, news: News) -> bool:
         """Takes in the next lines of the log. False when there are none yet."""
         if str(path) != self.log:

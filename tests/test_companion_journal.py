@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from companion import journal as journal_module
 from companion.journal import Journal, News, readable, tier
-from companion.log import find_log
+from companion.log import find_log, log_of
 from tests.poe_log import GameLog
 
 
@@ -347,11 +349,12 @@ def test_the_log_is_the_one_the_game_wrote_to_last(
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert find_log("") is None
+    support = tmp_path / "Library/Application Support"
     logs = [
         tmp_path / "Library/Caches/com.GGG.PathOfExile/Logs/Client.txt",
-        tmp_path / "Library/Application Support/Path of Exile/Cache/Logs/Client.txt",
+        support / "Steam/steamapps/common/Path of Exile/logs/Client.txt",
     ]
-    for age, path in zip((100, 5), logs):
+    for age, path in zip((100, 5), logs, strict=True):
         path.parent.mkdir(parents=True)
         path.touch()
         at = datetime(2026, 12, 20).timestamp() - age
@@ -359,3 +362,33 @@ def test_the_log_is_the_one_the_game_wrote_to_last(
     assert find_log("") == logs[1]
     assert find_log(str(logs[0])) == logs[0]
     assert find_log(str(tmp_path / "missing.txt")) is None
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="lsof is not there")
+def test_the_system_knows_the_log_of_a_game_that_is_installed_elsewhere(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "Path of Exile" / "logs"
+    folder.mkdir(parents=True)
+    log, latest = folder / "Client.txt", folder / "LatestClient.txt"
+    (folder / "KoreanClient.txt").touch()
+    with open(folder / "KoreanClient.txt"):
+        assert log_of(os.getpid()) is None
+    latest.touch()
+    with open(latest):
+        assert log_of(os.getpid()) == latest
+        # The one that goes back further is beside it.
+        log.touch()
+        assert log_of(os.getpid()) == log
+    with open(log):
+        assert log_of(os.getpid()) == log
+    assert log_of(os.getpid()) is None
+
+
+def test_a_mac_without_an_answer_is_no_mistake(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args, **options):
+        raise trouble
+
+    monkeypatch.setattr(subprocess, "run", broken)
+    for trouble in (FileNotFoundError(), subprocess.TimeoutExpired("lsof", 10)):
+        assert log_of(1) is None

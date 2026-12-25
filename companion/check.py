@@ -12,7 +12,7 @@ from companion.answer import Adviser
 from companion.app import DATABASE, names, save, speech_command, squeezed
 from companion.journal import Journal
 from companion.keys import KEYS
-from companion.log import default_logs, find_log
+from companion.log import default_logs, find_log, log_of
 from companion.pictures import Shot, prepare
 from companion.voice import SILENT_RMS, Microphone, Speaker, loudness, recognize
 from gateway.config import Settings
@@ -51,7 +51,8 @@ def check_log(settings: Settings) -> None:
     if path is None:
         looked = settings.companion_log or "、".join(map(str, default_logs()))
         result(False, f"日志：找不到 Client.txt，找过 {looked}")
-        ask("如果游戏装在别处，把日志路径填进 sglive.yaml 的 companion_log")
+        if not settings.companion_log:
+            ask("等会儿切到游戏时，再问一次系统它写在哪里")
         return
     journal = Journal(DATABASE, names(settings.companion_character))
     journal.read_log(path)
@@ -204,6 +205,13 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
             result(False, f"截图：跳过，最前面一直是 {app}")
             return
         await asyncio.sleep(0.5)
+    if not settings.companion_log and find_log("") is None:
+        if path := await asyncio.to_thread(log_of, process):
+            result(True, f"日志：游戏正在写 {path}")
+        else:
+            ask(
+                "游戏没有开着 Client.txt：找到它，把路径填进 sglive.yaml 的 companion_log"
+            )
     try:
         picture = await asyncio.to_thread(macos.capture, process)
         shot = prepare(picture.jpeg, picture.pointer)

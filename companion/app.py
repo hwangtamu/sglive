@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import shutil
 import signal
 import sqlite3
@@ -26,7 +27,7 @@ from companion.answer import (
 from companion.captions import Captions
 from companion.journal import Journal, Question
 from companion.keys import KEYS
-from companion.log import find_log
+from companion.log import find_log, log_of
 from companion.looks import Looks
 from companion.pictures import Shot, panel_unchanged, prepare, size_of
 from companion.progress import Progress
@@ -68,6 +69,8 @@ WALK_SECONDS = 4.0
 RECENT_QUESTIONS = 4
 RECENT_AGE = timedelta(minutes=10)
 POLL_SECONDS = 0.5
+# As long as the game's log is nowhere, the system is asked so often which one the game has open.
+ASK_SECONDS = 20.0
 
 
 def names(text: str) -> list[str]:
@@ -120,6 +123,9 @@ class Companion:
         self.now = datetime.now
         self.log: Path | None = None
         self.log_error = ""
+        # The log that the game in front has open, if there is none at the usual places, and when that was asked last.
+        self.opened: Path | None = None
+        self.asked: float | None = None
         # The latest sound, and the sound of the question while the key is held. No other sound is kept.
         self.earlier: collections.deque[bytes] = collections.deque(
             maxlen=EARLIER_FRAMES
@@ -152,11 +158,14 @@ class Companion:
     def release(self) -> None:
         self.released.set()
 
+    def is_game(self, app: str) -> bool:
+        return any(name in squeezed(app) for name in self.apps)
+
     async def ask(self, recording: list[bytes], released: asyncio.Event) -> None:
         """One question, from the held key to the last sentence of the answer."""
         tapped = await happens(released, TAP_SECONDS)
         process, app = self.desktop.front_app()
-        if tapped or not any(name in squeezed(app) for name in self.apps):
+        if tapped or not self.is_game(app):
             if not tapped:
                 note(f"没有理会按键：前台是 {app}，不是游戏")
             self.recording = None
@@ -189,7 +198,7 @@ class Companion:
     async def say_text(self, text: str) -> None:
         """Handles words as if they had been heard, keeping the same state as a spoken question."""
         process, app = self.desktop.front_app()
-        if not any(name in squeezed(app) for name in self.apps):
+        if not self.is_game(app):
             note(f"没有理会注入输入：前台是 {app}，不是游戏")
             return
         self.speaker.stop()
@@ -676,15 +685,34 @@ class Companion:
     async def follow_log(self) -> None:
         while True:
             self.read_log()
+            if self.log is None and not self.settings.companion_log:
+                await self.ask_for_log()
             await asyncio.sleep(POLL_SECONDS)
+
+    async def ask_for_log(self) -> None:
+        """Asks the system where the game in front writes its log. Not every copy of the game does it at the same place."""
+        process, app = self.desktop.front_app()
+        due = self.asked is None or time.monotonic() > self.asked + ASK_SECONDS
+        if not due or not self.is_game(app):
+            return
+        if path := await asyncio.to_thread(log_of, process):
+            note(f"游戏正在写 {path}。先读以前的，第一次可能要十几秒")
+            # Whatever goes wrong here is told by `read_log`.
+            with contextlib.suppress(OSError, sqlite3.Error):
+                while self.journal.catch_up(path):
+                    # The key works meanwhile.
+                    await asyncio.sleep(0)
+        self.opened, self.asked = path, time.monotonic()
 
     def read_log(self) -> None:
         """Takes in what the game has written, and announces a new map."""
         problem = ""
         try:
-            path = find_log(self.settings.companion_log)
-            if path is None:
+            path = find_log(self.settings.companion_log) or self.opened
+            if path is None and self.asked is None:
                 problem = "找不到 Client.txt，等游戏写日志"
+            elif path is None:
+                problem = "找不到 Client.txt，前台的游戏也没有开着它。请把它的路径填进 companion_log"
             else:
                 news = self.journal.read_log(path)
         except (OSError, sqlite3.Error) as error:

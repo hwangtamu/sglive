@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from companion import app
+from companion import journal as journal_module
 from companion.app import Companion, names
 from companion.journal import Journal
 from companion.pictures import NEAR_SIDE, WHOLE_SIDE, prepare
@@ -417,6 +418,64 @@ def test_a_log_that_appears_later_is_found(
     stage.log.path.write_bytes(text)
     stage.companion.read_log()
     assert stage.companion.log == stage.log.path
+
+
+def test_a_log_at_an_unusual_place_is_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stage = Stage(tmp_path)
+    companion, asked = stage.companion, []
+    companion.settings = companion.settings.model_copy(update={"companion_log": ""})
+    companion.log, stage.front = None, (7, "Finder com.apple.finder")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(app, "POLL_SECONDS", 0.001)
+    monkeypatch.setattr(app, "ASK_SECONDS", 0.05)
+    # The log goes far back, and is not taken in at once.
+    monkeypatch.setattr(journal_module, "BLOCK_BYTES", 500)
+    for seed in range(5):
+        stage.log.enter("MapWorldsDunes", 10 + seed, 60, name="Dunes")
+        stage.log.hideout(60)
+    parts, catch_up = [], stage.journal.catch_up
+
+    def log_of(process: int) -> Path | None:
+        """The game opens its log a little after its window."""
+        asked.append(process)
+        return stage.log.path if len(asked) == 3 else None
+
+    def part(path: Path) -> bool:
+        parts.append(turns[0])
+        return catch_up(path)
+
+    monkeypatch.setattr(app, "log_of", log_of)
+    monkeypatch.setattr(stage.journal, "catch_up", part)
+    turns = [0]
+
+    async def others() -> None:
+        while True:
+            turns[0] += 1
+            await asyncio.sleep(0)
+
+    async def scene() -> None:
+        tasks = [asyncio.create_task(companion.follow_log())]
+        await asyncio.sleep(0.1)
+        assert not asked
+        stage.front = GAME
+        tasks.append(asyncio.create_task(others()))
+        while companion.log is None:
+            await asyncio.sleep(0.001)
+        # A map that is entered from now on is told.
+        stage.log.enter("MapWorldsPit", 2, 60, name="Pit")
+        await asyncio.sleep(0.1)
+        for task in tasks:
+            task.cancel()
+
+    asyncio.run(asyncio.wait_for(scene(), 10))
+    assert companion.log == stage.log.path and asked == [GAME[0]] * 3
+    # Everything else had its turn between two parts, such as the key.
+    assert len(set(parts)) == len(parts) > 3
+    said = capsys.readouterr().out
+    assert said.count("等游戏写日志") == said.count("也没有开着它") == 1
+    assert stage.voice.said == ["第 6 张，Pit。"]
 
 
 def test_the_pictures_can_be_kept(tmp_path: Path) -> None:

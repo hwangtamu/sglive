@@ -399,6 +399,28 @@ def test_the_check_names_what_is_missing(
         assert any(part in line for line in failed), output
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_check_asks_where_the_game_writes_its_log(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    known: bool,
+) -> None:
+    check = fresh_check(monkeypatch)
+    monkeypatch.setattr(check, "PICTURES", world.folder / "check")
+    monkeypatch.setattr(Path, "home", lambda: world.folder / "home")
+    path = world.log.path if known else None
+    monkeypatch.setattr(check, "log_of", lambda process: path)
+    settings = world.settings.model_copy(update={"companion_log": ""})
+    check.check_log(settings)
+    # Nobody answers what is in the picture.
+    asyncio.run(check.check_picture(settings, None))
+    output = capsys.readouterr().out
+    assert "再问一次系统" in output
+    assert (f"✓ 日志：游戏正在写 {path}" in output) == known
+    assert ("把路径填进 sglive.yaml" in output) != known
+
+
 @pytest.mark.parametrize("command", [["report"], ["check"], []])
 def test_the_program_starts_from_the_command_line(
     tmp_path: Path, command: list[str]

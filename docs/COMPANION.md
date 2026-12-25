@@ -97,7 +97,7 @@
 |---|---|---|
 | `companion_key` | `right_option` | 还可以是 `right_control`、`right_shift`、`mouse4`、`mouse5`、`backtick`、`f1` 到 `f12` |
 | `companion_character` | 空 | 你的角色名，多个用逗号分开。**组队，或客户端不是英文时要填**，否则死亡数不准 |
-| `companion_log` | 自动找 | `Client.txt` 的路径 |
+| `companion_log` | 自动找 | `Client.txt` 的路径。不填的话先看 Mac 版常用的位置，没有就问系统前台的游戏正开着哪一个 |
 | `companion_apps` | `Path of Exile` | 游戏程序的名字，只有它在最前面时按键才有用 |
 | `companion_announce` | `true` | 进新图时报数 |
 | `companion_control` | `false` | 设为 `true` 才允许程序发送鼠标键盘事件操作游戏，换通货也要它；需要“辅助功能”权限 |
@@ -138,6 +138,7 @@ sleep 3 && echo "把混沌石放回仓库" > results/companion/input.txt   # 三
 | 蓝牙耳机里游戏音质变差 | 系统设置 → 声音 → 输入，改用 Mac 自己的麦克风 |
 | 它看错了字 | 指着物品再问一次；用 `dump_dir` 看它到底看到了什么 |
 | 死亡数比实际多或少 | 填 `companion_character` |
+| 进图不报数，日志里写着“找不到 Client.txt” | 切到游戏里等几秒，它会问系统游戏正开着哪个日志，找到了会写“日志：…”。还是没有，就把路径填进 `companion_log` |
 | 让它取地图，它总点偏 | 日志里每轮有一行“画面：…”。写着“没认出地图页”的话，打开地图页和背包再执行 `./start.sh companion check`，看 `results/companion/check/panels.jpg` 里的框对没对准 |
 | 让它开图，它说找不到地图装置，或点偏了 | 日志里“画面：…认出 …”列着它认出的东西。没有地图装置的话，关掉别的窗口，指着它正中间再教一次。`check` 也会把认出的东西画在 `panels.jpg` 里 |
 | 它在星图上点错地方 | 打开星图，执行 `./start.sh companion check`，看 `panels.jpg` 里的绿框是不是都落在节点上 |
