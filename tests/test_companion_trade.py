@@ -1562,14 +1562,13 @@ def test_english_request_trades_at_faustus(game: Game) -> None:
 
 def test_english_trade_words_without_a_target_use_chaos(game: Game) -> None:
     player = Player(game)
-    plan = player.says("Trade all the high-tier essences.")
-    assert "3 种一共 17 个，能换 74 个混沌石" in plan
+    report = player.says("Trade all the high-tier essences.")
+    assert report.startswith("换好了") and len(game.placed) == 3
 
 
 def test_deafening_tier_essences_in_english(game: Game) -> None:
     player = Player(game)
-    plan = player.says("Trade all the deafening tier essences to chaos orbs.")
-    assert "12 个 憎恨之破空精华 能换 30 个混沌石" in plan
-    assert "3 个 悲痛之破空精华 能换 4 个混沌石" in plan
-    assert plan.endswith(trade.CONFIRM)
-    assert spoken(HORROR) not in plan and spoken(SCREAMING) not in plan
+    report = player.says("Trade all the deafening tier essences to chaos orbs.")
+    assert report.startswith("换好了") and len(game.placed) == 2
+    assert (HATRED, 12, CHAOS, 30) in game.placed
+    assert (WOE, 3, CHAOS, 4) in game.placed

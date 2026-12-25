@@ -408,14 +408,15 @@ def test_no_order_comes_from_noise() -> None:
             {
                 "kinds": (ESSENCES,),
                 "essences": ((("Deafening",), ()),),
+                "at_once": True,
             },
         ),
-        ("Trade all the high-tier essences.", {"kinds": (ESSENCES,), "valuable": True}),
+        ("Trade all the high-tier essences.", {"kinds": (ESSENCES,), "valuable": True, "at_once": True}),
         (
             "Exchange my high-tier essences for chaos orbs through Faustus.",
             {"kinds": (ESSENCES,), "valuable": True},
         ),
-        ("convert all essences into chaos orbs", {"kinds": (ESSENCES,)}),
+        ("convert all essences into chaos orbs", {"kinds": (ESSENCES,), "at_once": True}),
         (
             "help me sell my shrieking essences for divine orbs",
             {
@@ -428,7 +429,7 @@ def test_no_order_comes_from_noise() -> None:
             "exchange scarabs and fossils for divine orbs via Faustus",
             {"kinds": ("圣甲虫", "化石"), "get": DIVINE},
         ),
-        ("sell all my essences for chaos orbs please", {"kinds": (ESSENCES,)}),
+        ("sell all my essences for chaos orbs please", {"kinds": (ESSENCES,), "at_once": True}),
     ],
 )
 def test_english_trade_requests(text: str, expected: dict) -> None:

@@ -62,6 +62,8 @@ def same(name: str, other: str) -> bool:
 def _plain(word: str) -> str:
     """A word without what is easily misread. Nothing is left of the smallest ones, which are easily overlooked."""
     word = letters(word).translate(LOOK_ALIKE).replace("rn", "m")
+    # A stray glyph from an icon or Chinese OCR noise is no part of an English item name.
+    word = "".join(character for character in word if character.isascii())
     return re.sub("of|the", "", word)
 
 

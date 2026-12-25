@@ -837,7 +837,7 @@ class Trader:
         await self.hands.click(self.open_list.place.at(exchange.LIST_CLOSE))
         if not await self.ready():
             await self.open()
-        if not owned and any(names.values()):
+        if any(names.values()):
             # The list has everything there is, and a number where the player has some of it.
             return [name for name, count in names.items() if count]
         return sorted(names, key=lambda name: not names[name])

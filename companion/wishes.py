@@ -300,6 +300,9 @@ def _english(text: str) -> str:
         result = f"把{items(give_only['give'])}换了"
     if has_place:
         result += "在浮士德那里"
+    # "Trade all ..." is a request to go ahead without a separate price plan.
+    if re.search(_word(r"(?:trade|sell|exchange|convert)\s+all\b"), text, re.IGNORECASE):
+        result += "直接"
     return result
 
 

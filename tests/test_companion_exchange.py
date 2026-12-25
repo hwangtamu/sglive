@@ -92,6 +92,7 @@ def test_different_items_are_not_the_same() -> None:
     # Every word can have one, but none can have two. The small words can be missing.
     assert same("Deafening Essence of Hatred", "Deafeninq Essense Hatrad")
     assert not same("Deafening Essence of Hatred", "Deafening Essence of Hotrad")
+    assert same("Deafening Essence of Hatred", "Deafening Essence o体 Hatred")
     for name, other in itertools.combinations(REAL, 2):
         assert not same(name, other), (name, other)
     for name, other in (
