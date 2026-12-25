@@ -892,7 +892,9 @@ class Trader:
                 return self.near
             await self.erase(side, double=tries > 0)
             await self.hands.write(str(number))
-            self.park()
+            # The game only locks the typed number, updates the other amount and colours an over-typed one red after
+            # a click elsewhere in the window.
+            await self.hands.click(self.near.place.at(exchange.PARKED))
             await asyncio.sleep(COLOR_PAUSE)
             if found := await self.ready(entered):
                 return found

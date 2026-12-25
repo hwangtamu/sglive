@@ -332,6 +332,9 @@ class Game:
         return self.shown == "exchange"
 
     def click_exchange(self, right: bool, ctrl: bool, double: bool) -> bool:
+        if self.near(exchange.PARKED, 0.03):
+            # An empty place in the window locks what was typed.
+            return True
         for side in (WANT, HAVE):
             left, top, end, bottom = exchange.AMOUNTS[side]
             if self.over((left, top, end + 0.005, bottom)):
