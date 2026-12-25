@@ -397,3 +397,38 @@ def test_no_order_comes_from_noise() -> None:
     for name in Settings().companion_vocabulary.split(","):
         assert wishes.answer(name) is None and not wishes.again(name)
         assert wishes.hear(name, open_already=True) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Help me trade essences for chaos orbs.", {"kinds": (ESSENCES,)}),
+        ("Trade all the high-tier essences.", {"kinds": (ESSENCES,), "valuable": True}),
+        (
+            "Exchange my high-tier essences for chaos orbs through Faustus.",
+            {"kinds": (ESSENCES,), "valuable": True},
+        ),
+        ("convert all essences into chaos orbs", {"kinds": (ESSENCES,)}),
+        (
+            "help me sell my shrieking essences for divine orbs",
+            {
+                "kinds": (ESSENCES,),
+                "essences": ((("Shrieking",), ()),),
+                "get": DIVINE,
+            },
+        ),
+        (
+            "exchange scarabs and fossils for divine orbs via Faustus",
+            {"kinds": ("圣甲虫", "化石"), "get": DIVINE},
+        ),
+        ("sell all my essences for chaos orbs please", {"kinds": (ESSENCES,)}),
+    ],
+)
+def test_english_trade_requests(text: str, expected: dict) -> None:
+    assert understood(text) == expected
+
+
+def test_english_answers_and_order_words() -> None:
+    assert wishes.answer("yes") is True and wishes.answer("no") is False
+    assert wishes.answer("order") is True and wishes.places("order")
+    assert wishes.orders("place the order") and not wishes.places("do not order")

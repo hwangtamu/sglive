@@ -1547,3 +1547,19 @@ def test_without_leave_to_control_nothing_is_exchanged(game: Game, quick: None) 
         assert game.shown == "world"
 
     asyncio.run(play())
+
+
+def test_english_request_trades_at_faustus(game: Game) -> None:
+    player = Player(game)
+    plan = player.says(
+        "Help me trade high-tier essences for chaos orbs through Faustus."
+    )
+    assert "3 种一共 17 个，能换 74 个混沌石" in plan and plan.endswith(trade.CONFIRM)
+    assert player.says("order") == "换好了，3 单至少换到 74 个混沌石，都在背包里。"
+    assert game.bag == {CHAOS: 74} and game.placed
+
+
+def test_english_trade_words_without_a_target_use_chaos(game: Game) -> None:
+    player = Player(game)
+    plan = player.says("Trade all the high-tier essences.")
+    assert "3 种一共 17 个，能换 74 个混沌石" in plan
