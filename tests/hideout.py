@@ -1,4 +1,5 @@
-"""A hideout to walk in, with a stash, an inventory and people to talk to, which answers clicks and keys as the game does.
+"""A hideout to walk in, with a stash, an inventory and people to talk to, which answers clicks and keys as the game
+does.
 
 Everything has its name written over it, so the picture can be read. Tests that need no reader get the words from this
 stand-in itself: `eyes` puts them in the place of the small model.
@@ -9,13 +10,14 @@ from __future__ import annotations
 import functools
 import io
 import math
+import sys
 import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
-from companion import places, play, scene
+from companion import control, navigation, places, play, scene, wander
 from companion.control import KEY_CODES
 from companion.ocr import Word
 from companion.tabs import Tab
@@ -121,6 +123,7 @@ class Hideout:
         self.focus, self.draft, self.searched = "", "", ""
         self.sent: list[str] = []
         self.chat = ["#Stranger: SELLING ALL, visit my hideout"]
+        self.life = "4,691/4,691"
         # Whether the names can be seen without Alt, and whether a click on one counts for what is below it.
         self.names_shown = self.names_clickable = True
         # So many clicks do nothing.
@@ -359,8 +362,8 @@ class Hideout:
         }
 
     def column(self) -> list[Tab]:
-        """The names of all pages, in the column beside the stash. Those with a stroke behind them have the name of another
-        one."""
+        """The names of all pages, in the column beside the stash. Those with a stroke behind them have the name of
+        another one."""
         left, right, top, high = COLUMN
         return [
             Tab(
@@ -417,7 +420,7 @@ class Hideout:
             write(CENTRE[0], 200 + 30 * line, text, 18, GOLD)
         for line, text in enumerate(self.chat):
             write(20, 620 + 20 * line, text, 14, GREY, "lm")
-        write(20, 745, "Life 4,691/4,691", 14, anchor="lm")
+        write(20, 745, f"Life {self.life}", 14, anchor="lm")
         write(WIDTH - 230, 150, "Alva", 14)
         for name, (x, y) in self.people.items():
             # Everybody has an icon there, and the name stands above it.
@@ -532,6 +535,42 @@ class Hideout:
         ]
         pen.rectangle((x - 17, y - 17, x + 17, y + 17), ink)
         pen.polygon(((x, y - 17), (x + 17, y), (x - 8, y + 17)), "wheat")
+
+
+def plugged_in(game, monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """Puts a stand-in where the companion looks for the game, and gives it back."""
+    monkeypatch.setattr(control, "WINDOWS", False)
+    monkeypatch.setitem(sys.modules, "Quartz", game)
+    monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
+    monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
+    monkeypatch.setattr("companion.places.FILE", tmp_path / "places.json")
+    monkeypatch.setattr(play, "ROUNDS", tmp_path / "rounds.jsonl")
+    monkeypatch.setattr(wander, "PICTURE", tmp_path / "chart.png")
+    # The stand-in answers at once, so nobody has to wait as long as for the game.
+    for name, seconds in {
+        "PATIENCE": 0.5,
+        "ARRIVED": 0.25,
+        "LONGEST_WAIT": 1.5,
+        "ALL_AT_ONCE": 0.3,
+        "SOON": 0.1,
+        "QUICK": 0.2,
+        "DESCRIBED": 0.02,
+        "LOOK_FOR_IT": 0.02,
+    }.items():
+        monkeypatch.setattr(play, name, seconds)
+    for name, seconds in {
+        "LABEL_DELAY": 0.06,
+        "STEP_DELAY": 0.12,
+        "EXPLAINED": 0.3,
+        "PORTAL_WAIT": 0.5,
+        "LOAD_WAIT": 2.0,
+    }.items():
+        for module in (navigation, wander):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, seconds)
+    monkeypatch.setattr(control, "HOVER_S", 0.01)
+    monkeypatch.setattr(control, "HOLD_S", 0.01)
+    return game
 
 
 def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:

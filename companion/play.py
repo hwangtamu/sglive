@@ -2,11 +2,11 @@
 
 One round goes like this:
 
-1. The small models on this computer turn the window into a numbered list (scene.py), in a fraction of a second.
-2. The large model gets the list as text with what was done so far, and answers with a few actions on those numbers. It
-   gets a screenshot only if it asks for one, because it needs many times longer for that.
-3. The program finds each thing again where it is now, clicks it, and looks until the game stands still. A character that
-   has to walk to a chest gets the time for that. What has changed goes into the next round.
+1. The small models on this computer turn the window into a numbered list (scene.py), in a fraction of a second. 2. The
+large model gets the list as text with what was done so far, and answers with a few actions on those numbers. It gets a
+screenshot only if it asks for one, because it needs many times longer for that. 3. The program finds each thing again
+where it is now, clicks it, and looks until the game stands still. A character that has to walk to a chest gets the time
+for that. What has changed goes into the next round.
 
 So the large model decides what is to be done, and never where something is or whether a click has worked.
 """
@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from companion import control, landmarks, looks, panels, scene
+from companion import areas, control, landmarks, looks, panels, scene
 from companion.answer import Exchange, uses_pixels
 from companion.control import Action
 from companion.guide import PLAY_MAPS, PLAY_PROMPT
@@ -51,7 +51,8 @@ from companion.scene import (
 from companion.tabs import Tab
 from PIL import Image
 
-# What was decided and done, round by round, for finding out later what went wrong. The older half goes if it gets large.
+# What was decided and done, round by round, for finding out later what went wrong. The older half goes if it gets
+# large.
 ROUNDS = Path(__file__).resolve().parents[1] / "results/companion/rounds.jsonl"
 LARGEST_FILE = 4_000_000
 
@@ -65,8 +66,8 @@ QUICK, SOON = 0.4, 0.2
 # How long the companion waits for the game to stand still, and how long while the character walks or an area loads.
 LONGEST_CHANGE, LONGEST_WALK = 3.0, 12.0
 BETWEEN_LOOKS = 0.05
-# How long it waits for words that are to come up on the screen. The English client writes none in another language, only
-# the player does so in the names of the stash's tabs, and all of those come up at once.
+# How long it waits for words that are to come up on the screen. The English client writes none in another language,
+# only the player does so in the names of the stash's tabs, and all of those come up at once.
 LONGEST_WAIT, ALL_AT_ONCE = 6.0, 1.0
 # Many clicks in the cells of one grid need no look after each of them.
 BETWEEN_CLICKS = 0.05
@@ -75,7 +76,8 @@ DESCRIBED, LOOK_FOR_IT = 1.2, 0.15
 MOST_ACTIONS, MOST_TARGETS = 6, 60
 # So many rounds in a row without any effect, and the companion gives up. From the second one the model gets a picture.
 MOST_MISSES = 3
-# The same steps with the same result so many times, and nothing else is to be expected. Walking and waiting is different.
+# The same steps with the same result so many times, and nothing else is to be expected. Walking and waiting is
+# different.
 MOST_REPEATS = 3
 # How long until a request that has failed is sent once more.
 ONCE_MORE = 1.0
@@ -318,6 +320,19 @@ class Player:
         state = self.companion.journal.state
         return state.area_name or state.area_id and readable(state.area_id)
 
+    def surroundings(self) -> str:
+        """Where the exits of an area of the campaign lead to. The player calls it something else, and in Chinese."""
+        area = self.companion.journal.state.area_id
+        if not (beside := areas.beside(area)):
+            return ""
+        near, ahead = (
+            "、".join(one.name for one in found)
+            for found in (beside, areas.onward(area))
+        )
+        return f"从这里走得到的区域：{near}。" + (
+            f"剧情往前是 {ahead}。" if ahead else ""
+        )
+
     def earlier(self, now: datetime) -> list[Exchange]:
         """What was talked about just now, if this can be about it. Else a small model goes on with an old wish."""
         recent = self.companion.lately(now)
@@ -426,7 +441,7 @@ class Player:
     async def settle(
         self,
         before: View,
-        patience: float = PATIENCE,
+        patience: float | None = None,
         aim: Thing | None = None,
         part: str = "",
     ) -> list[str]:
@@ -437,6 +452,7 @@ class Player:
         where the click was, if that was in a window.
         """
         begin = time.perf_counter()
+        patience = PATIENCE if patience is None else patience
         until = begin + max(LONGEST_CHANGE, patience)
         last, since = before, None
         while True:
@@ -460,7 +476,9 @@ class Player:
                 gone = aim and scene.again(aim, before.scene, view.scene) is None
                 if opened or gone or changes and rest > (ARRIVED if aim else SOON):
                     return changes
-                if now - begin > patience and not changes:
+                # What was seen right after the key says nothing yet, however long it has taken to read that.
+                late = view.taken - begin > patience / 2
+                if late and now - begin > patience and not changes:
                     return []
             if now > until:
                 return self.changes(before, view, part)
@@ -493,6 +511,7 @@ class Player:
         parts = []
         if turn == 1:
             parts.append(f"战绩：\n{companion.journal.situation(now)}")
+            parts.append(self.surroundings())
         if self.history:
             done = "\n".join(self.history[-control.LONGEST_HISTORY :])
             parts.append(f"前面几轮已经做完的：\n{done}")
@@ -632,8 +651,8 @@ class Player:
     async def do(self, action: Action, listed: Scene) -> tuple[str, list[str] | None]:
         """Does an action, and looks at what came of it.
 
-        Gives both in words, by the names of the things, because their numbers change. There is no list of changes if the
-        action is not meant to change anything.
+        Gives both in words, by the names of the things, because their numbers change. There is no list of changes if
+        the action is not meant to change anything.
         """
         name, args, before = action.name, action.args, self.view
         if name == "click" and (place := self.out_of_sight(action, listed)):
@@ -765,7 +784,8 @@ class Player:
                 if not lines:
                     # What it said about the last cell is gone, so the next one can be told the same.
                     last = ()
-                if lines != last or time.perf_counter() - begin > DESCRIBED:
+                late = tries and time.perf_counter() - begin > DESCRIBED
+                if lines != last or late:
                     break
             last, name = lines, scene.item_name(lines)
             if name and thing.part == BAG:
@@ -838,14 +858,15 @@ class Player:
 
     def out_of_sight(self, action: Action, listed: Scene) -> str:
         """The stash or Faustus, if the model wants to click on one of them and it is not in the list."""
-        from companion.navigation import NAMES, SPOKEN, Navigator, find
+        from companion.navigation import NAMES, SPOKEN, find
+        from companion.wander import Wanderer
 
         goal = NAMES.get(letters(NUMBERS.sub("", action.args)), "")
         if goal not in (landmarks.STASH, landmarks.FAUSTUS) or action.modifiers:
             return ""
         if find(goal, listed) or find(goal, self.view.scene):
             return ""
-        if not Navigator(self).at_home:
+        if not Wanderer(self).at_home:
             # The way can cost a portal, so the model has to say it.
             raise ValueError(
                 f"清单里没有{SPOKEN[goal]}。要走过去就写 goto {SPOKEN[goal]}"
@@ -854,10 +875,10 @@ class Player:
 
     async def go(self, place: str) -> str:
         """Goes to one of the places that the program finds by itself. Gives its name."""
-        # The navigator is built on this module.
-        from companion.navigation import Navigator
+        # The wanderer is built on this module.
+        from companion.wander import Wanderer
 
-        return await Navigator(self).go(place)
+        return await Wanderer(self).go(place)
 
     def taken(self, at: Point) -> bool:
         """Whether something with a name stands at a place in the world."""
@@ -919,8 +940,8 @@ class Player:
         return f"wait {seconds:g}"
 
     async def appear(self, words: str) -> list[Thing]:
-        """What some words are written on, as soon as they can be read. Empty if they do not come up, or if they are only
-        the title of a window."""
+        """What some words are written on, as soon as they can be read. Empty if they do not come up, or if they are
+        only the title of a window."""
         english = re.search("[A-Za-z]", words)
         until = time.perf_counter() + (LONGEST_WAIT if english else ALL_AT_ONCE)
         while not (found := self.view.scene.find(words)):
@@ -1008,8 +1029,8 @@ class Player:
         raise ValueError(f"#{number} 是「{thing.text}」，不是「{name}」")
 
     async def find(self, aim: Aim, listed: Scene) -> tuple[str, Point]:
-        """The name of something, and where it is now. It can have moved since the model has seen the list, and words can
-        still have to come up."""
+        """The name of something, and where it is now. It can have moved since the model has seen the list, and words
+        can still have to come up."""
         if aim.at is not None:
             return aim.name, aim.at
         if aim.thing is not None:

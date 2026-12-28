@@ -397,7 +397,7 @@ def _copied(window: int, frame: Frame) -> Image.Image | None:
         until = time.monotonic() + FIRST_SECONDS
         pixels = camera.grab(region, new_frame_only=False)
         while pixels is None and time.monotonic() < until:
-            # That is only so before the first one. Later there is always the last one.
+            # Nothing has changed since the last one, and that was of another part of the window.
             time.sleep(0.005)
             pixels = camera.grab(region, new_frame_only=False)
     except Exception:
@@ -418,10 +418,11 @@ def _black(image: Image.Image) -> bool:
 way = ""
 
 
-def _grab(window: int, frame: Frame) -> Image.Image:
+def _grab(window: int, frame: Frame, patience: float = BLACK_SECONDS) -> Image.Image:
+    """What is to be seen there. If that is black, it is tried again for so many seconds."""
     global way
     left, top, width, height = map(round, frame)
-    until = time.monotonic() + BLACK_SECONDS
+    until = time.monotonic() + patience
     while True:
         image, way = _copied(window, frame), "显卡"
         if image is None or _black(image):
@@ -440,16 +441,33 @@ def capture(pid: int, cursor: bool = True) -> Picture:
     The cursor can be left out, because it hides what is below it.
     """
     window, frame = largest_window(pid)
-    left, top, width, height = frame
-    at = wintypes.POINT()
-    user32.GetCursorPos(ctypes.byref(at))
+    pointer = _pointer(frame)
     image = _thread.submit(_grab, window, frame).result(timeout=CAPTURE_SECONDS)
     if cursor:
         # The pointer is no part of what the graphics card shows.
-        x, y = at.x - left, at.y - top
+        x, y = pointer[0] * frame[2], pointer[1] * frame[3]
         arrow = [(x + across, y + down) for across, down in ARROW]
         ImageDraw.Draw(image).polygon(arrow, "white", "black")
     output = io.BytesIO()
     image.save(output, "JPEG", quality=JPEG_QUALITY)
-    pointer = (at.x - left) / width, (at.y - top) / height
     return Picture(output.getvalue(), pointer, frame)
+
+
+def corner(pid: int, share: float) -> tuple[Image.Image, tuple[float, float]]:
+    """The square in the upper right corner of the app's window, so many heights of the window wide, and where the
+    pointer is in the window. Nothing else is copied, so this can be done many times a second. A black one is not waited
+    for."""
+    window, frame = largest_window(pid)
+    left, top, width, height = frame
+    side = round(height * share)
+    square = left + width - side, top, side, side
+    image = _thread.submit(_grab, window, square, 0).result(timeout=CAPTURE_SECONDS)
+    return image, _pointer(frame)
+
+
+def _pointer(frame: Frame) -> tuple[float, float]:
+    """Where the pointer is in the game's picture, from 0 to 1."""
+    at = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(at))
+    left, top, width, height = frame
+    return (at.x - left) / width, (at.y - top) / height

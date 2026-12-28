@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -13,13 +12,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import control, navigation, play
+from companion import navigation, play
 from companion.answer import Exchange
 from companion.app import Companion
 from companion.journal import Journal, Question
 from gateway.config import Settings
 from PIL import Image
-from tests.hideout import GAME, Hideout, Item, eyes
+from tests.hideout import GAME, Hideout, Item, eyes, plugged_in
 
 pytest.importorskip("numpy")
 
@@ -27,36 +26,7 @@ pytest.importorskip("numpy")
 @pytest.fixture
 def drawn(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Hideout:
     """The stand-in, whose pictures have to be read."""
-    game = Hideout()
-    monkeypatch.setattr(control, "WINDOWS", False)
-    monkeypatch.setitem(sys.modules, "Quartz", game)
-    monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
-    monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
-    monkeypatch.setattr("companion.places.FILE", tmp_path / "places.json")
-    monkeypatch.setattr(play, "ROUNDS", tmp_path / "rounds.jsonl")
-    # The stand-in answers at once, so nobody has to wait as long as for the game.
-    for name, seconds in {
-        "PATIENCE": 0.5,
-        "ARRIVED": 0.25,
-        "LONGEST_WAIT": 1.5,
-        "ALL_AT_ONCE": 0.3,
-        "SOON": 0.1,
-        "QUICK": 0.2,
-        "DESCRIBED": 0.02,
-        "LOOK_FOR_IT": 0.02,
-    }.items():
-        monkeypatch.setattr(play, name, seconds)
-    for name, seconds in {
-        "LABEL_DELAY": 0.06,
-        "STEP_DELAY": 0.12,
-        "EXPLAINED": 0.3,
-        "PORTAL_WAIT": 0.5,
-        "LOAD_WAIT": 2.0,
-    }.items():
-        monkeypatch.setattr(navigation, name, seconds)
-    monkeypatch.setattr(control, "HOVER_S", 0.01)
-    monkeypatch.setattr(control, "HOLD_S", 0.01)
-    return game
+    return plugged_in(Hideout(), monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -118,6 +88,7 @@ def request(
     steps: int = 6,
     area: str = "",
     model: str = "deepseek-ai/DeepSeek-V4.1-Flash",
+    before: Callable[[Companion], None] = lambda companion: None,
 ) -> Played:
     """Plays the replies of the model, one for each round. A reply can be worked out from what the model is told."""
     played = Played(asked=[], speaker=Speaker())
@@ -149,6 +120,7 @@ def request(
             game.journal = companion.journal
             played.question = Question(datetime.now())
             played.companion = companion
+            before(companion)
             look = asyncio.create_task(companion.look(GAME[0]))
             await companion.answer(
                 played.question, [], look, time.perf_counter(), GAME[0], wish
@@ -484,7 +456,7 @@ def test_a_place_far_away_is_reached_on_foot(game: Hideout) -> None:
             return pick("click", "WAYPOINT")(text)
         return "# 传送点在右上\nwalk 右上\nwalk 右上"
 
-    request(game, "去传送点", onward, onward, onward, "done 到了。")
+    request(game, "点一下远处的传送点", onward, onward, onward, "done 到了。")
     assert game.done[-1] == "WAYPOINT"
     assert game.done[0] == "ground"
 

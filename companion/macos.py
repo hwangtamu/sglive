@@ -7,6 +7,7 @@ gateway/macos_input.py can, so the event tap and the capture follow their code b
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import subprocess
 import threading
@@ -20,6 +21,7 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 from companion.keys import Key
+from PIL import Image
 
 CAPTURE_SECONDS = 3
 JPEG_QUALITY = 0.92
@@ -239,3 +241,13 @@ def capture(pid: int, cursor: bool = True) -> Picture:
             raise RuntimeError("截图失败：不能编码")
         pointer = (x - left) / width, (y - top) / height
         return Picture(bytes(output), pointer, frame)
+
+
+def corner(pid: int, share: float) -> tuple[Image.Image, tuple[float, float]]:
+    """The square in the upper right corner of the app's window, so many heights of the window wide, and where the
+    pointer is in the window."""
+    picture = capture(pid, False)
+    with Image.open(io.BytesIO(picture.jpeg)) as image:
+        side = round(image.height * share)
+        square = image.crop((image.width - side, 0, image.width, side)).convert("RGB")
+    return square, picture.pointer

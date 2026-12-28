@@ -106,6 +106,20 @@ def test_input_goes_to_windows(sent: list[tuple]) -> None:
     assert sent[-2:] == [("wheel", 3), ("wheel", -1)]
 
 
+def test_the_button_stays_down_while_the_character_is_led(sent: list[tuple]) -> None:
+    asyncio.run(control.hold_button(30, 40))
+    control.lead_to(35, 40)
+    control.lead_to(40, 45)
+    control.let_go(40, 45)
+    assert [event[1:4] for event in sent] == [
+        ("Moved", 30, 40),
+        ("Down", 30, 40),
+        ("Dragged", 35, 40),
+        ("Dragged", 40, 45),
+        ("Up", 40, 45),
+    ]
+
+
 # ---- The game's log
 
 

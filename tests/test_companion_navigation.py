@@ -169,7 +169,7 @@ def test_the_model_clicks_on_a_stash_that_is_not_in_the_list(game: Hideout) -> N
 
 def test_the_model_can_only_go_to_places_the_program_knows(game: Hideout) -> None:
     played = request(game, "去公会仓库", "goto 公会仓库", "点不到。", area=HOME)
-    assert "goto 只能去" in played.text(1) and not game.done
+    assert "goto 去不了「公会仓库」" in played.text(1) and not game.done
     # Without the log nobody knows whether this is the hideout already.
     played = request(game, "回家看看背包", "goto 藏身处", "不行。")
     assert "type /hideout" in played.text(1) and not game.events
@@ -400,3 +400,13 @@ def test_the_game_says_no(said: str) -> None:
 )
 def test_only_the_own_hideout_is_home(words: str, home: bool) -> None:
     assert bool(navigation.HOME.fullmatch(words)) == home
+
+
+@pytest.mark.parametrize("above", [0.0, places.ABOVE_GROUND])
+def test_a_place_in_the_window_and_one_on_the_ground_are_the_same(above: float) -> None:
+    for at in ((0.5, 0.5), (0.1, 0.3), (0.85, 0.7), (0.4, 0.15)):
+        way = places.ground(at, 16 / 9, above)
+        assert places.window(way, 16 / 9, above) == pytest.approx(at)
+    # What is farther up is farther away than it looks.
+    up, down = (places.ground((0.5, y), 16 / 9, 0)[1] for y in (0.2, 0.8))
+    assert -up > down > 0

@@ -18,15 +18,16 @@ import httpx
 from companion import (
     arbitrage,
     atlas,
+    chart,
     control,
     landmarks,
     looks,
-    navigation,
     ocr,
     panels,
     places,
     stow,
     trade,
+    wander,
 )
 from companion.answer import (
     READ_ONLY_RULE,
@@ -140,6 +141,8 @@ class Companion:
         self.stower = stow.Stower(self.trader, speaker.show, note)
         # Where the stash and Faustus are, as the small map tells.
         self.places = places.Places()
+        # The chart of the last walk through unknown land, and in which area that was.
+        self.charted: tuple[tuple[str, str], chart.Chart] | None = None
         self.looks = Looks()
         # Whether the text on the screen can be read here. The model then chooses from a list, and needs no picture.
         self.reads = False
@@ -461,7 +464,7 @@ class Companion:
             raise trade.Trouble(stow.NO_STASH if stash else trade.NOT_FOUND)
         player = Player(self, "", looked[2], process, note)
         try:
-            await navigation.Navigator(player).reach(goal, force=True)
+            await wander.Wanderer(player).reach(goal, force=True)
         except Stopped as error:
             raise trade.Trouble(str(error)) from error
 
@@ -479,7 +482,7 @@ class Companion:
         if self.reads:
             player = Player(self, question.question, picture, process, note)
             try:
-                said = await navigation.Navigator(player).answer(question.question)
+                said = await wander.Wanderer(player).answer(question.question)
                 said = said or await player.play(now)
             except Stopped as error:
                 said = str(error)

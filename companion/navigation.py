@@ -87,6 +87,10 @@ IN_VIEW, MOST_DOUBTS = 0.3, 2
 FAR_AWAY = 1.0
 
 
+class NoPortal(Stopped):
+    """There is no way back from here but on foot."""
+
+
 def requested(text: str) -> bool:
     return bool(
         SAYS_STASH.search(text) and GO.search(text) and not EXCLUDE.search(text)
@@ -283,7 +287,9 @@ class Navigator:
         spoken = sorted(landmarks.NAMES, key=len, reverse=True)
         goal = next((landmarks.NAMES[name] for name in spoken if name in called), "")
         if goal not in (STASH, FAUSTUS):
-            raise ValueError("goto 只能去藏身处、仓库、浮士德，别的地方用 walk")
+            raise ValueError(
+                f"goto 去不了「{place}」，只能去藏身处、仓库、浮士德、城镇、传送点、出口和写英文名的剧情区域。别的地方用 walk"
+            )
         await self.reach(goal, force=True)
         return SPOKEN[goal]
 
@@ -356,9 +362,7 @@ class Navigator:
             # What costs nothing does not work here.
             if TOWN.match(self.area):
                 raise Stopped("游戏不让从这里回藏身处。")
-            await self.use_scroll(self.area)
-            if not await self.by_name(PORTAL_WAIT):
-                raise Stopped("没认出回城传送门，不再使用卷轴。")
+            await self.by_scroll()
         if not self.at_home and not await self.by_command():
             raise Stopped("到城镇了，但是游戏不让从这里回藏身处。")
         return True
@@ -384,6 +388,12 @@ class Navigator:
             return False
         raise Stopped("没能确认进入藏身处，已停止。")
 
+    async def by_scroll(self) -> None:
+        """Opens a portal with a scroll, and takes it."""
+        await self.use_scroll(self.area)
+        if not await self.by_name(PORTAL_WAIT):
+            raise Stopped("没认出回城传送门，不再使用卷轴。")
+
     async def by_name(self, seconds: float = 0) -> bool:
         """Takes a waypoint or a portal whose name can be read. False if there is none. `seconds` is how long a portal
         that was just opened has to appear."""
@@ -403,7 +413,7 @@ class Navigator:
             if not target:
                 if why:
                     p.note(f"游戏不让走：{why}")
-                    raise Stopped(
+                    raise NoPortal(
                         "这里不能开回城传送门。走到看得见传送点（WAYPOINT）的地方再叫我。"
                     )
                 return False
@@ -416,13 +426,17 @@ class Navigator:
             if on_foot:
                 # Without the names nobody could tell that the character is still on the way.
                 await p.settle(p.view, aim=target)
-        if on_foot:
+        await self.leave(origin, on_foot)
+        return True
+
+    async def leave(self, origin: str, by_waypoint: bool) -> None:
+        """What comes after the click on a portal, or on a waypoint that has opened the map of the world."""
+        if by_waypoint:
             await self.travel()
         if not await self.arrive(
             lambda: self.area != origin and bool(TOWN.match(self.area))
         ):
             raise Stopped("还没确认到达城镇或藏身处，已停止。")
-        return True
 
     async def travel(self) -> None:
         """Chooses the own hideout on the map that the waypoint has opened."""
@@ -447,10 +461,12 @@ class Navigator:
                     return
         raise Stopped("世界地图上没找到自己的藏身处。")
 
-    async def arrive(self, there: Callable[[], bool]) -> bool:
+    async def arrive(
+        self, there: Callable[[], bool], seconds: float | None = None
+    ) -> bool:
         """Waits until the log says that the character is there and the game shows it. False if it does not let the
         character go, or takes too long."""
-        p, until = self.p, time.monotonic() + LOAD_WAIT
+        p, until = self.p, time.monotonic() + (seconds or LOAD_WAIT)
         while time.monotonic() < until:
             await asyncio.sleep(LABEL_DELAY)
             p.in_front()
@@ -490,7 +506,7 @@ class Navigator:
         else:
             p.in_front()
             await p.press("i")
-            raise Stopped("没看到回城传送门，也没在背包里认出回城卷轴。")
+            raise NoPortal("没看到回城传送门，也没在背包里认出回城卷轴。")
         p.in_front()
         await p.press("i")
 
