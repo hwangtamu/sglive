@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import control, play
+from companion import control, navigation, play
 from companion.app import Companion
 from companion.journal import Journal, Question
 from gateway.config import Settings
@@ -27,6 +27,7 @@ pytest.importorskip("numpy")
 def drawn(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Hideout:
     """The stand-in, whose pictures have to be read."""
     game = Hideout()
+    monkeypatch.setattr(control, "WINDOWS", False)
     monkeypatch.setitem(sys.modules, "Quartz", game)
     monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
@@ -104,6 +105,7 @@ def request(
     wish: str,
     *replies: Reply,
     steps: int = 6,
+    area: str = "",
     model: str = "deepseek-ai/DeepSeek-V4.1-Flash",
 ) -> Played:
     """Plays the replies of the model, one for each round. A reply can be worked out from what the model is told."""
@@ -132,6 +134,8 @@ def request(
                 settings, Journal(":memory:"), http, game, played.speaker, None
             )
             companion.reads = True
+            companion.journal.state.area_id = area
+            game.journal = companion.journal
             played.question = Question(datetime.now())
             played.companion = companion
             look = asyncio.create_task(companion.look(GAME[0]))
@@ -591,3 +595,218 @@ def test_the_whole_way_with_the_model_that_reads(drawn: Hideout) -> None:
     assert played.said == "放好了。"
     assert [item.name for item in drawn.pages["Dump"]] == ["Divine Orb"]
     assert "Stranger" not in "".join(played.text(turn) for turn in range(4))
+
+
+def test_search_offscreen_stash(game: Hideout) -> None:
+    game.things["STASH"] = (-1040, -120)
+    played = request(game, "打开仓库", "done 打开了。", area="HideoutCoastal")
+    assert game.done == ["ground", "STASH"]
+    assert game.stash_open and not game.held
+    assert "仓库已打开" in played.said and not played.asked
+
+
+def test_search_stops_when_stash_is_missing(game: Hideout) -> None:
+    del game.things["STASH"]
+    game.speed = 0
+    played = request(game, "open my stash", area="HideoutCoastal", steps=2)
+    assert game.done == ["ground", "ground"] and not game.held
+    assert "没找到" in played.said and not played.asked
+    assert game.events and not game.sent
+
+
+def field(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
+    game.things = {"ROCK": (-200, -200)}
+    game.bag = {0: Item("Scroll of Wisdom"), 1: Item("Portal Scroll")}
+    post, click = game.CGEventPost, game.click
+
+    def event(tap, message):
+        post(tap, message)
+        if message["kind"] == "RightMouseUp":
+            assert game.bag_open and game.cell() == 1
+            del game.bag[1]
+            game.things["COASTAL HIDEOUT"] = (100, -80)
+
+    def enter(ctrl):
+        if game.target() == "COASTAL HIDEOUT":
+            game.done.append("portal")
+            game.things = {"STASH": (-1040, -120), "GUILD STASH": (120, -80)}
+            game.journal.state.area_id = "HideoutCoastal"
+        else:
+            click(ctrl)
+
+    monkeypatch.setattr(game, "CGEventPost", event)
+    monkeypatch.setattr(game, "click", enter)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_return_from_map_and_walk_to_stash(
+    game: Hideout, monkeypatch, existing
+) -> None:
+    field(game, monkeypatch)
+    game.names_shown = False
+    if existing:
+        game.things["COASTAL HIDEOUT"] = (100, -80)
+    played = request(game, "go to the stash", "done 已经打开。", area="MapWorldsPit")
+    assert game.done == ["portal", "ground", "STASH"], played.said
+    assert game.stash_open and not game.held and not game.sent
+    assert (1 in game.bag) == existing
+
+
+def test_no_scroll_does_not_walk_in_a_map(game: Hideout, monkeypatch) -> None:
+    field(game, monkeypatch)
+    del game.bag[1]
+    played = request(game, "打开仓库", area="1_2_3")
+    assert "回城卷轴" in played.said
+    assert not game.done and not game.bag_open and not played.asked
+
+
+def test_never_spend_a_second_scroll(game: Hideout, monkeypatch) -> None:
+    game.things = {"ROCK": (-200, -200)}
+    game.bag = {0: Item("Portal Scroll", 30), 1: Item("Portal Scroll")}
+    monkeypatch.setattr(navigation, "PORTAL_WAIT", 0.1)
+    played = request(game, "打开仓库", area="MapWorldsPit")
+    assert "不再使用卷轴" in played.said and not game.held
+    assert sum(e["kind"] == "RightMouseUp" for e in game.events) == 1
+    assert not game.done and not played.asked
+
+
+def test_stower_uses_same_search_when_nearby_stash_is_missing(
+    game: Hideout, monkeypatch
+) -> None:
+    played = request(game, "附近有什么", "有个仓库。", area="HideoutCoastal")
+    game.things["STASH"] = (-1040, -120)
+    player = played.companion
+    player.trader.attach(GAME[0])
+
+    async def yes(*args):
+        return True
+
+    async def no(*args):
+        return False
+
+    monkeypatch.setattr(player.trader, "is_open", yes)
+    monkeypatch.setattr("companion.stow.Desk.leave", yes)
+    monkeypatch.setattr("companion.stow.Desk.open_stash", no)
+    asyncio.run(player.stower.reach())
+    assert game.done == ["ground", "STASH"] and game.stash_open
+
+
+def test_minimap_points_right_and_a_tab_request_continues(
+    game: Hideout, monkeypatch
+) -> None:
+    game.things["STASH"] = (1320, -120)
+    draw = game.draw
+
+    def minimap(cursor):
+        jpeg, words = draw(cursor)
+        words.append(play.Word("Stash", 1650, 130, 1690, 150))
+        return jpeg, words
+
+    monkeypatch.setattr(game, "draw", minimap)
+    played = request(
+        game, "把仓库换到通货那一页", 'click "Currency"', "done 好了。", area="HideoutCoastal"
+    )
+    assert game.done == ["ground", "ground", "STASH", "Currency"]
+    assert "已走到个人仓库" in played.text(0)
+
+
+def test_detour_after_a_blocked_click(game: Hideout) -> None:
+    game.things["STASH"] = (0, -550)
+    game.deaf = 1
+    played = request(game, "find my stash", area="HideoutCoastal", steps=2)
+    assert game.stash_open and not game.held, played.said
+    assert game.done == ["ground", "STASH"]
+
+
+def test_stop_if_the_portal_never_loads(game: Hideout, monkeypatch) -> None:
+    game.things = {"LIONEYE'S WATCH": (100, -80)}
+    monkeypatch.setattr(navigation, "LOAD_WAIT", 0.1)
+    played = request(game, "打开仓库", area="1_1_2")
+    assert "还没确认" in played.said and not game.held
+    assert game.done == ["LIONEYE'S WATCH"]
+
+
+def test_stop_when_game_loses_focus_on_the_way(game: Hideout, monkeypatch) -> None:
+    game.things["STASH"] = (-1040, -120)
+    click = game.click
+
+    def switch(ctrl):
+        click(ctrl)
+        game.front = (1, "another app")
+
+    monkeypatch.setattr(game, "click", switch)
+    played = request(game, "打开仓库", area="HideoutCoastal")
+    assert game.done == ["ground"] and not game.held and "前台" in played.said
+
+
+@pytest.mark.parametrize(
+    "wish",
+    [
+        "去公会仓库",
+        "不要打开仓库",
+        "is my stash open?",
+        "where is the stash?",
+        "怎么去仓库",
+    ],
+)
+def test_only_explicit_personal_stash_requests_navigate(wish) -> None:
+    assert not navigation.requested(wish)
+
+
+def test_coast_to_town_to_hideout_in_one_request(game: Hideout, monkeypatch) -> None:
+    field(game, monkeypatch)
+    post, press = game.CGEventPost, game.press
+
+    def event(tap, message):
+        post(tap, message)
+        if message["kind"] == "RightMouseUp":
+            game.things = {"LIONEYE'S WATCH": (100, -80)}
+
+    def enter(ctrl):
+        if game.target() == "LIONEYE'S WATCH":
+            game.done.append("portal")
+            game.things = {"WICKERMAN": (100, -200)}
+            game.journal.state.area_id = "1_1_town"
+        else:
+            Hideout.click(game, ctrl)
+
+    def key(name):
+        press(name)
+        if game.sent and game.journal.state.area_id == "1_1_town":
+            game.journal.state.area_id = "HideoutShapersRealm"
+            game.things = {"STASH": (-250, -80)}
+
+    monkeypatch.setattr(game, "CGEventPost", event)
+    monkeypatch.setattr(game, "click", enter)
+    monkeypatch.setattr(game, "press", key)
+    played = request(game, "打开仓库", area="1_1_2")
+    assert game.sent == ["/hideout"] and game.done == ["portal", "STASH"], played.said
+    assert game.stash_open and not game.held and not played.asked
+
+
+def test_inventory_opening_after_movement_prevents_next_click(game: Hideout, monkeypatch) -> None:
+    del game.things["STASH"]
+    settle = play.Player.settle
+
+    async def delayed_panel(player, *args, **kwargs):
+        changes = await settle(player, *args, **kwargs)
+        game.soon(lambda: setattr(game, "bag_open", True))
+        return changes
+
+    monkeypatch.setattr(play.Player, "settle", delayed_panel)
+    played = request(game, "打开仓库", area="HideoutShapersRealm")
+    assert game.done == ["ground"] and not game.held and "窗口" in played.said
+
+
+def test_minimap_prefers_cluster_over_isolated_arrow() -> None:
+    import numpy as np
+
+    inset = np.zeros((390, 390, 3), dtype=np.uint8)
+    inset[50:60, 50:60] = (255, 195, 60)
+    assert not navigation.chest_direction(inset)
+    shifted = inset.copy()
+    shifted[315:335, 330:348] = (255, 195, 60)
+    assert navigation.chest_direction(shifted) == "右下"
+    assert not navigation.map_shifted(inset, shifted)
+    shifted[210:280, 110:170] = (70, 80, 105)
+    assert navigation.map_shifted(inset, shifted)

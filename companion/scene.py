@@ -722,7 +722,14 @@ def covered(scene: Scene) -> bool:
 
 
 def _windows(scene: Scene) -> tuple[bool, ...]:
-    small = sum(t.part == MIDDLE and not capital(t.text) for t in scene.things)
+    # A mercenary's name and rank float together anywhere in the world.
+    # A conversation has choices besides the name.
+    lines = [t for t in scene.things if t.part == MIDDLE and not capital(t.text)]
+    names = [t.at for t in lines if re.search(r",\s*the\s", t.text, re.IGNORECASE)]
+    small = sum(
+        not any(abs(t.at[0] - x) < 0.015 and 0 <= t.at[1] - y < 0.046 for x, y in names)
+        for t in lines
+    )
     return (
         bool(scene.left),
         bool(scene.wide),

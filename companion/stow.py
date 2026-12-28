@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import io
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import NamedTuple
 
 from companion import control, exchange, ocr, wishes
@@ -191,8 +191,10 @@ class Stower:
         trader: Trader,
         show: Callable[[str], None],
         note: Callable[[str], None],
+        find_stash: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.trader, self.show, self.note = trader, show, note
+        self.find_stash = find_stash
         # Where the last description stood, and whether one was seen at all.
         self.where, self.seen = ABOVE, False
 
@@ -277,7 +279,9 @@ class Stower:
                 if bag and bag.bag_free:
                     await trader.put_down(bag)
         if not await desk.open_stash():
-            raise Trouble(NO_STASH)
+            if self.find_stash is None:
+                raise Trouble(NO_STASH)
+            await self.find_stash()
 
     async def described(self, cell: Point) -> Tip | None:
         """What the game says about the item in a cell."""

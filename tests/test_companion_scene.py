@@ -62,6 +62,17 @@ def names(found: scene.Scene, part: str = MIDDLE) -> list[str]:
     return [thing.text for thing in found.things if thing.part == part]
 
 
+def test_mercenary_names_and_ranks_are_not_a_dialog() -> None:
+    labels = [
+        word("Draykul, the Vain", 720, 173),
+        word("Combatant", 720, 220),
+        word("Lorakna, the Eighth", 480, 310),
+        word("Kineticist", 480, 357),
+    ]
+    assert not scene.covered(seen(*labels))
+    assert scene.covered(seen(*labels, word("Sell Items", 1280, 400), word("Goodbye", 1280, 440)))
+
+
 def test_the_names_in_the_world_are_listed_from_the_top() -> None:
     found = seen(*HIDEOUT)
     assert names(found) == ["GUILD STASH", "STASH", "MAP DEVICE"]

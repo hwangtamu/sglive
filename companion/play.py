@@ -195,7 +195,7 @@ class Player:
         """Goes on until the model answers. Gives the answer."""
         try:
             control.letters_only()
-            self.view = await self.look()
+            self.view = self.view or await self.look()
             this = control.THIS_ONE.search(self.wish)
             if this and not self.view.scene.told:
                 self.view = await self.see(self.first)
@@ -398,7 +398,7 @@ class Player:
             await asyncio.sleep(BETWEEN_LOOKS)
             view = await self.look()
             now = time.perf_counter()
-            loading = before.scene.things and not view.scene.things
+            loading = before.scene.things and not (view.scene.things or view.scene.state)
             if scene.still(last.scene, view.scene) and not loading:
                 since = since or last.taken
             else:
@@ -659,6 +659,7 @@ class Player:
                 # Not every name can be clicked. The thing itself is below it.
                 below = now.at[0], now.at[1] + BODY
                 if self.view.scene.number(below) is None:
+                    self.in_front()
                     await self.press_button(action, below)
                     changes = await self.settle(before, aim=world)
         several = f" 等 {len(names)} 个" if len(names) > 4 else ""
@@ -736,7 +737,7 @@ class Player:
         changes = await self.settle(before, QUICK, part=self.side(at))
         return f"{notches} {where}".strip(), changes
 
-    async def walk(self, args: str) -> str:
+    async def walk(self, args: str, *, avoid_targets: bool = False) -> str:
         """Clicks on the ground in one of eight directions from the character, and on no name that stands there."""
         way = max(
             (way for way in DIRECTIONS if way in args or way[::-1] in args),
@@ -756,6 +757,9 @@ class Player:
             )
             if not self.taken(at):
                 break
+        else:
+            if avoid_targets:
+                raise ValueError("这个方向没有能安全点击的空地")
         await control.click_at(
             *self.on_screen(at), right=False, double=False, modifiers=(), flags=0
         )

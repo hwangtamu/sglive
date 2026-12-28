@@ -167,14 +167,16 @@ async def run(settings: Settings, wishes: Sequence[str] = ()) -> None:
         )
         companion.show(f"副驾驶就绪。按一下 {key.label} 打字告诉我要做什么。")
         try:
-            for wish in wishes:
-                companion.write(wish)
-                await asyncio.gather(companion.question, return_exceptions=True)
-            if wishes:
-                return
             async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(companion.follow_log())
-                tasks.create_task(companion.injected())
+                following = tasks.create_task(companion.follow_log())
+                if wishes:
+                    # A portal can change the area during a command-line request too.
+                    for wish in wishes:
+                        companion.write(wish)
+                        await asyncio.gather(companion.question, return_exceptions=True)
+                    following.cancel()
+                else:
+                    tasks.create_task(companion.injected())
         finally:
             listener.stop()
             speaker.stop()

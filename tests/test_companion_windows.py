@@ -17,6 +17,7 @@ from companion import app, control, landmarks, log, looks, ocr, play, windows_in
 from companion.control import KEY_CODES, MODIFIERS
 from gateway.config import Settings
 from tests.hideout import GAME, Hideout, eyes
+from tests.poe_log import GameLog
 
 pytest.importorskip("numpy")
 
@@ -161,6 +162,16 @@ class Desk(Hideout):
 
     EXCLUSIVE = "exclusive"
 
+    def without_input_method(self) -> None:
+        pass
+
+    def send_key(self, code: int, down: bool) -> None:
+        self.CGEventPost("", self.CGEventCreateKeyboardEvent(None, code, down))
+
+    def mouse(self, step: str, x: float, y: float, right: bool) -> None:
+        side = "Right" if right else "Left"
+        self.CGEventPost("", {"kind": side + "Mouse" + step, "at": (x, y)})
+
     def __init__(self) -> None:
         super().__init__()
         self.alone, self.reachable, self.why = True, True, ""
@@ -247,7 +258,14 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[World]:
         monkeypatch.setattr(companion, name, module, raising=False)
     monkeypatch.delitem(sys.modules, "companion.typed", raising=False)
     world.typed = importlib.import_module("companion.typed")
-    monkeypatch.setitem(sys.modules, "Quartz", desk)
+    monkeypatch.setattr(world.typed, "listen", lambda write: None)
+    monkeypatch.setattr(control, "WINDOWS", True)
+    inputs = SimpleNamespace(
+        key=desk.send_key,
+        mouse=desk.mouse,
+        without_input_method=desk.without_input_method,
+    )
+    monkeypatch.setattr(control, "_windows", lambda: inputs)
     eyes(desk, monkeypatch)
     monkeypatch.setattr(ocr, "ready", lambda: True)
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
@@ -396,6 +414,29 @@ def test_one_wish_is_done_from_the_command_line(world: World) -> None:
     world.reply = opens_the_stash
     asyncio.run(world.typed.run(world.settings, ["打开仓库"]))
     assert world.desk.stash_open and world.box.shown[-1] == "仓库打开了。"
+
+
+def test_command_line_follows_the_log_through_a_portal(
+    world: World, monkeypatch
+) -> None:
+    desk = world.desk
+    logbook = GameLog(Path(world.settings.companion_log))
+    logbook.enter("MapWorldsPit", 42)
+    desk.things = {"ELEGANT HIDEOUT": (100, -100)}
+    click = desk.click
+
+    def enter(ctrl):
+        if desk.target() == "ELEGANT HIDEOUT":
+            desk.done.append("portal")
+            logbook.hideout()
+            desk.things = {"STASH": (-1040, -100), "WAYPOINT": (100, -80)}
+        else:
+            click(ctrl)
+
+    monkeypatch.setattr(desk, "click", enter)
+    asyncio.run(world.typed.run(world.settings, ["打开仓库"]))
+    assert desk.done == ["portal", "ground", "STASH"]
+    assert desk.stash_open and not desk.held and not world.asked
 
 
 def test_there_is_only_one_companion(world: World) -> None:

@@ -21,6 +21,7 @@ from companion import (
     control,
     landmarks,
     looks,
+    navigation,
     ocr,
     panels,
     stow,
@@ -41,7 +42,7 @@ from companion.keys import KEYS
 from companion.log import find_log, log_of
 from companion.looks import Looks
 from companion.pictures import Shot, panel_unchanged, prepare, size_of
-from companion.play import Player
+from companion.play import Player, Stopped
 from companion.progress import Progress
 from companion.voice import (
     SILENT_RMS,
@@ -133,7 +134,7 @@ class Companion:
         self.adviser = Adviser(http, settings)
         self.trader = trade.Trader(desktop, self.consult, speaker.show, note)
         self.arbitrage = arbitrage.Arbitrage(self.trader, speaker.show, note)
-        self.stower = stow.Stower(self.trader, speaker.show, note)
+        self.stower = stow.Stower(self.trader, speaker.show, note, self.find_stash)
         self.looks = Looks()
         # Whether the text on the screen can be read here. The model then chooses from a list, and needs no picture.
         self.reads = False
@@ -378,7 +379,7 @@ class Companion:
             # A short answer such as "go on" is meant for what was talked about last.
             if said is not None:
                 self.trader.attentive = 0.0
-            else:
+            elif not navigation.requested(question.question):
                 said = await self.trader.answer(
                     question.question, process, self.begin_trade
                 )
@@ -443,6 +444,20 @@ class Companion:
         """What was talked about just now."""
         return [exchange for at, exchange in self.recent if now - at < RECENT_AGE]
 
+    async def find_stash(self) -> None:
+        """Fallback after the stower has put down any held item and tried nearby stashes."""
+        if not self.reads:
+            raise trade.Trouble(stow.NO_STASH)
+        process = self.trader.hands.process
+        looked = await self.look(process)
+        if looked is None:
+            raise trade.Trouble(stow.NO_STASH)
+        player = Player(self, "打开仓库", looked[2], process, note)
+        try:
+            await navigation.Navigator(player).reach(force=True)
+        except Stopped as error:
+            raise trade.Trouble(str(error)) from error
+
     async def control(
         self,
         question: Question,
@@ -456,7 +471,19 @@ class Companion:
         """Runs action lines and looks again, until the model answers or the step cap is reached."""
         if self.reads:
             player = Player(self, question.question, picture, process, note)
-            said = await player.play(now)
+            try:
+                reached = (
+                    navigation.requested(question.question)
+                    and await navigation.Navigator(player).reach()
+                )
+                if reached and navigation.ONLY_STASH.fullmatch(
+                    question.question.strip()
+                ):
+                    said = "个人仓库已打开。"
+                else:
+                    said = await player.play(now)
+            except Stopped as error:
+                said = str(error)
             await self.speak_answer(question, said, now, elapsed_ms)
             return
         # A line for each round: what the model meant to do, what was done, and what came of it.
