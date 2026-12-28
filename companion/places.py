@@ -37,13 +37,20 @@ HORIZON = 1.4
 FEWEST_NAMES, OFF = 2, 0.6
 
 
-def ground(at: Point, wide: float) -> Point:
+def ground(at: Point, wide: float, above: float = ABOVE_GROUND) -> Point:
     """How far it is from the character to the thing with a name at a place in the window, to the right and down. This
     and all other ways are given in heights of the window, as long as they are where the character stands.
     """
-    x, y = (at[0] - 0.5) * wide, at[1] + ABOVE_GROUND
+    x, y = (at[0] - 0.5) * wide, at[1] + above
     near = (0.5 + HORIZON) / (y + HORIZON)
     return x * near, (0.5 + HORIZON) * (1 - near)
+
+
+def window(way: Point, wide: float, above: float = 0.0) -> Point:
+    """The opposite: where the window shows a place on the ground that is so far to the right and down from the
+    character, or what is so far above that place."""
+    near = 1 - way[1] / (0.5 + HORIZON)
+    return 0.5 + way[0] / near / wide, (0.5 + HORIZON) / near - HORIZON - above
 
 
 def direction(way: Point) -> str:
