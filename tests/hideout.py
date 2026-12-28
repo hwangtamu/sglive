@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
-from companion import play, scene
+from companion import places, play, scene
 from companion.control import KEY_CODES
 from companion.ocr import Word
 from companion.tabs import Tab
@@ -41,6 +41,16 @@ COLUMN = 622, 701, 118.1, 21.25
 GROUNDS = "#c8c8c8", "#30057a", "#36470a", "#76090d", "#0c0a08"
 CROSSES = {"left": (586, 60), "right": (1695, 60)}
 GOLD, WHITE, GREY = "#c8a050", "#f0f0e8", "#8c8c84"
+# From the name of somebody who can be hired to the line below it, and how far the body reaches down from there.
+RANK, HIRED_BODY = 32, 174
+# The icons on the map that a waypoint opens stand below each other here. This is what the game says about each of them.
+ICONS = 573, {
+    223: "Click to travel to the Monastery of the Keepers",
+    298: "Click to travel to Kingsmarch",
+    375: "Click to travel to the Mine Encampment",
+    452: "Click to travel to the Aspirants' Plaza",
+    490: "Click to travel to your Hideout",
+}
 
 
 class Item(NamedTuple):
@@ -96,6 +106,17 @@ class Hideout:
         self.page = "Currency"
         self.bag: dict[int, Item] = {}
         self.talk: tuple[str, ...] = ()
+        # Who can be hired, by the places of their names, and whose window is open. The names can be hidden by others.
+        self.hirelings: dict[str, tuple[float, float]] = {}
+        self.hired, self.nameless = "", False
+        # Whose names the small map shows, by their places in the world.
+        self.people: dict[str, tuple[float, float]] = {}
+        # Whether the map of the world is open, since when the pointer rests, and what happens when the character has
+        # travelled home.
+        self.world_open, self.rests = False, 0.0
+        self.home: Callable[[], None] = lambda: None
+        # What the game refuses here, and says so in the chat.
+        self.refusals: dict[str, str] = {}
         # Where typed letters go, and what was typed into the search field and sent to the chat.
         self.focus, self.draft, self.searched = "", "", ""
         self.sent: list[str] = []
@@ -192,6 +213,7 @@ class Hideout:
         kind, code = event["kind"], event.get("code")
         if "at" in event:
             self.pointer = event["at"][0] - FRAME[0], event["at"][1] - FRAME[1]
+            self.rests = time.perf_counter()
             if kind == "LeftMouseUp":
                 self.click(LEFT_CTRL in self.held)
         elif "text" in event:
@@ -209,7 +231,9 @@ class Hideout:
         if key in ("enter", "return"):
             if self.focus == "chat":
                 self.sent.append(self.draft)
-                if self.draft == "/hideout":
+                if refused := self.refusals.get(self.draft):
+                    self.chat.append(refused)
+                elif self.draft == "/hideout":
                     self.soon(lambda: setattr(self, "place", (0.0, 0.0)))
                 self.focus = ""
             else:
@@ -220,8 +244,8 @@ class Hideout:
         elif key == "i":
             self.bag_open = not self.bag_open
         elif key == "space":
-            self.stash_open = self.bag_open = self.selling = False
-            self.talk = ()
+            self.stash_open = self.bag_open = self.selling = self.world_open = False
+            self.talk, self.hired = (), ""
 
     def click(self, ctrl: bool) -> None:
         if self.deaf:
@@ -255,6 +279,11 @@ class Hideout:
         elif name in self.things:
             place = self.things[name]
             self.walk((place[0], place[1] + BODY), NEAR, lambda: self.open(name))
+        elif name in self.hirelings:
+            self.walk(self.hirelings[name], NEAR, lambda: self.open(name))
+        elif name.endswith("your Hideout"):
+            self.world_open = False
+            self.soon(self.home)
         elif name == "ground":
             to = self.place[0] + x - CENTRE[0], self.place[1] + y - CENTRE[1]
             self.walk(to, 0, None)
@@ -264,6 +293,10 @@ class Hideout:
             self.stash, self.stash_open, self.bag_open = name, True, True
         elif name.startswith("KIRAC"):
             self.talk = ("Kirac, Commander of the Watch", "Sell Items", "Goodbye")
+        elif name == "WAYPOINT":
+            self.world_open = True
+        elif name in self.hirelings:
+            self.hired, self.bag_open = name, True
 
     def sell(self) -> None:
         self.selling = self.bag_open = True
@@ -285,6 +318,14 @@ class Hideout:
             return "search" if left < x < right and top < y < bottom else "stash"
         if self.selling and x < PANEL:
             return "window"
+        if self.world_open:
+            across, icons = ICONS
+            for down, said in icons.items():
+                if abs(x - across) < 15 and abs(y - down) < 15:
+                    return said
+            return "world"
+        if self.hired and 380 < x < 800:
+            return "somebody"
         for line, words in enumerate(self.talk):
             if abs(x - CENTRE[0]) < 120 and abs(y - 200 - 30 * line) < 14:
                 return words
@@ -294,6 +335,9 @@ class Hideout:
                 return name
             if name in self.things and abs(x - a) < 45 and abs(y - b - BODY) < 35:
                 return name
+            if name in self.hirelings and abs(x - a) < 45:
+                if 0 < y - b < RANK + HIRED_BODY:
+                    return name
         return "ground"
 
     def cell(self) -> int | None:
@@ -334,7 +378,11 @@ class Hideout:
         """The names in the world, and where they are on the screen."""
         here = {
             name: (CENTRE[0] + x - self.place[0], CENTRE[1] + y - self.place[1])
-            for name, (x, y) in {**self.things, **self.drops}.items()
+            for name, (x, y) in {
+                **self.things,
+                **self.drops,
+                **self.hirelings,
+            }.items()
         }
         return {
             name: (x, y)
@@ -355,6 +403,11 @@ class Hideout:
             pen.ellipse((x - 40, y + 40, x + 40, y + 100), "#4a4238")
         named = self.names_shown or LEFT_ALT in self.held
         for name, (x, y) in self.shown().items() if named else ():
+            if name in self.hirelings:
+                if not self.nameless:
+                    write(x, y, name)
+                    write(x, y + RANK, "Combatant")
+                continue
             half = font(17).getlength(name) / 2 + 6
             pen.rectangle((x - half, y - 13, x + half, y + 13), "black")
             write(x, y, name)
@@ -366,6 +419,20 @@ class Hideout:
             write(20, 620 + 20 * line, text, 14, GREY, "lm")
         write(20, 745, "Life 4,691/4,691", 14, anchor="lm")
         write(WIDTH - 230, 150, "Alva", 14)
+        for name, (x, y) in self.people.items():
+            # Everybody has an icon there, and the name stands above it.
+            across, down = (
+                HEIGHT * middle + (at - here) * places.SCALE
+                for middle, at, here in zip(
+                    (-places.CHARACTER[0], places.CHARACTER[1]),
+                    (x, y),
+                    self.place,
+                    strict=True,
+                )
+            )
+            x, y = WIDTH + across, down - HEIGHT * places.ABOVE_ICON
+            if WIDTH - 260 < x < WIDTH - 10 and 10 < y < 260:
+                write(x, y, name, 10)
         if self.stash_open:
             pen.rectangle((0, BAR, PANEL, 870), "#14120f")
             write(305, 90, self.stash, 22, GOLD)
@@ -384,6 +451,28 @@ class Hideout:
             write(305, 90, "SELL ITEMS", 22, GOLD)
             write(200, 800, "ACCEPT", 18, GOLD)
             write(400, 800, "CANCEL", 18, GOLD)
+        if self.world_open:
+            pen.rectangle((0, BAR, 616, 870), "#14120f")
+            write(308, 63, "WORLD", 22, GOLD)
+            across, icons = ICONS
+            for down in icons:
+                pen.ellipse((across - 12, down - 12, across + 12, down + 12), GOLD)
+            if time.perf_counter() - self.rests > self.delay:
+                if (said := self.target()) in icons.values():
+                    write(self.pointer[0], self.pointer[1] - 30, said, 15)
+        if self.hired:
+            pen.rectangle((380, BAR, 800, 870), "#14120f")
+            for x, y, text in (
+                (590, 60, self.hired),
+                (480, 90, "Combatant"),
+                (590, 90, "Lvl 68"),
+                (710, 90, "Str / Dex"),
+                (530, 180, "Defence"),
+                (650, 180, "Passive Stats"),
+                (510, 820, "INVITE"),
+                (640, 820, "DISMISS"),
+            ):
+                write(x, y, text, 15)
         if self.bag_open:
             self.draw_bag(pen, write)
         index = self.cell() if self.bag_open else None
@@ -453,6 +542,22 @@ def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
         image.words, image.column = game.words[jpeg], game.columns[jpeg]
         return image
 
+    def corner(jpeg: bytes) -> list[Word]:
+        side = HEIGHT * scene.MAP_WIDTH
+        larger = places.READ_SIDE / side
+        return [
+            Word(
+                word.text,
+                (word.left - WIDTH + side) * larger,
+                word.top * larger,
+                (word.right - WIDTH + side) * larger,
+                word.bottom * larger,
+            )
+            for word in game.words[jpeg]
+            if word.left > WIDTH - side and word.bottom < side
+        ]
+
+    monkeypatch.setattr(places, "corner", corner)
     monkeypatch.setattr(play, "_open", opened)
     monkeypatch.setattr(scene, "words_of", lambda image: image.words)
     monkeypatch.setattr(scene, "column_of", lambda image, words: image.column)

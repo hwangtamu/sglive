@@ -11,6 +11,7 @@ import math
 import re
 import time
 from collections.abc import AsyncIterator, Sequence
+from functools import partial
 
 from companion import control, exchange, landmarks, scene, trade, wishes
 from companion.broker import Deal, Full, Refused
@@ -256,7 +257,7 @@ class Desk:
         self.trader.show(caption)
         if not await self.leave():
             return False
-        moved = await self.open_stash() and await self.put_away()
+        moved = await self.reach_stash() and await self.put_away()
         await hands.press("space")
         await asyncio.sleep(control.SETTLE_SECONDS)
         return moved
@@ -280,8 +281,21 @@ class Desk:
         self.note("交易所关不掉")
         return False
 
+    async def reach_stash(self) -> bool:
+        """Opens the stash, also if the character has to look for it. False if it is not found."""
+        if await self.open_stash():
+            return True
+        if self.trader.walk_to is None:
+            return False
+        try:
+            await self.trader.walk_to(landmarks.STASH)
+        except Trouble as trouble:
+            self.note(f"没走到仓库：{trouble}")
+            return False
+        return True
+
     async def open_stash(self) -> bool:
-        """Walks to the stash and opens it."""
+        """Walks to the stash and opens it, if it can be seen."""
         async for at in self.stashes():
             await self.trader.hands.click(at)
             if await self.trader.until(exchange.stash_open, trade.WALK):
@@ -295,7 +309,7 @@ class Desk:
         trader, seen = self.trader, list[Thing]()
         names = re.compile(TAB_NAMES.get(kind, CURRENCY_TABS), re.IGNORECASE)
         trader.show(f"先翻一下仓库的{kind or '通货'}页……")
-        if await self.leave() and await self.open_stash():
+        if await self.leave() and await self.reach_stash():
             for _ in range(MOST_TABS):
                 image = await trader.hands.look()
                 found = [
@@ -323,7 +337,7 @@ class Desk:
             return exchange.outside(image).stash
 
         trader = self.trader
-        for look in (trader.until, trader.labelled):
+        for look in (partial(trader.until, seconds=trade.NAMES_SHOWN), trader.labelled):
             if at := await look(named):
                 self.note(f"仓库的名字：{at}")
                 yield at

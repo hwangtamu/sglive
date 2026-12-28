@@ -51,6 +51,8 @@ FOLDER = Path(__file__).resolve().parents[1] / "results/companion/exchange"
 # How long something can take to appear after a click, how long the walk to Faustus takes, and how long an order that
 # somebody can fill. A slow computer looks at least so many times.
 SOON, WALK, FILL = 3.0, 6.0, 6.0
+# How long the names of things in the world take to come up while the key is held.
+NAMES_SHOWN = 1.0
 FEWEST_LOOKS = 3
 PAUSE = 0.1
 # The game colours an amount red a moment after it is typed; wait before reading whether it is too much.
@@ -363,9 +365,13 @@ class Trader:
         consult: Callable[[str, str], Awaitable[str]],
         show: Callable[[str], None],
         note: Callable[[str], None],
+        walk_to: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         # `consult` asks the model a question under some rules. `show` is a caption, and `note` writes the log.
         self.desktop, self.consult, self.show, self.note = desktop, consult, show, note
+        # Walks to the stash and opens it, or to where Faustus can be seen, by the name of the landmark. It raises
+        # Trouble if that is not found.
+        self.walk_to = walk_to
         self.hands = Hands(desktop, 0)
         self.plan: Plan | None = None
         # The last request, as long as there is nothing to show for it.
@@ -633,11 +639,16 @@ class Trader:
 
         Each is looked for when it is its turn, because the character can have walked since the last one.
         """
-        for hidden in (False, True):
-            if hidden:
+        for step in ("look", "uncover", "walk"):
+            if step == "uncover":
                 # Windows such as the stash can hide Faustus.
                 await self.hands.press("space")
                 await asyncio.sleep(control.SETTLE_SECONDS)
+            elif step == "walk":
+                if self.walk_to is None:
+                    break
+                await self.let_go()
+                await self.walk_to(landmarks.FAUSTUS)
             # A click on the name over the head does as well as one on the body.
             for lower in (0, BODY):
                 name, option, _ = await self.until(exchange.outside)
@@ -664,7 +675,7 @@ class Trader:
         control.key_down("alt")
         try:
             await asyncio.sleep(control.SETTLE_SECONDS)
-            return await self.until(see)
+            return await self.until(see, NAMES_SHOWN)
         finally:
             control.key_up("alt")
 
@@ -748,6 +759,12 @@ class Trader:
             if not await self.put_down(bag):
                 # It is something else. From now on it counts as nothing.
                 self.bare = max(self.bare, self.covered)
+
+    async def let_go(self) -> None:
+        """Puts what hangs on the pointer into the inventory, before the character walks somewhere."""
+        async with self.unpacked() as bag:
+            if bag and bag.bag_free:
+                await self.put_down(bag)
 
     async def put_down(self, bag: Panels) -> bool:
         """Puts what hangs on the pointer into a free cell of the open inventory. False if nothing does.

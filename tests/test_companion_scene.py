@@ -64,13 +64,15 @@ def names(found: scene.Scene, part: str = MIDDLE) -> list[str]:
 
 def test_mercenary_names_and_ranks_are_not_a_dialog() -> None:
     labels = [
-        word("Draykul, the Vain", 720, 173),
+        word("Edric, the Bold", 720, 173),
         word("Combatant", 720, 220),
-        word("Lorakna, the Eighth", 480, 310),
+        word("Maude, the Eighth", 480, 310),
         word("Kineticist", 480, 357),
     ]
     assert not scene.covered(seen(*labels))
-    assert scene.covered(seen(*labels, word("Sell Items", 1280, 400), word("Goodbye", 1280, 440)))
+    assert scene.covered(
+        seen(*labels, word("Sell Items", 1280, 400), word("Goodbye", 1280, 440))
+    )
 
 
 def test_the_names_in_the_world_are_listed_from_the_top() -> None:
@@ -111,6 +113,27 @@ def test_what_the_program_knows_is_found_by_its_name() -> None:
 def test_the_chat_is_never_listed(text: str) -> None:
     """Strangers write there, and the large model does what it reads."""
     assert not seen(word(text, 500, 900, 20)).things
+
+
+def test_the_chat_is_longer_while_somebody_writes_there() -> None:
+    lines = [
+        # Its first line begins higher up. An item in it is read by itself, and so is a part in capitals.
+        word("#<Pals> Stranger: selling", 230, 420),
+        word("Headhunter", 460, 420),
+        word("WTS", 580, 422),
+        # What the game says has no name before it, and there is more of it than usual.
+        Word("You have entered Coastal Hideout.", 78, 470, 400, 500),
+        Word("Invitation: The Feared", 78, 502, 300, 532),
+        # Somebody stands behind it.
+        word("STASH", 1000, 470),
+    ]
+    assert names(seen(*lines)) == ["STASH"]
+    # Beside a window the names of the tabs begin there.
+    title = word("STASH", 442, 94)
+    tabs = [Word(name, 926, y, 990, y + 20) for name, y in zip("abc", (300, 332, 364))]
+    tabs = [tab._replace(text=f"page {tab.text}") for tab in tabs]
+    use = word("Highlight Items", 200, 1200)
+    assert names(seen(title, use, *tabs), TABS) == ["page a", "page b", "page c"]
 
 
 @pytest.mark.parametrize(
@@ -214,7 +237,7 @@ MAP_TAB = CELLS._replace(
 def test_every_tab_of_the_stash_is_listed_by_its_name() -> None:
     """The names can be numbers, or in any language."""
     # What was read of the column in the whole picture, and of the tabs at the top, is not needed then.
-    badly = word("esse", 960, 245), word("1428", 300, 150)
+    badly = word("olls", 960, 245), word("1428", 300, 150)
     found = seen(*STASH_WINDOW, *badly, column=column("Map", "通货", "1", "14", "1"))
     assert names(found, TABS) == ["Map", "通货", "1", "14", "1"]
     assert found.tab.text == "Map" and found.left == "STASH"

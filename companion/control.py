@@ -109,7 +109,7 @@ MODIFIER = r"(?:ctrl|control|shift|alt|option|cmd|command|meta)"
 ACTION_LINE = re.compile(
     r"^(?:\d+[.)、]\s*|[-*•]\s*)?`?"
     rf"(?:(?P<modifiers>(?:{MODIFIER}[ \t]*[+-]?[ \t]*)+)(?P<click>click|rclick|double)"
-    r"|(?P<name>key|hold|release|move|click|rclick|double|drag|type|scroll|wait|walk|done"
+    r"|(?P<name>key|hold|release|move|click|rclick|double|drag|type|scroll|wait|walk|goto|done"
     # Many an English sentence begins with these.
     r"|look(?=\W*$)|read(?=\s*#?\d)))"
     # The words after "done" can follow at once, but "doubled" is no action.

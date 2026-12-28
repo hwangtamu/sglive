@@ -24,6 +24,7 @@ from companion import (
     navigation,
     ocr,
     panels,
+    places,
     stow,
     trade,
 )
@@ -132,9 +133,13 @@ class Companion:
         self.desktop = desktop
         self.speaker, self.show, self.captions = speaker, speaker.show, captions
         self.adviser = Adviser(http, settings)
-        self.trader = trade.Trader(desktop, self.consult, speaker.show, note)
+        self.trader = trade.Trader(
+            desktop, self.consult, speaker.show, note, self.walk_to
+        )
         self.arbitrage = arbitrage.Arbitrage(self.trader, speaker.show, note)
-        self.stower = stow.Stower(self.trader, speaker.show, note, self.find_stash)
+        self.stower = stow.Stower(self.trader, speaker.show, note)
+        # Where the stash and Faustus are, as the small map tells.
+        self.places = places.Places()
         self.looks = Looks()
         # Whether the text on the screen can be read here. The model then chooses from a list, and needs no picture.
         self.reads = False
@@ -379,7 +384,7 @@ class Companion:
             # A short answer such as "go on" is meant for what was talked about last.
             if said is not None:
                 self.trader.attentive = 0.0
-            elif not navigation.requested(question.question):
+            else:
                 said = await self.trader.answer(
                     question.question, process, self.begin_trade
                 )
@@ -444,17 +449,19 @@ class Companion:
         """What was talked about just now."""
         return [exchange for at, exchange in self.recent if now - at < RECENT_AGE]
 
-    async def find_stash(self) -> None:
-        """Fallback after the stower has put down any held item and tried nearby stashes."""
-        if not self.reads:
-            raise trade.Trouble(stow.NO_STASH)
+    async def walk_to(self, goal: str) -> None:
+        """Walks to the stash and opens it, or to where Faustus can be seen, for those who did not find them nearby.
+
+        Nothing can hang on the pointer. A click on the ground would drop it.
+        """
         process = self.trader.hands.process
-        looked = await self.look(process)
+        looked = await self.look(process) if self.reads else None
         if looked is None:
-            raise trade.Trouble(stow.NO_STASH)
-        player = Player(self, "打开仓库", looked[2], process, note)
+            stash = goal == landmarks.STASH
+            raise trade.Trouble(stow.NO_STASH if stash else trade.NOT_FOUND)
+        player = Player(self, "", looked[2], process, note)
         try:
-            await navigation.Navigator(player).reach(force=True)
+            await navigation.Navigator(player).reach(goal, force=True)
         except Stopped as error:
             raise trade.Trouble(str(error)) from error
 
@@ -472,16 +479,8 @@ class Companion:
         if self.reads:
             player = Player(self, question.question, picture, process, note)
             try:
-                reached = (
-                    navigation.requested(question.question)
-                    and await navigation.Navigator(player).reach()
-                )
-                if reached and navigation.ONLY_STASH.fullmatch(
-                    question.question.strip()
-                ):
-                    said = "个人仓库已打开。"
-                else:
-                    said = await player.play(now)
+                said = await navigation.Navigator(player).answer(question.question)
+                said = said or await player.play(now)
             except Stopped as error:
                 said = str(error)
             await self.speak_answer(question, said, now, elapsed_ms)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import itertools
 import json
 import math
 import re
@@ -26,9 +27,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from companion import control, landmarks, looks, panels, scene
-from companion.answer import uses_pixels
+from companion.answer import Exchange, uses_pixels
 from companion.control import Action
 from companion.guide import PLAY_MAPS, PLAY_PROMPT
+from companion.journal import readable
 from companion.ocr import Word, letters
 from companion.panels import Point
 from companion.pictures import WHOLE_SIDE, panel_unchanged, prepare
@@ -39,8 +41,10 @@ from companion.scene import (
     KINDS,
     LEFT,
     MAPS,
+    MIDDLE,
     RIGHT,
     TABS,
+    TAUGHT,
     Scene,
     Thing,
 )
@@ -66,8 +70,8 @@ BETWEEN_LOOKS = 0.05
 LONGEST_WAIT, ALL_AT_ONCE = 6.0, 1.0
 # Many clicks in the cells of one grid need no look after each of them.
 BETWEEN_CLICKS = 0.05
-# The description of an item comes up this long after the pointer has reached it.
-DESCRIBED = 0.15
+# How long the description of an item takes to come up at most once the pointer has reached it, and how often to look.
+DESCRIBED, LOOK_FOR_IT = 1.2, 0.15
 MOST_ACTIONS, MOST_TARGETS = 6, 60
 # So many rounds in a row without any effect, and the companion gives up. From the second one the model gets a picture.
 MOST_MISSES = 3
@@ -88,8 +92,14 @@ SAFE_TOP = 0.015
 ASIDE = 0.56, 0.5
 # From a name in the world to the thing below it, and how far one walk goes, in heights of the window.
 BODY, STEP = 0.07, 0.3
+# If somebody stands there, the character walks so many times as far, or so many degrees beside it. Where the window
+# ends at the top, the ground is too far away for a click.
+STEPS, LONG_STEPS, ASIDES = (1, 0.8, 1.2, 0.6), (1.6, 1.3, 1, 0.8), (0, 20, -20)
+GROUND_FROM = 0.1
 # Around a name a click on the ground hits somebody: so far to both sides, above, and below it.
-ASTRIDE, ABOVE, BELOW = 0.05, 0.02, 0.12
+ASTRIDE, ABOVE, BELOW = 0.05, 0.02, 0.17
+# The name of a player or a mercenary is not written in capitals. The rank or the guild follows, and only then somebody.
+BELOW_NAME = 0.22
 # Where a window on one side is compared with itself, for what cannot be read in it.
 SIDES = {LEFT: 0.1, KINDS: 0.1, MAPS: 0.1, TABS: 0.1, RIGHT: 0.9, BAG: 0.9}
 # So few cells are told with all that their descriptions say, and so much of each.
@@ -105,7 +115,7 @@ QUOTED = re.compile(r"[\"“「『]([^\"”」』]+)[\"”」』]")
 AROUND_NAMES = " \t\"'“”「」『』:：,，()（）"
 # These cannot be taken back. The player has to do them.
 RISKY = re.compile(
-    r"destroy|delete|reclaim|log ?out|exit to|quit|abandon|disband|kick|^/(?:leave|exit|reset)",
+    r"destroy|delete|reclaim|log ?out|exit to|quit|abandon|disband|dismiss|kick|^/(?:leave|exit|reset)",
     re.IGNORECASE,
 )
 # These only if the player has asked for something like it.
@@ -127,6 +137,20 @@ MOVING = re.compile(
     "[存放搬塞扔丢拿取捡拾卖]|挑出|清空|收起|put|store|move|take|pick|sell|drop|dump",
     re.IGNORECASE,
 )
+# What the player says who wants to be in the own hideout. "去找商家" and "公会的藏身处" are something else.
+HOMEWARD = re.compile(
+    r"[回去到][到了我的自己一下趟]{0,4}(?:藏身处|家)|(?<!guild )\b(?:hideout|home)\b",
+    re.IGNORECASE,
+)
+# So few signs say nothing without what was said before, and these words speak of that too.
+SHORT = 3
+REFERS = re.compile(
+    "刚才|刚刚|继续|接着|再|还|也|那|它|他|她|这|上次|之前|前面|一样|同样|第.个|"
+    r"\b(?:again|also|too|that|those|it|them|more|continue|before|last|same)\b",
+    re.IGNORECASE,
+)
+# What the player says who wants no window to be open, which can be so already.
+SHUTTING = re.compile("关|收起|close", re.IGNORECASE)
 ASKING = re.compile(
     r"[吗么呢几哪谁?？]|多少|有没有|是不是|是什么|怎|为什么|看看|看一下|告诉|说说|what|how|where|which",
     re.IGNORECASE,
@@ -227,8 +251,13 @@ class Player:
                     # Nothing new is to be seen in a second one.
                     worked, showing = False if shown else None, True
                 elif said is None:
-                    before = len(record)
+                    before, was_at = len(record), self.whereabouts()
+                    refused = scene.refusals(self.view.words)
                     worked = await self.act(actions[:MOST_ACTIONS], listed, record)
+                    if (now_at := self.whereabouts()) != was_at:
+                        record.append(f"换了地方，现在在 {now_at}")
+                    for why in scene.refusals(self.view.words) - refused:
+                        record.append(f"游戏说：{why}")
                     if again := self.again(actions, record[before:]):
                         record.append(again)
                 done = time.perf_counter()
@@ -273,12 +302,28 @@ class Player:
         tab, named = self.view.scene.tab, self.tabs_named()
         if named and tab and tab.text not in named and TURNING.search(self.wish):
             return f"仓库开着的是「{tab.text}」页，不是「{named[0]}」页"
+        area = self.companion.journal.state.area_id
+        if HOMEWARD.search(self.wish) and area and not area.startswith("Hideout"):
+            return f"人还在 {self.whereabouts()}，不在藏身处"
         counted, now = self.progress.first, self.progress.last
         if self.moving() and counted is not None and counted == now:
             return "背包和开始时一样多，看不出搬过东西"
-        if not (self.changed or ASKING.search(self.wish)):
+        shut = SHUTTING.search(self.wish) and not scene.covered(self.view.scene)
+        if not (self.changed or shut or ASKING.search(self.wish)):
             return "到现在画面还没有因为你的动作变过"
         return ""
+
+    def whereabouts(self) -> str:
+        """The area that the character is in, as the log of the game says."""
+        state = self.companion.journal.state
+        return state.area_name or state.area_id and readable(state.area_id)
+
+    def earlier(self, now: datetime) -> list[Exchange]:
+        """What was talked about just now, if this can be about it. Else a small model goes on with an old wish."""
+        recent = self.companion.lately(now)
+        asked = bool(recent) and recent[-1].answer.rstrip().endswith(("？", "?"))
+        short = len(letters(self.wish)) <= SHORT
+        return recent if asked or short or REFERS.search(self.wish) else []
 
     def tabs_named(self) -> list[str]:
         """The tabs of the stash that the player speaks of. One letter or digit can be in any wish."""
@@ -398,7 +443,9 @@ class Player:
             await asyncio.sleep(BETWEEN_LOOKS)
             view = await self.look()
             now = time.perf_counter()
-            loading = before.scene.things and not (view.scene.things or view.scene.state)
+            loading = before.scene.things and not (
+                view.scene.things or view.scene.state
+            )
             if scene.still(last.scene, view.scene) and not loading:
                 since = since or last.taken
             else:
@@ -473,9 +520,7 @@ class Player:
         if progress.goal or progress.activating or progress.taking:
             system += PLAY_MAPS
         for again in (False, True):
-            pieces = companion.adviser.ask(
-                text, shot, companion.lately(now), system=system
-            )
+            pieces = companion.adviser.ask(text, shot, self.earlier(now), system=system)
             try:
                 return seen, text, "".join([piece async for piece in pieces])
             except Exception as error:
@@ -581,7 +626,7 @@ class Player:
     async def park(self) -> None:
         """Puts the pointer where it brings up no description."""
         control.move_pointer(*self.on_screen(ASIDE))
-        await asyncio.sleep(DESCRIBED)
+        await asyncio.sleep(LOOK_FOR_IT)
         self.view = await self.look()
 
     async def do(self, action: Action, listed: Scene) -> tuple[str, list[str] | None]:
@@ -591,6 +636,9 @@ class Player:
         action is not meant to change anything.
         """
         name, args, before = action.name, action.args, self.view
+        if name == "click" and (place := self.out_of_sight(action, listed)):
+            # The program knows the way there, and the model has only missed the word for it.
+            name, args = "goto", place
         verb = "+".join((*action.modifiers, name))
         if name == "read":
             return await self.read(self.aims(args, listed)), None
@@ -614,6 +662,9 @@ class Player:
         elif name == "walk":
             told = await self.walk(args)
             changes = await self.settle(before)
+        elif name == "goto":
+            told = await self.go(args)
+            changes = scene.news(before.scene, self.view.scene) or ["已经到了"]
         elif name == "key":
             told, changes = args, await self.press(args)
         elif name == "type":
@@ -646,6 +697,9 @@ class Player:
                     self.in_front()
                     continue
                 # The description of what comes next into the cell would hide others.
+                control.move_pointer(*self.on_screen(ASIDE))
+            elif thing and thing.part == TABS:
+                # What the game says about a tab would hide the names of others.
                 control.move_pointer(*self.on_screen(ASIDE))
             in_world = thing and thing.in_world and not before.scene.wide
             world = thing if in_world else None
@@ -694,25 +748,33 @@ class Player:
 
     async def read(self, aims: Sequence[Aim]) -> str:
         """Puts the pointer on one cell after the other, and reads what the game says about it."""
-        told, before = [], self.view
+        told, before, last = [], self.view, ()
         for aim in aims:
             thing = aim.thing
             if thing is None or thing.part not in (BAG, MAPS):
                 raise ValueError("read 只能用在格子上，例如 read #41-#46")
             self.in_front()
             look = looks.item(before.picture.jpeg, thing.at, before.scene.found)
-            control.move_pointer(*self.on_screen(thing.at))
-            for _ in range(2):
-                await asyncio.sleep(DESCRIBED)
+            (x, y), begin = self.on_screen(thing.at), time.perf_counter()
+            for tries in itertools.count():
+                # The game can miss a single jump of the pointer.
+                control.move_pointer(x + tries % 2, y)
+                await asyncio.sleep(LOOK_FOR_IT)
                 self.view = await self.look()
-                if lines := self.view.scene.told:
+                lines = self.view.scene.told
+                if not lines:
+                    # What it said about the last cell is gone, so the next one can be told the same.
+                    last = ()
+                if lines != last or time.perf_counter() - begin > DESCRIBED:
                     break
-            name = scene.item_name(lines)
+            last, name = lines, scene.item_name(lines)
             if name and thing.part == BAG:
                 self.items[thing.text] = name, look
-            if len(aims) <= FEW_ITEMS:
-                name = " / ".join(lines)[:LONGEST_ITEM]
-            told.append(f"{thing.text} 是 {name or '没读出来'}")
+            said = f"{name}{scene.meaning(name)}"
+            if said == name and len(aims) <= FEW_ITEMS:
+                # The rules do not know it, so the model gets all that can be read.
+                said = " / ".join(lines)[:LONGEST_ITEM]
+            told.append(f"{thing.text} 是 {said or '没读出来'}")
         await self.park()
         return "read 读到：" + "，".join(told)
 
@@ -737,8 +799,14 @@ class Player:
         changes = await self.settle(before, QUICK, part=self.side(at))
         return f"{notches} {where}".strip(), changes
 
-    async def walk(self, args: str, *, avoid_targets: bool = False) -> str:
-        """Clicks on the ground in one of eight directions from the character, and on no name that stands there."""
+    async def walk(
+        self, args: str, *, avoid_targets: bool = False, long: bool = False
+    ) -> str:
+        """Clicks on the ground in one of eight directions from the character, and on nothing that has a name.
+
+        If something stands there, a place beside it or at another distance will do. With `avoid_targets` nothing is
+        clicked if there is none. A `long` step goes as far as the window shows ground.
+        """
         way = max(
             (way for way in DIRECTIONS if way in args or way[::-1] in args),
             key=len,
@@ -748,31 +816,57 @@ class Player:
             raise ValueError("方向只能是上、下、左、右、左上、右上、左下、右下")
         if scene.covered(self.view.scene):
             raise ValueError("窗口开着，点到的是窗口。先 key space 关掉")
-        turned = math.radians(DIRECTIONS.index(way) * 45)
         width, height = self.view.size
-        for share in (1, 0.8, 1.2, 0.6):
-            at = (
-                0.5 + math.cos(turned) * STEP * share * height / width,
-                0.5 + math.sin(turned) * STEP * share,
-            )
-            if not self.taken(at):
-                break
-        else:
-            if avoid_targets:
-                raise ValueError("这个方向没有能安全点击的空地")
+        spots = []
+        for share in LONG_STEPS if long else STEPS:
+            for aside in ASIDES:
+                turned = math.radians(DIRECTIONS.index(way) * 45 + aside)
+                across, down = (f(turned) * STEP * share for f in (math.cos, math.sin))
+                spots.append((0.5 + across * height / width, 0.5 + down))
+        free = (
+            at
+            for at in spots
+            if GROUND_FROM < at[1] < scene.BAR_TOP and not self.taken(at)
+        )
+        at = next(free, None if avoid_targets else spots[0])
+        if at is None:
+            raise ValueError("这个方向没有能安全点击的空地")
         await control.click_at(
             *self.on_screen(at), right=False, double=False, modifiers=(), flags=0
         )
         return way
+
+    def out_of_sight(self, action: Action, listed: Scene) -> str:
+        """The stash or Faustus, if the model wants to click on one of them and it is not in the list."""
+        from companion.navigation import NAMES, SPOKEN, Navigator, find
+
+        goal = NAMES.get(letters(NUMBERS.sub("", action.args)), "")
+        if goal not in (landmarks.STASH, landmarks.FAUSTUS) or action.modifiers:
+            return ""
+        if find(goal, listed) or find(goal, self.view.scene):
+            return ""
+        if not Navigator(self).at_home:
+            # The way can cost a portal, so the model has to say it.
+            raise ValueError(
+                f"清单里没有{SPOKEN[goal]}。要走过去就写 goto {SPOKEN[goal]}"
+            )
+        return SPOKEN[goal]
+
+    async def go(self, place: str) -> str:
+        """Goes to one of the places that the program finds by itself. Gives its name."""
+        # The navigator is built on this module.
+        from companion.navigation import Navigator
+
+        return await Navigator(self).go(place)
 
     def taken(self, at: Point) -> bool:
         """Whether something with a name stands at a place in the world."""
         wide = self.view.size[0] / self.view.size[1]
         return any(
             thing.covers(at)
-            or thing.in_world
+            or thing.part in (MIDDLE, TAUGHT)
             and abs(thing.at[0] - at[0]) * wide < ASTRIDE
-            and -ABOVE < at[1] - thing.at[1] < BELOW
+            and -ABOVE < at[1] - thing.at[1] < (BELOW if thing.in_world else BELOW_NAME)
             for thing in self.view.scene.things
         )
 

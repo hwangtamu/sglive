@@ -1,23 +1,37 @@
-"""Reach the personal stash before handing the open window to the normal action loop."""
+"""Walks to what the player needs and cannot see: the personal stash, or Faustus, who exchanges currency.
+
+Both stand in the player's hideout. From elsewhere the character goes home first, on the cheapest way that the game
+allows. There it follows the small map, and what is known from an earlier visit.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import math
 import re
 import time
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 
 from PIL import Image
 
-from companion import control, scene
+from companion import control, landmarks, places, scene
 from companion.control import Action
 from companion.journal import TOWN
+from companion.landmarks import FAUSTUS, KNOWN, STASH
 from companion.ocr import letters
+from companion.panels import Point
 from companion.play import Player, Stopped
 
+# What the character can walk to by the names that the game writes over them.
+WAYPOINT = "waypoint"
+NAMES = scene.WORLD_NAMES | {"仓库": STASH, "waypoint": WAYPOINT}
+SPOKEN = {STASH: KNOWN[STASH][0], FAUSTUS: KNOWN[FAUSTUS][0], WAYPOINT: "传送点"}
+
 # Only direct requests can spend a scroll or move the character.
-STASH = re.compile(r"仓库|储物箱|\bstash\b", re.IGNORECASE)
+SAYS_STASH = re.compile(r"仓库|储物箱|\bstash\b", re.IGNORECASE)
 GO = re.compile(
     r"打开|开仓库|走到|去|找到?|前往|换到|切到|存入|放进|取出|从仓库.*[拿取]|"
     r"\b(?:open|go to|walk to|reach|find|navigate to|switch to|head to)\b",
@@ -49,23 +63,52 @@ DESTINATIONS = {
         "The Rogue Harbour",
     )
 }
+# "回藏身处", "take me back to my hideout".
+HOME = re.compile(
+    r"(?:(?:请|帮我|我要|我想|带我|先|快|传送)*(?:返?回|去|到)+(?:我的?|自己的?)*(?:藏身处|家)(?:里|去|吧)*|"
+    r"(?:please )?(?:go|return|travel|(?:take|bring) me)(?: back)?(?: to)?(?: my| the)? (?:home|hideout))[。.!！]?",
+    re.IGNORECASE,
+)
 PORTAL_WAIT, LOAD_WAIT = 4.0, 15.0
-LABEL_DELAY = 0.25
+# How long names take to appear, and how long after a step a window can still open.
+LABEL_DELAY, STEP_DELAY = 0.25, 0.55
+
+# A waypoint opens a map of the world. The places of the player are icons on it, so far to the right of its title and
+# below that, in heights of the window. What the game says about the one below the pointer tells which one it is. The
+# one of the hideout is tried first, and then its neighbours, because there is one more for every place that was found.
+WORLD, OWN_HIDEOUT = "world", "yourhideout"
+ICONS = 0.265, (0.427, 0.389, 0.465, 0.351, 0.312, 0.274, 0.235, 0.197, 0.16)
+EXPLAINED = 1.0
+# So often a click on the ground can hit somebody and open a window, before the player has to clear the way.
+MOST_WINDOWS = 2
+# So close to the character its name should be readable. If it is not so often, the map or the memory must be wrong.
+IN_VIEW, MOST_DOUBTS = 0.3, 2
+# From so far away the character takes longer steps. All ways are in heights of the window.
+FAR_AWAY = 1.0
 
 
 def requested(text: str) -> bool:
-    return bool(STASH.search(text) and GO.search(text) and not EXCLUDE.search(text))
-
-
-def stash(seen: scene.Scene) -> scene.Thing | None:
-    return next(
-        (t for t in seen.things if t.in_world and letters(t.text) in {"stash", "仓库"}),
-        None,
+    return bool(
+        SAYS_STASH.search(text) and GO.search(text) and not EXCLUDE.search(text)
     )
 
 
-def heading(seen: scene.Scene) -> str:
-    return next((way for name, way in seen.around if letters(name) == "stash"), "")
+def find(goal: str, seen: scene.Scene) -> scene.Thing | None:
+    """What has the name of the goal in the world. If there are several, the one closest to the character."""
+    return min(
+        (t for t in seen.things if t.in_world and NAMES.get(letters(t.text)) == goal),
+        key=far,
+        default=None,
+    )
+
+
+def far(thing: scene.Thing) -> float:
+    """How far something is from the character, for telling which of several is the closest."""
+    return math.dist(thing.at, (0.5, 0.5))
+
+
+def heading(seen: scene.Scene, goal: str = STASH) -> str:
+    return next((way for name, way in seen.around if letters(name) == goal), "")
 
 
 def minimap(jpeg: bytes):
@@ -173,15 +216,16 @@ class Search:
         self.blocked: set[str] = set()
 
     def next_way(self, hint: str) -> str:
-        if hint and hint not in self.blocked:
-            return hint
         # Left, up, right twice, down twice, left three times, ...
-        index = (4 + self.side * 2) % 8
-        for offset in (0, 2, -2, 1, -1, 3, -3, 4):
+        index, turns = (4 + self.side * 2) % 8, (0, 2, -2, 1, -1, 3, -3, 4)
+        if hint:
+            # What stands in the way there is passed on one side.
+            index, turns = scene.DIRECTIONS.index(hint), (0, 1, -1, 2, -2, 3, -3, 4)
+        for offset in turns:
             way = scene.DIRECTIONS[(index + offset) % 8]
             if way not in self.blocked:
                 return way
-        raise Stopped("周围没有能走的路，没找到仓库。")
+        raise Stopped("周围没有能走的路，已停止。")
 
     def update(self, way: str, moved: bool) -> None:
         if not moved:
@@ -196,7 +240,11 @@ class Search:
 
 class Navigator:
     def __init__(self, player: Player) -> None:
-        self.p = player
+        self.p, self.places = player, player.companion.places
+        # How often the goal was said to be where its name cannot be read.
+        self.doubts = 0
+        # What the game had refused before the last try to go home. It can be read for a while.
+        self.refused: Counter[str] = Counter()
 
     @property
     def area(self) -> str:
@@ -206,39 +254,120 @@ class Navigator:
     def seen(self) -> scene.Scene:
         return self.p.view.scene
 
-    async def reach(self, *, force: bool = False) -> bool:
-        """False leaves an already visible target to the ordinary model-driven loop."""
+    @property
+    def at_home(self) -> bool:
+        return self.area.startswith("Hideout")
+
+    async def answer(self, words: str) -> str | None:
+        """Does what the words ask for, and gives what to say then. None if there is more to do than to go there."""
+        if HOME.fullmatch(words.strip()) and self.area:
+            return "到藏身处了。" if await self.go_home() else "已经在藏身处了。"
+        if requested(words) and await self.reach():
+            if ONLY_STASH.fullmatch(words.strip()):
+                return "个人仓库已打开。"
+        return None
+
+    async def go(self, place: str) -> str:
+        """Goes to a place that the large model names. Gives what the player calls it."""
+        called = letters(place)
+        if any(name in called for name in ("藏身处", "家", "hideout", "home")):
+            if not self.area:
+                raise ValueError(
+                    "读不到游戏日志，不知道人在哪里。改用 key enter，type /hideout，key enter"
+                )
+            if not await self.go_home():
+                raise ValueError(
+                    "人已经在藏身处了。看不见的仓库和浮士德用 goto 仓库、goto 浮士德去找"
+                )
+            return "藏身处"
+        spoken = sorted(landmarks.NAMES, key=len, reverse=True)
+        goal = next((landmarks.NAMES[name] for name in spoken if name in called), "")
+        if goal not in (STASH, FAUSTUS):
+            raise ValueError("goto 只能去藏身处、仓库、浮士德，别的地方用 walk")
+        await self.reach(goal, force=True)
+        return SPOKEN[goal]
+
+    async def reach(self, goal: str = STASH, *, force: bool = False) -> bool:
+        """Goes to where the goal can be seen, and opens the stash. False leaves a goal that can be seen already to the
+        ordinary model-driven loop."""
         p = self.p
         p.in_front()
         p.view = await p.look()
-        if letters(self.seen.left) == "stash":
+        if goal == STASH and letters(self.seen.left) == "stash":
             return force
-        if not force and (
-            stash(self.seen) or not self.area and not in_town("", self.seen)
-        ):
+        here = find(goal, self.seen)
+        if here and not self.places.knows(self.area, goal):
+            self.learn(await self.names())
+        if not force and (here or not self.area and not in_town("", self.seen)):
             return False
         control.letters_only()
-        p.companion.show("正在找仓库……")
+        p.companion.show(f"正在找{SPOKEN[goal]}……")
         try:
-            if scene.covered(self.seen):
-                p.in_front()
-                await p.press("space")
-                if scene.covered(self.seen):
-                    raise Stopped("窗口挡住了路，没法去仓库。")
-            if not stash(self.seen) and self.area and not TOWN.match(self.area):
-                await self.return_to_town()
-            if not stash(self.seen) and self.area.lower().endswith("town"):
-                await self.from_town()
-            await self.search()
-            p.changed = True
-            p.history.append("已走到个人仓库并确认仓库窗口打开。")
+            await self.clear()
+            if not find(goal, self.seen) and self.area and not self.stands_in(goal):
+                await self.go_home()
+            with self.names_shown():
+                target = await self.search(goal)
+                if goal == STASH and target:
+                    await self.open(target)
+            if goal == STASH:
+                p.changed = True
+                p.history.append("已走到个人仓库并确认仓库窗口打开。")
             return True
         except (ValueError, OSError) as error:
-            raise Stopped(f"去仓库时停下来了：{error}") from error
+            raise Stopped(f"去找{SPOKEN[goal]}时停下来了：{error}") from error
 
-    async def from_town(self) -> None:
-        """Avoid walking through other players and interactable NPCs in public towns."""
+    def stands_in(self, goal: str) -> bool:
+        """Whether the goal is somewhere in this area. A town of the campaign has a stash too, but it is full of people
+        who would be in the way, and Faustus is only sure to be at home."""
+        town = TOWN.match(self.area) and not self.area.lower().endswith("town")
+        return self.at_home or goal == STASH and bool(town)
+
+    async def clear(self) -> None:
+        """Closes the windows that hide the world."""
+        if scene.covered(self.seen):
+            self.p.in_front()
+            await self.p.press("space")
+            if scene.covered(self.seen):
+                raise Stopped("窗口挡住了路，没法走。")
+
+    @contextlib.contextmanager
+    def names_shown(self) -> Iterator[None]:
+        """Shows the names of everything, also through a click on one of them."""
+        self.p.in_front()
+        self.p.hold("alt")
+        try:
+            yield
+        finally:
+            self.p.release("alt")
+
+    # ---- The way home
+
+    async def go_home(self) -> bool:
+        """Goes to the hideout from wherever the character is. False if that is here."""
         p = self.p
+        if self.at_home:
+            return False
+        control.letters_only()
+        p.companion.show("先回藏身处……")
+        p.view = await p.look()
+        await self.clear()
+        if not await self.by_command() and not await self.by_name():
+            # What costs nothing does not work here.
+            if TOWN.match(self.area):
+                raise Stopped("游戏不让从这里回藏身处。")
+            await self.use_scroll(self.area)
+            if not await self.by_name(PORTAL_WAIT):
+                raise Stopped("没认出回城传送门，不再使用卷轴。")
+        if not self.at_home and not await self.by_command():
+            raise Stopped("到城镇了，但是游戏不让从这里回藏身处。")
+        return True
+
+    async def by_command(self) -> bool:
+        """Types the command for the hideout, which only works in towns. False if the game does not take it."""
+        p = self.p
+        if not TOWN.match(self.area):
+            return False
         if scene.covered(self.seen) or self.seen.found.bag is not None:
             raise Stopped("还有窗口开着，没法回藏身处。")
         p.note("从城镇回藏身处：/hideout")
@@ -247,104 +376,94 @@ class Navigator:
         p.in_front()
         await p.write("/hideout")
         p.in_front()
+        self.refused = scene.refusals(p.view.words)
         await p.press("enter")
-        until = time.monotonic() + LOAD_WAIT
-        while time.monotonic() < until:
-            await asyncio.sleep(LABEL_DELAY)
-            p.in_front()
-            p.view = await p.look()
-            if self.area.startswith("Hideout") and ready(self.seen):
-                return
+        if await self.arrive(lambda: self.at_home):
+            return True
+        if self.refusal():
+            return False
         raise Stopped("没能确认进入藏身处，已停止。")
 
-    async def search(self) -> None:
-        p, route = self.p, Search()
-        p.in_front()
-        p.hold("alt")
-        try:
-            for step in range(p.companion.settings.companion_max_steps + 1):
-                # An interaction can open its window after movement seems to stop.
-                await asyncio.sleep(0.55 if step else LABEL_DELAY)
-                p.in_front()
-                p.view = await p.look()
-                if scene.covered(self.seen) or self.seen.found.bag is not None:
-                    raise Stopped("出现了别的窗口，已停止找仓库。")
-                if target := stash(self.seen):
-                    p.in_front()
-                    await p.press_button(Action("click", "", "click STASH"), target.at)
-                    await p.settle(p.view, aim=target)
-                    if letters(self.seen.left) != "stash":
-                        raise Stopped("看到了仓库，但没能确认个人仓库已打开。")
-                    return
-                if step == p.companion.settings.companion_max_steps:
-                    break
-                inset = minimap(p.view.picture.jpeg)
-                hint = heading(self.seen) or chest_direction(inset)
-                if not in_town(self.area, self.seen) or not ready(self.seen):
-                    raise Stopped("无法确认角色在城镇或藏身处，已停止找仓库。")
-                way = route.next_way(hint)
-                before = p.view
-                p.in_front()
-                try:
-                    await p.walk(way, avoid_targets=True)
-                except ValueError:
-                    route.update(way, False)
-                    continue
-                await p.settle(before)
-                moved = scene.moved(before.scene, self.seen)
-                advanced = scene.walked(before.scene, self.seen) or map_shifted(
-                    inset, minimap(p.view.picture.jpeg)
-                )
-                p.note(f"找仓库：{way}，小地图方向 {hint or '未知'}，画面位移 {moved}")
-                route.update(way, advanced)
-        finally:
-            p.release("alt")
-        raise Stopped("在附近走了一圈，没找到个人仓库，已停止。")
-
-    async def return_to_town(self) -> None:
-        p = self.p
-        origin = self.area
-        if not await self.enter_portal(origin, wait=False):
-            await self.use_scroll(origin)
-            if not await self.enter_portal(origin, wait=True):
-                raise Stopped("没认出回城传送门，不再使用卷轴。")
-        until = time.monotonic() + LOAD_WAIT
-        while time.monotonic() < until:
-            await asyncio.sleep(0.2)
-            p.in_front()
-            p.view = await p.look()
-            if stash(self.seen) or TOWN.match(self.area) and ready(self.seen):
-                return
-        raise Stopped("还没确认到达城镇或藏身处，已停止。")
-
-    async def enter_portal(self, origin: str, *, wait: bool) -> bool:
-        """Keep hidden labels visible through the click, including on a newly cast portal."""
-        p = self.p
-        target = portal(self.seen)
-        reveal = not target
-        if reveal:
-            p.in_front()
-            p.hold("alt")
-        try:
-            until = time.monotonic() + PORTAL_WAIT
-            while not target:
+    async def by_name(self, seconds: float = 0) -> bool:
+        """Takes a waypoint or a portal whose name can be read. False if there is none. `seconds` is how long a portal
+        that was just opened has to appear."""
+        p, origin, until = self.p, self.area, time.monotonic() + seconds
+        if not seconds:
+            self.refused = scene.refusals(p.view.words)
+        with self.names_shown():
+            while True:
                 await asyncio.sleep(LABEL_DELAY)
                 p.in_front()
                 p.view = await p.look()
-                target = portal(self.seen)
-                if not wait or time.monotonic() >= until:
+                ways = filter(None, (find(WAYPOINT, self.seen), portal(self.seen)))
+                target = min(ways, key=far, default=None)
+                why = self.refusal()
+                if target or why or time.monotonic() >= until:
                     break
             if not target:
+                if why:
+                    p.note(f"游戏不让走：{why}")
+                    raise Stopped(
+                        "这里不能开回城传送门。走到看得见传送点（WAYPOINT）的地方再叫我。"
+                    )
                 return False
             p.in_front()
             if self.area != origin or scene.covered(self.seen):
                 raise Stopped("区域或窗口变了，已停止回城。")
             p.note(f"回城：{target.text}")
             await p.press_button(Action("click", "", "click portal"), target.at)
-            return True
-        finally:
-            if reveal:
-                p.release("alt")
+            on_foot = NAMES.get(letters(target.text)) == WAYPOINT
+            if on_foot:
+                # Without the names nobody could tell that the character is still on the way.
+                await p.settle(p.view, aim=target)
+        if on_foot:
+            await self.travel()
+        if not await self.arrive(
+            lambda: self.area != origin and bool(TOWN.match(self.area))
+        ):
+            raise Stopped("还没确认到达城镇或藏身处，已停止。")
+        return True
+
+    async def travel(self) -> None:
+        """Chooses the own hideout on the map that the waypoint has opened."""
+        p = self.p
+        if letters(self.seen.left) != WORLD:
+            raise Stopped("点了传送点，世界地图没有打开。")
+        (across, downs), (width, height) = ICONS, p.view.size
+        title = next(w for w in p.view.words if letters(w.text) == WORLD)
+        left, top = title.centre
+        for down in downs:
+            at = (left + across * height) / width, top / height + down
+            p.in_front()
+            control.move_pointer(*p.on_screen(at))
+            until = time.monotonic() + EXPLAINED
+            while time.monotonic() < until:
+                await asyncio.sleep(LABEL_DELAY / 2)
+                p.view = await p.look()
+                if any(OWN_HIDEOUT in letters(word.text) for word in p.view.words):
+                    p.in_front()
+                    p.note(f"世界地图上的藏身处：{at}")
+                    await p.press_button(Action("click", "", "click hideout"), at)
+                    return
+        raise Stopped("世界地图上没找到自己的藏身处。")
+
+    async def arrive(self, there: Callable[[], bool]) -> bool:
+        """Waits until the log says that the character is there and the game shows it. False if it does not let the
+        character go, or takes too long."""
+        p, until = self.p, time.monotonic() + LOAD_WAIT
+        while time.monotonic() < until:
+            await asyncio.sleep(LABEL_DELAY)
+            p.in_front()
+            p.view = await p.look()
+            if there() and ready(self.seen):
+                return True
+            if self.refusal():
+                return False
+        return False
+
+    def refusal(self) -> str:
+        """Why the game does not let the character go, if it has said so since the last try."""
+        return next(iter(scene.refusals(self.p.view.words) - self.refused), "")
 
     async def use_scroll(self, origin: str) -> None:
         """Only right-click a cell whose current tooltip identifies a Portal Scroll."""
@@ -365,6 +484,7 @@ class Navigator:
                 continue
             p.in_front()
             p.note("使用一张回城卷轴")
+            self.refused = scene.refusals(p.view.words)
             await p.press_button(Action("rclick", "", "rclick Portal Scroll"), cell.at)
             break
         else:
@@ -378,8 +498,105 @@ class Navigator:
         p = self.p
         p.in_front()
         control.move_pointer(*p.on_screen(cell.at))
-        await asyncio.sleep(LABEL_DELAY)
-        p.view = await p.look()
-        if self.area != origin or letters(self.seen.right) != "inventory":
-            raise Stopped("区域或背包变了，已停止回城。")
+        until = time.monotonic() + EXPLAINED
+        while True:
+            await asyncio.sleep(LABEL_DELAY)
+            p.view = await p.look()
+            if self.area != origin or letters(self.seen.right) != "inventory":
+                raise Stopped("区域或背包变了，已停止回城。")
+            if self.seen.told or time.monotonic() > until:
+                break
         return bool(self.seen.told and letters(self.seen.told[0]) == "portalscroll")
+
+    # ---- The way to the goal
+
+    async def search(self, goal: str) -> scene.Thing | None:
+        """Walks until the name of the goal can be read. The names of everything have to be shown. None if a click on
+        the ground has opened the stash that is looked for."""
+        p, route, way, closed = self.p, Search(), "", 0
+        most = p.companion.settings.companion_max_steps
+        for step in range(most + 1):
+            # An interaction can open its window after movement seems to stop.
+            await asyncio.sleep(STEP_DELAY if step else LABEL_DELAY)
+            p.in_front()
+            p.view = await p.look()
+            if goal == STASH and letters(self.seen.left) == "stash":
+                return None
+            if scene.covered(self.seen) or self.seen.found.bag is not None:
+                if not way or closed == MOST_WINDOWS or self.only_inventory():
+                    raise Stopped(f"出现了别的窗口，已停止找{SPOKEN[goal]}。")
+                # The last click has hit somebody who has something to say. With Alt the key opens a menu of Windows.
+                p.note(f"点到人了，关掉窗口换条路：{scene.summary(self.seen)}")
+                p.release("alt")
+                await p.press("space")
+                p.hold("alt")
+                route.update(way, False)
+                way, closed = "", closed + 1
+                continue
+            target = find(goal, self.seen)
+            if target and not step and self.places.knows(self.area, goal):
+                return target
+            names = await self.names()
+            self.learn(names)
+            if target:
+                return target
+            if step == most:
+                break
+            if not in_town(self.area, self.seen) or not ready(self.seen):
+                raise Stopped(f"无法确认角色在城镇或藏身处，已停止找{SPOKEN[goal]}。")
+            inset = minimap(p.view.picture.jpeg)
+            hint, long = self.hint(goal, names, inset)
+            way = route.next_way(hint)
+            before = p.view
+            p.in_front()
+            try:
+                await p.walk(way, avoid_targets=True, long=long and way == hint)
+            except ValueError:
+                route.update(way, False)
+                way = ""
+                continue
+            await p.settle(before)
+            moved = scene.moved(before.scene, self.seen)
+            advanced = scene.walked(before.scene, self.seen) or map_shifted(
+                inset, minimap(p.view.picture.jpeg)
+            )
+            p.note(
+                f"找{SPOKEN[goal]}：{way}，小地图方向 {hint or '未知'}，画面位移 {moved}"
+            )
+            route.update(way, advanced)
+        raise Stopped(f"在附近走了一圈，没找到{SPOKEN[goal]}，已停止。")
+
+    def only_inventory(self) -> bool:
+        """Whether nothing but the inventory is open. The player has opened that, and wants to do something else."""
+        others = self.seen._replace(right="")
+        return bool(self.seen.right) and not scene.covered(others)
+
+    async def names(self) -> dict[str, Point]:
+        return await asyncio.to_thread(places.on_map, self.p.view.picture.jpeg)
+
+    def learn(self, names: Mapping[str, Point]) -> None:
+        """Remembers where the goals are that can be seen now."""
+        width, height = self.p.view.size
+        for goal in SPOKEN:
+            if thing := find(goal, self.seen):
+                way = places.ground(thing.at, width / height)
+                self.places.learn(self.area, goal, way, names)
+
+    def hint(self, goal: str, names: Mapping[str, Point], inset) -> tuple[str, bool]:
+        """In which direction the goal is, and whether it is far away. The direction is empty if nobody can tell."""
+        if way := names.get(goal) or self.places.find(self.area, goal, names):
+            distance = math.hypot(*way)
+            self.doubts += distance < IN_VIEW
+            if self.doubts > MOST_DOUBTS:
+                return "", False
+            return places.direction(way), distance > FAR_AWAY
+        chest = chest_direction(inset) if goal == STASH else ""
+        return heading(self.seen, goal) or chest, False
+
+    async def open(self, stash: scene.Thing) -> None:
+        p = self.p
+        p.in_front()
+        await p.press_button(Action("click", "", "click STASH"), stash.at)
+        await p.settle(p.view, aim=stash)
+        if letters(self.seen.left) != "stash":
+            raise Stopped("看到了仓库，但没能确认个人仓库已打开。")

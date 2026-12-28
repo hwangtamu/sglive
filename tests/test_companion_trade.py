@@ -71,6 +71,7 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
         (trade, "COLOR_PAUSE", 0),
         (trade, "SOON", 0.02),
         (trade, "WALK", 0.02),
+        (trade, "NAMES_SHOWN", 0.02),
         (trade, "FILL", 0.02),
         (trade, "CARET", 0.02),
         (desk, "LOADS", 0),
@@ -277,6 +278,63 @@ def test_a_tab_that_cannot_be_found_is_explained(game: Game, named: bool) -> Non
 def test_a_page_of_the_stash_is_no_amount(game: Game) -> None:
     plan = Player(game).says("把这一页的破空精华换成混沌石")
     assert f"12 个 {spoken(HATRED)}" in plan and trade.NOT_BY_PAGE in plan
+
+
+def out_of_sight(
+    game: Game, player: Player, monkeypatch: pytest.MonkeyPatch, *found: str
+) -> list[str]:
+    """Nobody is in view before somebody has walked there. Gives a list that will have what was looked for."""
+    looked_for: list[str] = []
+    monkeypatch.setattr(game, "labelled", lambda: landmarks.FAUSTUS in looked_for)
+    game.stash_named = False
+
+    async def walk_to(goal: str) -> None:
+        assert game.carried is None and game.shown == "world"
+        looked_for.append(goal)
+        if goal not in found:
+            raise trade.Trouble("在附近走了一圈，没找到。")
+        if goal == landmarks.STASH:
+            game.stash_open = game.inventory = True
+            game.turn_to(game.stash_tab)
+
+    player.trader.walk_to = walk_to
+    return looked_for
+
+
+@pytest.mark.parametrize("carried", [None, (CHAOS, 5)])
+def test_faustus_is_looked_for_if_he_is_not_in_view(
+    game: Game, monkeypatch: pytest.MonkeyPatch, carried: tuple[str, int] | None
+) -> None:
+    player = Player(game)
+    looked_for = out_of_sight(game, player, monkeypatch, landmarks.FAUSTUS)
+    # The first step would drop it.
+    game.carried = carried
+    assert "3 种一共 17 个" in player.says(SELL)
+    assert looked_for == [landmarks.FAUSTUS]
+    assert [filled for filled in game.filled.values()] == ([carried] if carried else [])
+
+
+def test_the_player_hears_why_faustus_was_not_found(
+    game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    player = Player(game)
+    looked_for = out_of_sight(game, player, monkeypatch)
+    assert player.says(SELL) == "在附近走了一圈，没找到。"
+    assert looked_for == [landmarks.FAUSTUS] and not game.lost
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_the_stash_is_looked_for_if_its_tabs_were_not_shown(
+    game: Game, monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    game.forget()
+    player = Player(game)
+    goals = [landmarks.FAUSTUS] + [landmarks.STASH] * found
+    looked_for = out_of_sight(game, player, monkeypatch, *goals)
+    said = player.says(SELL)
+    # Without its tabs there is nothing to exchange, but that is no reason to give up on Faustus.
+    assert ("3 种一共 17 个" in said) == found and ("没看到能换的" in said) != found
+    assert looked_for == [landmarks.FAUSTUS, landmarks.STASH]
 
 
 def test_another_tab_of_the_stash_changes_no_plan(game: Game) -> None:

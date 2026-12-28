@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from companion import control, navigation, play
+from companion.answer import Exchange
 from companion.app import Companion
 from companion.journal import Journal, Question
 from gateway.config import Settings
@@ -31,6 +32,7 @@ def drawn(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Hideout:
     monkeypatch.setitem(sys.modules, "Quartz", game)
     monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
+    monkeypatch.setattr("companion.places.FILE", tmp_path / "places.json")
     monkeypatch.setattr(play, "ROUNDS", tmp_path / "rounds.jsonl")
     # The stand-in answers at once, so nobody has to wait as long as for the game.
     for name, seconds in {
@@ -41,8 +43,17 @@ def drawn(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Hideout:
         "SOON": 0.1,
         "QUICK": 0.2,
         "DESCRIBED": 0.02,
+        "LOOK_FOR_IT": 0.02,
     }.items():
         monkeypatch.setattr(play, name, seconds)
+    for name, seconds in {
+        "LABEL_DELAY": 0.06,
+        "STEP_DELAY": 0.12,
+        "EXPLAINED": 0.3,
+        "PORTAL_WAIT": 0.5,
+        "LOAD_WAIT": 2.0,
+    }.items():
+        monkeypatch.setattr(navigation, name, seconds)
     monkeypatch.setattr(control, "HOVER_S", 0.01)
     monkeypatch.setattr(control, "HOLD_S", 0.01)
     return game
@@ -212,7 +223,7 @@ def test_a_cell_is_read_before_it_is_moved(game: Hideout) -> None:
         "done 放好了。",
     )
     assert [item.name for item in game.pages["Currency"]] == ["Divine Orb"]
-    assert "CHAOS ORB / STACK SIZE: 13/20" in played.text(1)
+    assert "1行1列 是 CHAOS ORB ×13（通货，混沌石）" in played.text(1)
     # What was read stays known for as long as the cell looks the same.
     assert "1行1列 CHAOS ORB ×13" in played.text(2)
 
@@ -497,6 +508,25 @@ def test_a_key_does_not_stay_down(game: Hideout) -> None:
     assert not game.held
 
 
+@pytest.mark.parametrize(
+    "answer, wish, told",
+    [
+        ("换好了。", "看看背包", False),
+        ("换好了。", "把它放回去", True),
+        ("换好了。", "再来一次", True),
+        ("换好了。", "好", True),
+        ("要留几个？", "全部都卖掉", True),
+    ],
+)
+def test_an_old_wish_is_only_told_if_the_new_one_speaks_of_it(
+    game: Hideout, answer: str, wish: str, told: bool
+) -> None:
+    companion = request(game, "附近有什么", "没什么。").companion
+    companion.recent.append((datetime.now(), Exchange("把精华换掉", answer)))
+    player = play.Player(companion, wish, SimpleNamespace(pointer=(0, 0)), 0, print)
+    assert bool(player.earlier(datetime.now())) == told
+
+
 def test_the_way_home_is_a_command(game: Hideout) -> None:
     game.place = (900.0, 900.0)
     request(
@@ -704,7 +734,11 @@ def test_minimap_points_right_and_a_tab_request_continues(
 
     monkeypatch.setattr(game, "draw", minimap)
     played = request(
-        game, "把仓库换到通货那一页", 'click "Currency"', "done 好了。", area="HideoutCoastal"
+        game,
+        "把仓库换到通货那一页",
+        'click "Currency"',
+        "done 好了。",
+        area="HideoutCoastal",
     )
     assert game.done == ["ground", "ground", "STASH", "Currency"]
     assert "已走到个人仓库" in played.text(0)
@@ -784,7 +818,9 @@ def test_coast_to_town_to_hideout_in_one_request(game: Hideout, monkeypatch) -> 
     assert game.stash_open and not game.held and not played.asked
 
 
-def test_inventory_opening_after_movement_prevents_next_click(game: Hideout, monkeypatch) -> None:
+def test_inventory_opening_after_movement_prevents_next_click(
+    game: Hideout, monkeypatch
+) -> None:
     del game.things["STASH"]
     settle = play.Player.settle
 

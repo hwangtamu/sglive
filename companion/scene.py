@@ -12,6 +12,7 @@ import functools
 import math
 import re
 import statistics
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
@@ -44,22 +45,30 @@ CHOSEN = "（选中的）"
 # those on the right from the right edge.
 PANEL_WIDTH, PANEL_BOTTOM = 0.615, 0.86
 # Where the title of a window on the left or on the right stands, and how far off it can be. A title bar moves it down.
-TITLE_AT, TITLE_REACH = (0.305, 0.065), (0.05, 0.035)
+# Names of things in the world come close to it.
+TITLE_AT, TITLE_REACH = (0.307, 0.065), (0.025, 0.035)
 # A window over the whole screen, such as the Atlas, has its title at the top in the middle.
 WIDE_TITLE_BELOW, WIDE_TITLE_REACH = 0.1, 0.12
 # The names of all tabs of the stash stand in a column beside it (tabs.py), which begins here. Some of them stand in a
 # row at the top of the stash too, so far below its title.
 TABS_FROM, TABS_TO = 0.6, 0.71
 TABS_ROW = 0.025, 0.065
+# Nothing in the world has one of these names, so they are titles for sure.
+TITLES = "WORLD", "SOCIAL", "CHARACTER", "CHALLENGES", "OPTIONS"
 # Fewer than this are no column of tabs.
 FEWEST_TABS = 3
 # The small map in the corner with the area's name, the quests below it, and the chat above the life globe.
 MAP_WIDTH, MAP_BOTTOM = 0.27, 0.27
 QUESTS_WIDTH, QUESTS_BOTTOM = 0.4, 0.74
-# The titles of the quests are written in capitals, like the names in the world. But what is to be done stands right below
-# them, and all of it begins at the same distance from the right.
-QUESTS_LEFT, QUESTS_REACH, QUEST_LINE = 0.369, 0.012, 0.03
-CHAT_WIDTH, CHAT_TOP = 0.8, 0.5
+# The titles of the quests are written in capitals, like the names in the world. But all of them begin at the same
+# distance from the right, and what is to be done stands right below, a little further to the right and behind a small
+# sign.
+QUESTS_LEFT, QUESTS_REACH, QUEST_LINE, INDENT = 0.369, 0.012, 0.03, 0.03
+# A window on the left moves the chat to the side. A long message goes on in the next line.
+CHAT_WIDTH, CHAT_TOP, CHAT_LINE, CHAT_INDENT = 0.8, 0.5, 0.028, 0.03
+# While somebody writes there, and for a while after that, it reaches higher up. All of its lines begin at its left
+# edge, and what comes next in a line stands no further away than this.
+CHAT_HIGHEST, CHAT_LEFT, CHAT_NEXT = 0.2, (0.02, 0.075), 0.05
 # Life and mana are written above their globes.
 STATE_WIDTH, STATE_TOP, STATE_BOTTOM = 0.27, 0.69, 0.81
 STATE = re.compile(r"life|shield|mana|ward|reserved|\d", re.IGNORECASE)
@@ -72,11 +81,16 @@ BAR_WORDS = frozenset(
 NO_NAMES = frozenset(
     "gpu cpu fps ms ram latency d3d11 d3d12 vulkan inventory cosmetics pathofexile".split()
 )
-# What somebody says in the chat: a sign for the channel, a name, and a colon.
-SAID = re.compile(r"^\s*[#$@%&]\s*\S.*:")
+# What somebody says in the chat: a sign for the channel, a name, and a colon. There can be a small picture before it.
+SAID = re.compile(r"^(?:.{0,4}[#$@&]|\W{0,4}%)\s*[^\W\d].*:")
+# What the game says there if it does not let the character go somewhere.
+REFUSALS = "Portals are disabled here", "You can't go to this area from here"
+# The game explains the column of tabs with a sentence when the pointer is on it. No name has so many words.
+MOST_WORDS = 6
 
-# A description has lines that are centred below each other so exactly, and so close.
-SAME_CENTRE, NEXT_LINE = 0.006, 0.05
+# A description has lines that are centred below each other so exactly, and so close. The two halves of a line can be
+# read as two, such as "MAP" and "(TIER 2)".
+SAME_CENTRE, NEXT_LINE, NEXT_WORD = 0.006, 0.05, 0.02
 FEWEST_LINES = 3
 # At least one of its lines has a sign that no name has, or is as long as no name is.
 TELLING = re.compile(r"[:%+]|\d+\s*/\s*\d+|\bCLICK\b", re.IGNORECASE)
@@ -107,6 +121,8 @@ WORLD_NAMES = {
     "faustus": FAUSTUS,
     "faustusthefinancier": FAUSTUS,
 }
+# These stand in every hideout, and the bars over the character cover some of their letters.
+ALWAYS = "STASH", "GUILD STASH", "MAP DEVICE", "WAYPOINT", "FAUSTUS"
 # The middle of the small map, from the right edge of the window and from its top. The character stands there.
 MAP_MIDDLE = 0.13, 0.14
 DIRECTIONS = "右 右下 下 左下 左 左上 上 右上".split()
@@ -301,7 +317,7 @@ def arrange(
     right = title and alike(title.text, "INVENTORY") >= ALIKE or has_bag
     right = "INVENTORY" if right else ""
     title = _title(pieces, TITLE_AT[0])
-    if title and not (right or told or column or _in_use(pieces, found)):
+    if title and not (right or told or column or _in_use(title, pieces, found)):
         # The name of something in the world can stand there too.
         title = None
     left = title.text if title else ""
@@ -311,7 +327,10 @@ def arrange(
     if has_bag:
         edge = min(edge, found.edge * wide)
     rows = _rows(column, pieces, height) if left else {}
-    quests = [] if right else _quest_titles(pieces, edge)
+    aside = _chat(pieces, bool(left))
+    if not right:
+        aside += _quest_titles(pieces, edge)
+    chat = PANEL_WIDTH if left else 0
     parts: dict[str, list[_Piece]] = {part: [] for part in (LEFT, TABS, MIDDLE, RIGHT)}
     around, state = [], []
     for piece in pieces:
@@ -327,13 +346,17 @@ def arrange(
             # The column has the names of all tabs. A name can be a number, or in any language.
             if not rows and letters(text):
                 parts[LEFT].append(piece)
-        elif not _says(text) or piece is title or piece in quests:
+        elif not _says(text) or piece is title or piece in aside:
             continue
         elif left and x < PANEL_WIDTH:
             if y < PANEL_BOTTOM:
                 parts[LEFT].append(piece)
         elif left and TABS_FROM < piece.left < TABS_TO and y < BAR_TOP:
-            parts[TABS].append(piece)
+            if not rows:
+                parts[TABS].append(piece)
+            elif capital(text) and len(text.split()) <= MOST_WORDS:
+                # Somebody stands behind it.
+                parts[MIDDLE].append(piece)
         elif x > edge:
             if y < PANEL_BOTTOM:
                 parts[RIGHT].append(piece)
@@ -347,11 +370,13 @@ def arrange(
             around.append(piece)
         elif x > edge - QUESTS_WIDTH and MAP_BOTTOM <= y < QUESTS_BOTTOM:
             continue
-        elif not (x < CHAT_WIDTH and y > CHAT_TOP and not left):
+        elif not (chat < x < chat + CHAT_WIDTH and y > CHAT_TOP):
             parts[MIDDLE].append(piece)
     if len(parts[TABS]) < FEWEST_TABS:
         parts[MIDDLE] += parts.pop(TABS)
         parts[TABS] = []
+    if not over:
+        parts[MIDDLE] = [p._replace(text=_spelled(p.text)) for p in parts[MIDDLE]]
     things = [
         Thing(piece.text, _share(piece, wide), part)
         for part in (LEFT, TABS, MIDDLE, RIGHT)
@@ -406,17 +431,62 @@ def _quest_titles(pieces: Iterable[_Piece], edge: float) -> list[_Piece]:
     quests = [
         piece
         for piece in pieces
-        if abs(piece.left - left) < QUESTS_REACH and piece.y > MAP_BOTTOM
+        if -QUESTS_REACH < piece.left - left < INDENT and piece.y > MAP_BOTTOM
     ]
     return [
         title
         for title in quests
         if capital(title.text)
+        and title.left - left < QUESTS_REACH
         and any(
             0 < line.y - title.y < QUEST_LINE and not capital(line.text)
             for line in quests
         )
     ]
+
+
+def _chat(pieces: Sequence[_Piece], beside: bool) -> list[_Piece]:
+    """What others say, with the lines in which a long message goes on, and what the game says between them. `beside` is
+    whether a window on the left has moved all that to the side, where the names of the tabs can be.
+    """
+    said: list[_Piece] = []
+    for piece in sorted(pieces, key=lambda piece: piece.y):
+        goes_on = any(
+            0 < piece.y - line.y < CHAT_LINE
+            and abs(piece.left - line.left) < CHAT_INDENT
+            for line in said
+        )
+        at_edge = (
+            CHAT_LEFT[0] < piece.left < CHAT_LEFT[1]
+            and piece.y > CHAT_HIGHEST
+            and not (beside or capital(piece.text))
+        )
+        if goes_on or at_edge or SAID.search(piece.text):
+            said.append(piece)
+    for piece in sorted(pieces, key=lambda piece: piece.left):
+        # An item in a message has another colour, and is read by itself.
+        if piece not in said and any(
+            abs(piece.y - line.y) < ROW and -ROW < piece.left - line.right < CHAT_NEXT
+            for line in said
+        ):
+            said.append(piece)
+    return said
+
+
+def refusals(words: Iterable[Word]) -> Counter[str]:
+    """How often each of the sentences can be read with which the game does not let the character go."""
+    return Counter(
+        known
+        for word in words
+        for known in REFUSALS
+        # "Failed to use item: Portals are disabled here."
+        if alike(word.text.split(":")[-1], known) >= ALIKE
+    )
+
+
+def _spelled(text: str) -> str:
+    """A name in the world as the game writes it, if a letter of it was covered or misread."""
+    return next((name for name in ALWAYS if alike(text, name) >= ALIKE), text)
 
 
 def _share(piece: _Piece, wide: float) -> Box:
@@ -447,13 +517,18 @@ def _wide_title(pieces: Iterable[_Piece], wide: float) -> _Piece | None:
     return None
 
 
-def _in_use(pieces: Iterable[_Piece], found: Panels) -> bool:
-    """Whether there is more of a window on the left than its title."""
-    return bool(found.kinds) or any(
-        piece.x < PANEL_WIDTH
-        and BAR_TOP < piece.y < PANEL_BOTTOM
-        and letters(piece.text).startswith(("highlight", "typekeywords"))
-        for piece in pieces
+def _in_use(title: _Piece, pieces: Iterable[_Piece], found: Panels) -> bool:
+    """Whether there is a window on the left, and not only something with a name where its title would be."""
+    known = any(alike(title.text, name) >= ALIKE for name in TITLES)
+    return (
+        known
+        or bool(found.kinds)
+        or any(
+            piece.x < PANEL_WIDTH
+            and BAR_TOP < piece.y < PANEL_BOTTOM
+            and letters(piece.text).startswith(("highlight", "typekeywords"))
+            for piece in pieces
+        )
     )
 
 
@@ -483,7 +558,8 @@ def _lines(pieces: Sequence[_Piece]) -> list[str]:
 
 def _description(pieces: Sequence[_Piece]) -> tuple[tuple[str, ...], list[_Piece]]:
     """The text in the box that comes up beside an item, and everything else."""
-    lines = sorted(pieces, key=lambda piece: piece.y)
+    halves = {_joined(one, two): (one, two) for one, two in _side_by_side(pieces)}
+    lines = sorted([*pieces, *halves], key=lambda piece: piece.y)
     best: list[_Piece] = []
     for start, first in enumerate(lines):
         column = [first]
@@ -497,8 +573,25 @@ def _description(pieces: Sequence[_Piece]) -> tuple[tuple[str, ...], list[_Piece
             best = column
     if len(best) < FEWEST_LINES:
         return (), list(pieces)
-    others = [piece for piece in pieces if piece not in best]
+    used = [part for piece in best for part in halves.get(piece, (piece,))]
+    others = [piece for piece in pieces if piece not in used]
     return tuple(piece.text for piece in best), others
+
+
+def _side_by_side(pieces: Sequence[_Piece]) -> Iterator[tuple[_Piece, _Piece]]:
+    lines = sorted(pieces, key=lambda piece: piece.y)
+    for start, first in enumerate(lines):
+        for piece in lines[start + 1 :]:
+            if piece.y - first.y > ROW / 2:
+                break
+            one, two = sorted((first, piece), key=lambda piece: piece.left)
+            if 0 <= two.left - one.right < NEXT_WORD:
+                yield one, two
+
+
+def _joined(one: _Piece, two: _Piece) -> _Piece:
+    top, bottom = min(one.top, two.top), max(one.bottom, two.bottom)
+    return _Piece(f"{one.text} {two.text}", one.left, top, two.right, bottom)
 
 
 def _telling(column: Sequence[_Piece]) -> bool:

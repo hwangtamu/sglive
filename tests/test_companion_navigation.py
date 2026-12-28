@@ -1,0 +1,402 @@
+"""The way to what cannot be seen: on foot by the small map, and home where a waypoint is the only way out."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+
+import pytest
+from companion import exchange, navigation, ocr, places, play, scene, trade
+from companion.landmarks import FAUSTUS, STASH
+from companion.ocr import Word
+from tests.hideout import GAME, Hideout, Item
+from tests.test_companion_play import drawn, game, request  # noqa: F401
+
+pytest.importorskip("cv2")
+
+HOME, MINE = "HideoutCoastal", "Delve_Main"
+# Friends of the player, as the small map of the stand-in shows them.
+PEOPLE = {"Niko": (900.0, -700.0), "Alva": (-700.0, 300.0), "Cassia": (300.0, 900.0)}
+
+
+def sent_to(game: Hideout, goal: str, area: str = HOME, steps: int = 6):
+    """Lets the trader or the stower ask for the way to what they do not see. Gives the companion and the trouble."""
+    played = request(game, "附近有什么", "没什么。", area=area, steps=steps)
+    companion, game.done[:] = played.companion, []
+    companion.trader.attach(GAME[0])
+    try:
+        asyncio.run(companion.walk_to(goal))
+    except Exception as trouble:
+        return companion, str(trouble)
+    return companion, ""
+
+
+def places_of(events: list[dict]) -> list[tuple[float, float]]:
+    return [event["at"] for event in events if event["kind"] == "LeftMouseUp"]
+
+
+@pytest.mark.parametrize("at", [(-1700.0, 200.0), (200.0, -1100.0), (1500.0, 800.0)])
+def test_the_small_map_leads_to_faustus(game: Hideout, at: tuple[float, float]) -> None:
+    game.things["FAUSTUS"] = game.people["Faustus"] = at
+    _, trouble = sent_to(game, FAUSTUS)
+    assert not trouble and not game.held
+    assert navigation.find(FAUSTUS, scene.arrange(game.draw(False)[1], (1728, 1000)))
+    # Every step went there, and the first one was a long one.
+    assert 1 <= len(game.done) <= 4 and set(game.done) == {"ground"}
+    x, y = places_of(game.events)[0]
+    step = x - 40 - 1728 / 2, y - 60 - 500
+    assert math.hypot(*step) > 350
+    assert (step[0] * at[0] + step[1] * at[1]) / math.hypot(*step) / math.hypot(
+        *at
+    ) > 0.85
+
+
+def test_faustus_who_is_not_here(game: Hideout) -> None:
+    _, trouble = sent_to(game, FAUSTUS, steps=2)
+    assert "没找到浮士德" in trouble and game.done == ["ground", "ground"]
+    assert not game.held
+
+
+def test_the_way_leads_around_people(game: Hideout) -> None:
+    game.things["STASH"] = (-1040.0, -120.0)
+    # The first step to the left would hit the one who stands there.
+    game.hirelings = {"Edric, the Bold": (-290.0, -130.0)}
+    request(game, "打开仓库", area=HOME)
+    assert game.stash_open and set(game.done) == {"ground", "STASH"}
+
+
+def test_somebody_who_was_hit_is_sent_away(game: Hideout) -> None:
+    game.things["STASH"] = (-1040.0, -120.0)
+    # The name cannot be read.
+    game.hirelings, game.nameless = {"Edric, the Bold": (-290.0, -130.0)}, True
+    played = request(game, "打开仓库", area=HOME)
+    assert game.done[0] == "Edric, the Bold", played.said
+    assert game.done[-1] == "STASH" and game.stash_open and not game.held
+    # Nobody was hired or dismissed.
+    assert not game.hired and "somebody" not in game.done
+
+
+def test_nobody_is_talked_to_for_ever(game: Hideout) -> None:
+    del game.things["STASH"]
+    # There is a crowd, and no name can be read.
+    game.nameless, game.hirelings = True, {
+        f"{x}, the {y}": (x * 90.0, y * 190.0)
+        for x in range(-12, 13)
+        for y in range(-6, 6)
+    }
+    played = request(game, "打开仓库", area=HOME, steps=8)
+    assert "窗口" in played.said and not game.held
+    assert len(game.done) == 1 + navigation.MOST_WINDOWS
+
+
+def at_the_mine(game: Hideout) -> None:
+    """Where neither a portal nor the command helps, but there is a waypoint."""
+    game.things = {"WAYPOINT": (200.0, -150.0), "NIKO THE MAD": (-250.0, -160.0)}
+    game.refusals["/hideout"] = "You can't go to this area from here."
+    game.bag = {0: Item("Portal Scroll", 30)}
+
+    def home() -> None:
+        game.journal.state.area_id, game.place = HOME, (0.0, 0.0)
+        game.things = {"STASH": (-1040.0, -120.0), "MAP DEVICE": (330.0, 120.0)}
+
+    game.home = home
+
+
+@pytest.mark.parametrize("names_shown", [True, False])
+def test_the_waypoint_leads_home(game: Hideout, names_shown: bool) -> None:
+    at_the_mine(game)
+    game.names_shown = names_shown
+    played = request(game, "打开仓库", area=MINE)
+    way = ["WAYPOINT", "Click to travel to your Hideout", "ground", "STASH"]
+    assert game.done == way, played.said
+    assert game.stash_open and not game.held and "仓库已打开" in played.said
+    # That has cost nothing.
+    assert game.bag[0].count == 30 and not game.sent and not played.asked
+
+
+@pytest.mark.parametrize("wish", ["回藏身处", "带我回家", "take me back to my hideout"])
+def test_the_program_goes_home_by_itself(game: Hideout, wish: str) -> None:
+    at_the_mine(game)
+    played = request(game, wish, area=MINE)
+    assert played.said == "到藏身处了。" and not played.asked
+    assert game.journal.state.area_id == HOME and not game.world_open
+    game.done.clear()
+    assert request(game, wish, area=HOME).said == "已经在藏身处了。"
+    assert not game.done
+
+
+def test_the_model_leaves_the_known_ways_to_the_program(game: Hideout) -> None:
+    at_the_mine(game)
+    played = request(
+        game,
+        "回藏身处看看仓库里有什么",
+        "# 先回去\ngoto 藏身处",
+        "goto #2 仓库",
+        "done 仓库是空的。",
+        area=MINE,
+    )
+    assert game.stash_open and played.said == "仓库是空的。"
+    # The log says where the character is now, and the model hears of it.
+    assert "goto 藏身处（" in played.text(1)
+    assert "换了地方，现在在 Hideout Coastal" in played.text(1)
+    assert "打开了窗口「STASH」" in played.text(2) and not game.sent
+
+
+def test_the_model_clicks_on_a_stash_that_is_not_in_the_list(game: Hideout) -> None:
+    """A small model copies that from the example in its rules."""
+    game.things = {"STASH": (-1040.0, -120.0), "MAP DEVICE": (330.0, 120.0)}
+    wish = "我想看看仓库里 Dump 页有什么"
+    played = request(
+        game,
+        wish,
+        "goto Hideout",
+        '# 先开仓库\nclick #3 STASH\nclick "Dump"',
+        "done Dump 页是空的。",
+        area=HOME,
+    )
+    assert "人已经在藏身处了" in played.text(1)
+    assert "goto 仓库（" in played.text(2) and "打开了窗口「STASH」" in played.text(2)
+    assert game.stash_open and game.page == "Dump"
+    # From elsewhere the way can cost a portal, so it is not done without being said.
+    game.stash_open = game.bag_open = False
+    at_the_mine(game)
+    del game.things["WAYPOINT"]
+    played = request(game, wish, 'click "STASH"', "这里没有仓库。", area=MINE)
+    assert "清单里没有仓库。要走过去就写 goto 仓库" in played.text(1)
+    assert game.bag[0].count == 30 and not game.sent
+
+
+def test_the_model_can_only_go_to_places_the_program_knows(game: Hideout) -> None:
+    played = request(game, "去公会仓库", "goto 公会仓库", "点不到。", area=HOME)
+    assert "goto 只能去" in played.text(1) and not game.done
+    # Without the log nobody knows whether this is the hideout already.
+    played = request(game, "回家看看背包", "goto 藏身处", "不行。")
+    assert "type /hideout" in played.text(1) and not game.events
+
+
+def test_the_model_is_not_believed_that_it_is_home(game: Hideout) -> None:
+    at_the_mine(game)
+    del game.things["WAYPOINT"]
+    typed = "key enter\ntype /hideout\nkey enter"
+    played = request(
+        game,
+        "回藏身处看看背包",
+        typed,
+        "done 已经回到藏身处了。",
+        "这里不让回去。",
+        area=MINE,
+    )
+    assert "游戏说：You can't go to this area from here" in played.text(1)
+    assert "人还在 Delve Main，不在藏身处" in played.text(2)
+    assert played.said == "这里不让回去。"
+
+
+@pytest.mark.parametrize(
+    ("wish", "homeward"),
+    [
+        ("先回藏身处，再打开仓库", True),
+        ("回一趟家看看仓库", True),
+        ("到我的藏身处去开图", True),
+        ("go back to my hideout and open a map", True),
+        ("去找商家卖东西", False),
+        ("看看大家在说什么", False),
+        ("去公会的藏身处", False),
+        ("go to the guild hideout", False),
+    ],
+)
+def test_who_wants_to_be_at_home(wish: str, homeward: bool) -> None:
+    assert bool(play.HOMEWARD.search(wish)) == homeward
+
+
+def test_the_hideout_of_the_guild_is_another_one(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_the_mine(game)
+    across, icons = 573, {
+        490: "Click to travel to your Guild Hideout",
+        452: "Click to travel to Kingsmarch",
+        414: "Click to travel to your Hideout",
+    }
+    monkeypatch.setattr("tests.hideout.ICONS", (across, icons))
+    request(game, "回藏身处", area=MINE)
+    assert game.done == ["WAYPOINT", "Click to travel to your Hideout"]
+    # Nobody clicks on what was not read.
+    at_the_mine(game)
+    del icons[414]
+    game.done.clear()
+    played = request(game, "回藏身处", area=MINE)
+    assert "没找到自己的藏身处" in played.said and game.done == ["WAYPOINT"]
+
+
+def test_an_exchange_begins_with_the_way_to_faustus(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_the_mine(game)
+    home, faustus = game.home, (1500.0, 300.0)
+
+    def with_faustus() -> None:
+        home()
+        game.things["FAUSTUS"] = game.people["Faustus"] = faustus
+
+    async def shut(trader) -> bool:
+        return False
+
+    async def opens(trader) -> bool:
+        return game.done[-1:] == ["FAUSTUS"]
+
+    def outside(image) -> exchange.Outside:
+        names = {word.text: word.centre for word in [*game.words.values()][-1]}
+        x, y = names.get("FAUSTUS", (0, 0))
+        return exchange.Outside((x / 1728, y / 1000) if x else None, None, None)
+
+    game.home = with_faustus
+    monkeypatch.setattr(ocr, "ready", lambda: True)
+    monkeypatch.setattr(exchange, "outside", outside)
+    monkeypatch.setattr(trade.Trader, "is_open", shut)
+    monkeypatch.setattr(trade.Trader, "arrive", opens)
+    monkeypatch.setattr(trade.Trader, "park", lambda trader: None)
+    for name in ("SOON", "NAMES_SHOWN"):
+        monkeypatch.setattr(trade, name, 0.05)
+    played = request(game, "去浮士德那里", area=MINE, steps=8)
+    assert played.said == f"{trade.START}交易所打开了。" and not played.asked
+    assert game.done[:2] == ["WAYPOINT", "Click to travel to your Hideout"]
+    assert set(game.done[2:-1]) == {"ground"} and game.done[-1] == "FAUSTUS"
+    assert not game.held and not game.sent and game.bag[0].count == 30
+
+
+def test_a_place_that_lets_nobody_out(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_the_mine(game)
+    del game.things["WAYPOINT"]
+    # From an earlier try. It says nothing about this one.
+    game.chat.append("Failed to use item: Portals are disabled here.")
+    post = game.CGEventPost
+
+    def event(tap, message) -> None:
+        post(tap, message)
+        if message["kind"] == "RightMouseUp":
+            game.chat.append("Failed to use item: Portals are disabled here.")
+
+    monkeypatch.setattr(game, "CGEventPost", event)
+    played = request(game, "打开仓库", area=MINE)
+    assert "传送点" in played.said and not game.held and not game.bag_open
+    assert sum(e["kind"] == "RightMouseUp" for e in game.events) == 1
+    # Monsters can be around, so nobody walks about.
+    assert not game.done and not played.asked
+
+
+def test_a_town_that_does_not_know_the_command(game: Hideout) -> None:
+    at_the_mine(game)
+    del game.things["WAYPOINT"]
+    played = request(game, "回家", area="1_1_town")
+    assert game.sent == ["/hideout"] and "不让" in played.said
+    # A scroll is of no use here.
+    assert not game.bag_open and not game.done
+
+
+def test_what_was_seen_once_is_found_from_elsewhere(game: Hideout) -> None:
+    game.people = dict(PEOPLE)
+    companion, _ = sent_to(game, STASH)
+    assert game.done == ["STASH"]
+    assert json.loads(places.FILE.read_text(encoding="utf-8"))[HOME][STASH]
+    # Far away from it, another companion knows the way.
+    game.place, game.stash_open, game.bag_open = (1300.0, 700.0), False, False
+    game.events.clear()
+    companion, trouble = sent_to(game, STASH)
+    assert not trouble and game.stash_open and len(game.done) <= 6
+    x, y = places_of(game.events)[0]
+    assert x < 40 + 864 and y < 60 + 500
+
+
+def test_a_place_is_only_known_as_long_as_the_names_agree(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(places, "FILE", tmp_path / "places.json")
+    known, names = places.Places(), {"niko": (1.0, 0.0), "alva": (0.0, 2.0)}
+    known.learn(HOME, STASH, (0.5, -0.5), names)
+    # The character went one to the left and two up, and there is somebody else now.
+    moved = {"niko": (2.0, 2.0), "alva": (1.1, 4.0), "einhar": (9.0, 9.0)}
+    x, y = places.Places().find(HOME, STASH, moved)
+    assert x == pytest.approx(1.55) and y == pytest.approx(1.5)
+    assert known.find(HOME, FAUSTUS, moved) is None
+    assert known.find("HideoutShapersRealm", STASH, moved) is None
+    # One name can belong to anybody, and here the furniture was moved.
+    assert known.find(HOME, STASH, {"niko": (2.0, 2.0)}) is None
+    assert known.find(HOME, STASH, {"niko": (2.0, 2.0), "alva": (5.0, -4.0)}) is None
+    # Nothing is known without names around it.
+    known.learn(HOME, FAUSTUS, (1.0, 1.0), {"niko": (2.0, 2.0)})
+    assert not known.knows(HOME, FAUSTUS)
+
+
+def test_the_small_map_tells_ways(monkeypatch) -> None:
+    side, share = places.READ_SIDE, places.READ_SIDE / scene.MAP_WIDTH
+
+    def written(text: str, right: float, down: float) -> Word:
+        """A name over an icon that is so many heights of the window away from the character."""
+        x = side - places.CHARACTER[0] * share + right * places.SCALE * share
+        y = places.CHARACTER[1] + down * places.SCALE - places.ABOVE_ICON
+        return Word(text, x - 20, y * share - 6, x + 20, y * share + 6)
+
+    words = [written("Faustus", -1, 0.5), written("Niko", 1, 1), written("Dan", 2, -2)]
+    words += [written("Rin", 0, 1), written("Rin", 0, 2), written("40", 1, 0)]
+    monkeypatch.setattr(places, "corner", lambda jpeg: words)
+    ways = places.on_map(b"")
+    assert ways.keys() == {"faustus", "niko", "dan"}
+    assert ways["faustus"] == pytest.approx((-1, 0.5))
+    assert places.direction(ways["faustus"]) in ("左", "左下")
+    assert places.direction(ways["dan"]) == "右上"
+
+
+def test_the_ground_is_seen_at_an_angle() -> None:
+    wide = 16 / 9
+    # A name below the character's own place stands over the ground right there.
+    assert places.ground((0.5, 0.4), wide) == pytest.approx((0, 0))
+    near = places.ground((0.6, 0.6), wide)
+    away = places.ground((0.6, 0.1), wide)
+    # What is higher up is farther away than it looks, to the side too.
+    assert near[0] < 0.1 * wide < away[0] and -away[1] > 0.3 * 1.1 and near[1] < 0.2
+
+
+def test_the_map_of_the_world_is_a_window() -> None:
+    title = Word("WORLD", 290, 58, 375, 78)
+    names = [Word("STASH", 900, 300, 960, 320), Word("The Coast", 300, 500, 380, 520)]
+    seen = scene.arrange([title, *names], (1920, 1080))
+    assert seen.left == "WORLD" and scene.covered(seen)
+    # Somebody can stand where the title would be.
+    seen = scene.arrange([title._replace(text="NIKO"), *names], (1920, 1080))
+    assert not seen.left
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Failed to use item: Portals are disabled here.",
+        "You can't go to this area from here.",
+        "Failed to use item: Porta1s are disabIed here",
+    ],
+)
+def test_the_game_says_no(said: str) -> None:
+    assert scene.refusals([Word("STASH", 0, 0, 1, 1), Word(said, 0, 0, 1, 1)])
+    assert not scene.refusals([Word("#Rin: portals please", 0, 0, 1, 1)])
+
+
+@pytest.mark.parametrize(
+    "words, home",
+    [
+        ("回藏身处", True),
+        ("帮我回到我的藏身处去。", True),
+        ("先回家吧", True),
+        ("go home", True),
+        ("Go back to my hideout.", True),
+        ("回藏身处然后打开仓库", False),
+        ("藏身处在哪", False),
+        ("不要回藏身处", False),
+        ("去朋友的藏身处", False),
+        ("go to his hideout", False),
+        ("回去", False),
+    ],
+)
+def test_only_the_own_hideout_is_home(words: str, home: bool) -> None:
+    assert bool(navigation.HOME.fullmatch(words)) == home
