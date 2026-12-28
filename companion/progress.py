@@ -308,11 +308,16 @@ class Progress:
             return f"我先停在这里：{self}。"
         return "好了。"
 
-    def next_step(self, size: tuple[int, int]) -> str:
-        """What comes next on the way of a map, in the coordinates of the model. Empty if there is no such way."""
+    def next_step(
+        self, size: tuple[int, int], number: Callable[[Point], str] = lambda at: ""
+    ) -> str:
+        """What comes next on the way of a map. Empty if there is no such way.
+
+        Places are given in the coordinates of the model or, if it has a list, by the `number` of what is there.
+        """
 
         def place(at: Point) -> str:
-            return f"{round(at[0] * size[0])} {round(at[1] * size[1])}"
+            return number(at) or f"{round(at[0] * size[0])} {round(at[1] * size[1])}"
 
         self.unknown = ""
         # Without the places of the windows the program knows less than the model, and at first also about what the player
@@ -320,7 +325,7 @@ class Progress:
         known = self.goal and self.nodes is not None and not self.unclear
         step = self._step(place) if known else ""
         # The same place is not measured the same every time.
-        reached = re.sub(r"\d+ \d+", "", step), str(self)
+        reached = re.sub(r"\d+ \d+|#\d+", "", step), str(self)
         self.repeated = self.told[reached] if step else 0
         self.told[reached] += 1
         return f"\n\n程序看下来，{step}。和截图对不上就按截图来。" if step else ""

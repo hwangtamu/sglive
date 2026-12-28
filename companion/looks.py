@@ -10,7 +10,7 @@ import io
 from pathlib import Path
 
 from companion.panels import KIND_NAMES, Panels, Point
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 FOLDER = Path(__file__).resolve().parents[1] / "results/companion/looks"
 
@@ -26,6 +26,8 @@ SIZES = (0.88, 0.94, 1, 1.06, 1.12)
 # Measured with the icons of all tiers: the rims of two maps agree by at least 0.7, and those of other things by at most
 # 0.4. The numbers agree by at least 0.92 if the tier is the same, and by at most 0.90 if it is another one.
 MAP_ALIKE, KIND_ALIKE = 0.55, 0.91
+# By how many levels the pixels of one cell differ on average between two pictures while the same thing lies in it.
+SAME_LEVELS = 6
 
 
 class Looks:
@@ -102,6 +104,11 @@ class Looks:
 def item(jpeg: bytes, at: Point, found: Panels) -> Image.Image:
     """The picture of a cell in the inventory."""
     return _cut(_open(jpeg), at, found.bag_cell, CELL)
+
+
+def same(look: Image.Image, other: Image.Image) -> bool:
+    """Whether two pictures of a cell show the same thing."""
+    return max(ImageStat.Stat(ImageChops.difference(look, other)).mean) < SAME_LEVELS
 
 
 def _open(jpeg: bytes) -> Image.Image:

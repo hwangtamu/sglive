@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +19,14 @@ LOGIN = re.compile(r"(?:async )?connect\w* to \S+\.login\.pathofexile\.com", re.
 OPENING = "LOG FILE OPENING"
 # Newer versions of the game write the second one too.
 LOG_NAMES = "Client.txt", "LatestClient.txt"
+# On Windows it is in the folder of the game: from Steam, from its own site, and from Epic. Steam lists the other places
+# where the player keeps games.
+STEAM_GAME = Path("steamapps/common/Path of Exile")
+STEAM_PLACES = re.compile(r'"path"\s+"((?:[^"\\]|\\.)+)"')
+USUAL_GAMES = (
+    Path("C:/Program Files (x86)/Grinding Gear Games/Path of Exile"),
+    Path("C:/Program Files/Epic Games/PathOfExile"),
+)
 # A log grows to hundreds of megabytes; only lines with one of these are worth a regular expression.
 MARKS = (
     b"Generating level ",
@@ -73,7 +83,34 @@ def line_time(line: bytes) -> str | None:
     return None
 
 
+def steam_folder() -> Path | None:
+    """Where Steam is on Windows, as Steam itself has noted it down."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            return Path(winreg.QueryValueEx(key, "SteamPath")[0])
+    except OSError:
+        return None
+
+
+def steam_libraries(steam: Path) -> Iterator[Path]:
+    """All folders in which Steam keeps games."""
+    yield steam
+    try:
+        listed = (steam / "steamapps/libraryfolders.vdf").read_text(encoding="utf-8")
+    except OSError:
+        return
+    for place in STEAM_PLACES.findall(listed):
+        yield Path(place.replace("\\\\", "\\"))
+
+
 def default_logs() -> list[Path]:
+    if sys.platform == "win32":
+        steam = steam_folder()
+        libraries = steam_libraries(steam) if steam else ()
+        games = [*(place / STEAM_GAME for place in libraries), *USUAL_GAMES]
+        return [game / "logs" / LOG_NAMES[0] for game in dict.fromkeys(games)]
     library = Path.home() / "Library"
     support = library / "Application Support"
     return [
@@ -94,6 +131,12 @@ def find_log(configured: str) -> Path | None:
 
 def log_of(process: int) -> Path | None:
     """The log that a running game has open, wherever it is installed. None if the system knows of none."""
+    if sys.platform == "win32":
+        from companion import windows
+
+        program = windows.program(process)
+        logs = [program.parent / "logs" / name for name in LOG_NAMES] if program else []
+        return next((path for path in logs if path.is_file()), None)
     try:
         listed = subprocess.run(
             ["lsof", "-w", "-p", str(process), "-Fn"],

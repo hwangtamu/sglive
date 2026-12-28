@@ -1,0 +1,902 @@
+"""The closed loop for what no rule knows: small models look, the large one decides, the program acts and looks again.
+
+One round goes like this:
+
+1. The small models on this computer turn the window into a numbered list (scene.py), in a fraction of a second.
+2. The large model gets the list as text with what was done so far, and answers with a few actions on those numbers. It
+   gets a screenshot only if it asks for one, because it needs many times longer for that.
+3. The program finds each thing again where it is now, clicks it, and looks until the game stands still. A character that
+   has to walk to a chest gets the time for that. What has changed goes into the next round.
+
+So the large model decides what is to be done, and never where something is or whether a click has worked.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import math
+import re
+import time
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple
+
+from companion import control, landmarks, looks, panels, scene
+from companion.answer import uses_pixels
+from companion.control import Action
+from companion.guide import PLAY_MAPS, PLAY_PROMPT
+from companion.ocr import Word, letters
+from companion.panels import Point
+from companion.pictures import WHOLE_SIDE, panel_unchanged, prepare
+from companion.progress import Progress
+from companion.scene import (
+    BAG,
+    DIRECTIONS,
+    KINDS,
+    LEFT,
+    MAPS,
+    RIGHT,
+    TABS,
+    Scene,
+    Thing,
+)
+from PIL import Image
+
+# What was decided and done, round by round, for finding out later what went wrong. The older half goes if it gets large.
+ROUNDS = Path(__file__).resolve().parents[1] / "results/companion/rounds.jsonl"
+LARGEST_FILE = 4_000_000
+
+# The large model has thought for some time. What it chose is looked for again if the last look is older than this.
+STALE = 0.7
+# How long a click may show no effect until it is taken for one that has none, and how long the game has to stand still
+# after a walk until nothing opens any more.
+PATIENCE, ARRIVED = 1.2, 0.9
+# What only moves the pointer or types shows its effect at once. A click needs the server's answer at times.
+QUICK, SOON = 0.4, 0.2
+# How long the companion waits for the game to stand still, and how long while the character walks or an area loads.
+LONGEST_CHANGE, LONGEST_WALK = 3.0, 12.0
+BETWEEN_LOOKS = 0.05
+# How long it waits for words that are to come up on the screen.
+LONGEST_WAIT = 6.0
+# Many clicks in the cells of one grid need no look after each of them.
+BETWEEN_CLICKS = 0.05
+# The description of an item comes up this long after the pointer has reached it.
+DESCRIBED = 0.15
+MOST_ACTIONS, MOST_TARGETS = 6, 60
+# So many rounds in a row without any effect, and the companion gives up. From the second one the model gets a picture.
+MOST_MISSES = 3
+# How long until a request that has failed is sent once more.
+ONCE_MORE = 1.0
+# What to try after an action that had no effect.
+HINTS = {
+    "type": "，可能还没点输入框",
+    "scroll": "，可能到头了，或者鼠标没停在要滚的地方",
+}
+# One notch of the wheel, as `scroll_by` counts it.
+NOTCH = 100
+# The top of the window can be its title bar.
+SAFE_TOP = 0.015
+# Between a window on the left and one on the right the pointer hides nothing.
+ASIDE = 0.56, 0.5
+# From a name in the world to the thing below it, and how far one walk goes, in heights of the window.
+BODY, STEP = 0.07, 0.3
+# Around a name a click on the ground hits somebody: so far to both sides, above, and below it.
+ASTRIDE, ABOVE, BELOW = 0.05, 0.02, 0.12
+# Where a window on one side is compared with itself, for what cannot be read in it.
+SIDES = {LEFT: 0.1, KINDS: 0.1, MAPS: 0.1, TABS: 0.1, RIGHT: 0.9, BAG: 0.9}
+# So few cells are told with all that their descriptions say, and so much of each.
+FEW_ITEMS, LONGEST_ITEM = 4, 300
+
+# The player speaks of what only a picture shows.
+SHOW = re.compile("截图|画面|长什么样|图标|颜色|screenshot|picture", re.IGNORECASE)
+NUMBERS = re.compile(r"#\s*(\d+)(?:\s*(?:-|–|—|~|～|到|至)\s*#?\s*(\d+))?")
+# "#41, 43 和 45" has a sign only before the first one.
+MORE_NUMBERS = re.compile(r"(?<=\d)\s*[,，、和]\s*(?=\d)")
+PLACE = re.compile(r"[(（]\s*-?\d+\s*[,，]\s*-?\d+\s*[)）]")
+QUOTED = re.compile(r"[\"“「『]([^\"”」』]+)[\"”」』]")
+AROUND_NAMES = " \t\"'“”「」『』:：,，()（）"
+# These cannot be taken back. The player has to do them.
+RISKY = re.compile(
+    r"destroy|delete|reclaim|log ?out|exit to|quit|abandon|disband|kick|^/(?:leave|exit|reset)",
+    re.IGNORECASE,
+)
+# These only if the player has asked for something like it.
+ACCEPT = re.compile("^accept", re.IGNORECASE)
+ACCEPTING = re.compile("接受|同意|确认|交易|组队|进队|accept|trade", re.IGNORECASE)
+# What the player says who wants something to be written in the chat. A command that begins with / is none.
+CHATTING = re.compile(
+    "说|发|聊|告诉|回复|喊|私|密|chat|say|tell|whisper", re.IGNORECASE
+)
+ENTER = {"enter", "return"}
+# What goes into the inventory or out of it, and what is only a question.
+MOVING = re.compile(
+    "[存放搬塞扔丢拿取捡拾卖]|挑出|清空|收起|put|store|move|take|pick|sell|drop|dump",
+    re.IGNORECASE,
+)
+ASKING = re.compile(
+    r"[吗么呢几哪谁?？]|多少|有没有|是不是|是什么|怎|为什么|看看|看一下|告诉|说说|what|how|where|which",
+    re.IGNORECASE,
+)
+
+
+class View(NamedTuple):
+    """One look at the game."""
+
+    # What the desktop gives: the picture, where the pointer is in it, and where the window is on the screen.
+    picture: object
+    words: Sequence[Word]
+    size: tuple[int, int]
+    scene: Scene
+    taken: float
+
+
+class Aim(NamedTuple):
+    """What an action is meant for: a thing of the list, words on the screen, or a point of the window."""
+
+    name: str
+    thing: Thing | None = None
+    # A part of the thing's text, or what to look for without a thing.
+    words: str = ""
+    at: Point | None = None
+
+
+class Stopped(Exception):
+    """The request ends here. The text is for the player."""
+
+
+class Player:
+    """One request of the player, from the first look to the answer."""
+
+    def __init__(
+        self,
+        companion,
+        question: str,
+        picture,
+        process: int,
+        note: Callable[[str], None],
+    ) -> None:
+        self.companion, self.desktop = companion, companion.desktop
+        self.wish, self.process, self.note = question, process, note
+        # The picture from the moment of the request, which says what "this" is.
+        self.first = picture
+        self.pixels = uses_pixels(companion.adviser.model)
+        self.progress = Progress(question, picture.pointer)
+        # One line for each round: what the model meant to do, what was done, and what came of it.
+        self.history: list[str] = []
+        self.held: list[str] = []
+        self.misses = 0
+        # Whether anything has changed since the request, and whether the end was doubted already.
+        self.changed = self.doubted = False
+        # Whether the game's chat may be open, where strangers read what is typed.
+        self.chatting = False
+        self.view: View | None = None
+        # What lies in the cells of the inventory, as far as it was read, and how those cells looked.
+        self.items: dict[str, tuple[str, Image.Image]] = {}
+
+    async def play(self, now: datetime) -> str:
+        """Goes on until the model answers. Gives the answer."""
+        try:
+            control.letters_only()
+            self.view = await self.look()
+            this = control.THIS_ONE.search(self.wish)
+            if this and not self.view.scene.told:
+                self.view = await self.see(self.first)
+            showing = bool(SHOW.search(self.wish)) or bool(this) and self.puzzling()
+            for turn in range(1, self.companion.settings.companion_max_steps + 1):
+                begin = time.perf_counter()
+                await self.recognize()
+                showing |= not self.view.scene.things or self.misses > 1
+                seen = time.perf_counter()
+                listed, asked, reply = await self.decide(turn, now, showing)
+                decided = time.perf_counter()
+                self.note(f"模型：{reply.strip()[:300]!r}")
+                actions, plain = control.parse(reply)
+                record, worked, shown, showing = [], None, showing, False
+                if thought := control.thought(reply):
+                    self.companion.show(thought)
+                    if not self.progress.goal:
+                        # Where the program knows the way, an old thought only leads a model back to it.
+                        record.append(thought)
+                said = self.answer(actions, plain, thought)
+                if said is not None and turn > 1 and (doubt := self.doubt()):
+                    self.doubted, said = True, None
+                    record.append(
+                        f"你说办完了，但是{doubt}。没办到就接着做，办不到就告诉玩家为什么，真的办到了就再写一次 done"
+                    )
+                elif said is None and any(action.name == "look" for action in actions):
+                    record.append("要看截图")
+                    # Nothing new is to be seen in a second one.
+                    worked, showing = False if shown else None, True
+                elif said is None:
+                    worked = await self.act(actions[:MOST_ACTIONS], listed, record)
+                done = time.perf_counter()
+                times = seen - begin, decided - seen, done - decided
+                self.keep(turn, asked, reply, record, times)
+                if said is not None:
+                    return said
+                self.history.append(f"第 {turn} 轮：" + "；".join(record))
+                if worked is not None:
+                    self.misses = 0 if worked else self.misses + 1
+                    self.changed |= worked
+                if self.misses == MOST_MISSES:
+                    raise Stopped("试了几次画面都没有变化，我先停下来。")
+            return "这一轮操作先到这里。"
+        except Stopped as stopped:
+            self.note(f"停下来：{stopped}")
+            return str(stopped)
+        finally:
+            # No key stays down, however the request ends.
+            for key in self.held:
+                try:
+                    control.key_up(key)
+                except Exception as error:
+                    self.note(f"没能松开 {key}：{error}")
+
+    def answer(self, actions: Sequence[Action], plain: str, thought: str) -> str | None:
+        """What the model has to say to the player, if it is done."""
+        if not actions:
+            # Notes without an action are no answer, but better than nothing.
+            return plain or thought or self.progress.result
+        if all(action.name == "done" for action in actions):
+            return actions[0].args or plain or self.progress.result
+        return None
+
+    def doubt(self) -> str:
+        """What speaks against the end of the request, as far as the program can count it. A model tells at times of a
+        success that there was none. It is asked only once, because it can be right."""
+        if self.doubted or self.progress.goal:
+            return ""
+        counted, now = self.progress.first, self.progress.last
+        if MOVING.search(self.wish) and counted is not None and counted == now:
+            return "背包和开始时一样多，看不出搬过东西"
+        if not (self.changed or ASKING.search(self.wish)):
+            return "到现在画面还没有因为你的动作变过"
+        return ""
+
+    # ---- Looking
+
+    async def look(self) -> View:
+        """Takes a picture of the window and reads it."""
+        # The pointer would hide a part of what is to be read.
+        picture = await self.capture(False)
+        if self.companion.captions is not None:
+            self.companion.captions.place(picture.frame)
+        return await self.see(picture)
+
+    async def capture(self, cursor: bool):
+        try:
+            return await asyncio.to_thread(self.desktop.capture, self.process, cursor)
+        except Exception as error:
+            self.note(f"截图出错：{error!r}")
+            raise Stopped("找不到游戏窗口，已停止操作。") from error
+
+    async def see(self, picture) -> View:
+        taken = time.perf_counter()
+        image = await asyncio.to_thread(_open, picture.jpeg)
+        words, found = await asyncio.gather(
+            asyncio.to_thread(scene.words_of, image),
+            asyncio.to_thread(
+                panels.read, picture.jpeg, picture.frame[3], picture.pointer
+            ),
+        )
+        seen = scene.arrange(words, image.size, found)
+        return View(picture, words, image.size, seen, taken)
+
+    async def recognize(self) -> None:
+        """Adds what is no text to the last look: what the player has taught, the nodes of the Atlas, and items."""
+        view, progress = self.view, self.progress
+        found, taught, nodes, inside = await self.companion.identify(
+            view.picture, view.picture.frame[3], progress
+        )
+        known = view.scene.known()
+        if nodes or progress.entered or view.scene.wide:
+            known += [
+                landmarks.named(landmarks.ACTIVATE, thing.at)
+                for thing in view.scene.find("ACTIVATE")[:1]
+            ]
+        names = {match.landmark.name for match in known}
+        matches = known + [m for m in taught if m.landmark.name not in names]
+        news = progress.see(found, matches, nodes, inside)
+        for change in filter(None, news.split("，")):
+            if self.history and change not in self.history[-1]:
+                self.history[-1] += f"；{change}"
+        if progress.placed and progress.in_world:
+            # The map was used up.
+            self.companion.moved = None
+        seen = scene.arrange(view.words, view.size, found, matches)
+        self.view = view._replace(scene=scene.with_items(seen, self.lying(seen)))
+        self.note(f"清单：{scene.summary(self.view.scene)}")
+
+    def lying(self, seen: Scene) -> dict[str, str]:
+        """What lies in the cells of the inventory that still look as they did when they were read."""
+        known = {}
+        for thing in seen.things:
+            if thing.part == BAG and thing.text in self.items:
+                name, look = self.items[thing.text]
+                if looks.same(look, self.cell(thing, seen)):
+                    known[thing.text] = name
+        return known
+
+    def cell(self, thing: Thing, seen: Scene) -> Image.Image:
+        return looks.item(self.view.picture.jpeg, thing.at, seen.found)
+
+    async def settle(
+        self,
+        before: View,
+        patience: float = PATIENCE,
+        aim: Thing | None = None,
+        part: str = "",
+    ) -> list[str]:
+        """Looks until the game has changed and stands still, or until it is clear that nothing happens. Gives what has
+        changed since `before`.
+
+        `aim` is what was clicked in the world: the character walks there first, and only then a window opens. `part` is
+        where the click was, if that was in a window.
+        """
+        begin = time.perf_counter()
+        until = begin + max(LONGEST_CHANGE, patience)
+        last, since = before, None
+        while True:
+            await asyncio.sleep(BETWEEN_LOOKS)
+            view = await self.look()
+            now = time.perf_counter()
+            loading = before.scene.things and not view.scene.things
+            if scene.still(last.scene, view.scene) and not loading:
+                since = since or last.taken
+            else:
+                since = None
+            if loading or scene.walked(last.scene, view.scene):
+                until = min(max(until, now + PATIENCE), begin + LONGEST_WALK)
+            last = self.view = view
+            if since is not None:
+                rest = now - max(since, begin)
+                changes = self.changes(before, view, part)
+                opened = scene.opened(before.scene, view.scene)
+                gone = aim and scene.again(aim, before.scene, view.scene) is None
+                if opened or gone or changes and rest > (ARRIVED if aim else SOON):
+                    return changes
+                if now - begin > patience and not changes:
+                    return []
+            if now > until:
+                return self.changes(before, view, part)
+
+    def changes(self, before: View, after: View, part: str = "") -> list[str]:
+        """What has changed between two looks. In a window that also counts if it is nothing that can be read."""
+        found = scene.news(before.scene, after.scene)
+        if found or part not in SIDES or after.scene.told:
+            return found
+        pictures = before.picture, after.picture
+        if before.picture.frame != after.picture.frame or panel_unchanged(
+            *(picture.jpeg for picture in pictures),
+            (SIDES[part], 0.4),
+            [picture.pointer for picture in pictures],
+        ):
+            return []
+        return ["窗口里的图变了"]
+
+    # ---- Deciding
+
+    async def decide(
+        self, turn: int, now: datetime, showing: bool
+    ) -> tuple[Scene, str, str]:
+        """Asks the large model for the next actions. Gives the list it chose from, the question, and the reply."""
+        companion, progress, seen = self.companion, self.progress, self.view.scene
+        size = self.size
+        step = progress.next_step(size, self.numbered)
+        if progress.repeated == MOST_MISSES:
+            raise Stopped(self.stuck())
+        parts = []
+        if turn == 1:
+            parts.append(f"战绩：\n{companion.journal.situation(now)}")
+        if self.history:
+            done = "\n".join(self.history[-control.LONGEST_HISTORY :])
+            parts.append(f"前面几轮已经做完的：\n{done}")
+        parts.append(f"最新画面的清单：\n{scene.describe(seen, size)}")
+        shot = ()
+        if showing:
+            picture = await self.capture(True)
+            shot = await asyncio.to_thread(prepare, picture.jpeg, picture.pointer)
+            parts.append(
+                "附上了两张截图：整个窗口，和鼠标指针周围的放大画面。清单里没有的，按第一张图里的位置点。"
+            )
+        if turn == 1 and control.THIS_ONE.search(self.wish):
+            parts.append(self.pointed())
+        parts.append(step.strip())
+        if turn == 1:
+            parts.append(f"玩家说：{self.wish}")
+        else:
+            parts.append(control.next_round(self.wish, str(progress)).strip())
+        text = "\n\n".join(filter(None, parts))
+        system = PLAY_PROMPT.format(
+            most=MOST_ACTIONS, right=size[0] - 1, bottom=size[1] - 1
+        )
+        if progress.goal or progress.activating or progress.taking:
+            system += PLAY_MAPS
+        for again in (False, True):
+            pieces = companion.adviser.ask(
+                text, shot, companion.lately(now), system=system
+            )
+            try:
+                return seen, text, "".join([piece async for piece in pieces])
+            except Exception as error:
+                # The way to a server far away breaks at times. Half of a task is worse than a second more.
+                if again:
+                    raise
+                self.note(f"模型没有答上来，再问一次：{error!r}")
+                await asyncio.sleep(ONCE_MORE)
+        raise AssertionError("one of the two has returned or raised")
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """What the coordinates for the model run to: the picture that it gets, if it gives the pixels of that."""
+        if not self.pixels:
+            return control.GRID
+        width, height = self.view.size
+        smaller = min(1, WHOLE_SIDE / max(width, height))
+        return round(width * smaller), round(height * smaller)
+
+    def numbered(self, at: Point) -> str:
+        """The number of what is at a place, for the steps that the program knows."""
+        number = self.view.scene.number(at)
+        return f"#{number}" if number else ""
+
+    def puzzling(self) -> bool:
+        """Whether nothing can be read of what the player points at."""
+        seen = self.view.scene
+        return not seen.told and seen.number(self.first.pointer) is None
+
+    def pointed(self) -> str:
+        """What "this one" means: what the pointer was on when the player spoke."""
+        (x, y), number = self.first.pointer, self.view.scene.number(self.first.pointer)
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            return ""
+        there = f"({round(x * self.size[0])},{round(y * self.size[1])})"
+        if number:
+            there = f"#{number} {self.view.scene.things[number - 1].name}"
+        return f"玩家说话时鼠标指着 {there}，玩家说“这个”“它”就是指那里的东西。"
+
+    def stuck(self) -> str:
+        """What the player is told if the program knows the next step, and it does not work."""
+        progress = self.progress
+        if progress.placed:
+            # All is done, and the model only waits for the portals. Or the button does nothing.
+            return progress.result
+        if progress.unknown:
+            thing = landmarks.KNOWN[progress.unknown][0]
+            return f"画面里没找到{thing}，走到看得见它的地方再叫我。"
+        return "同一步试了几次都没成，我先停下来。"
+
+    # ---- Acting
+
+    async def act(
+        self, actions: Sequence[Action], listed: Scene, record: list[str]
+    ) -> bool | None:
+        """Does one action after the other, until one does not work. Gives whether anything has changed, or None if
+        nothing was tried that should change something."""
+        worked = None
+        for place, action in enumerate(actions, 1):
+            if action.name == "done":
+                # The model has not seen yet what came of the other actions.
+                continue
+            self.in_front()
+            if time.perf_counter() - self.view.taken > STALE:
+                self.view = await self.look()
+                await self.uncover(listed)
+            try:
+                told, changes = await self.do(action, listed)
+            except (ValueError, OSError) as error:
+                self.note(f"动作没做成：{action.line}：{error}")
+                record.append(f"没做 {control.brief(action)}：{error}")
+                return worked or False
+            self.note(f"动作：{action.line} → {told}")
+            record.append(told)
+            if changes is None:
+                continue
+            worked = worked or bool(changes)
+            shown = self.view.scene
+            if (
+                action.name == "click"
+                and [coming.name for coming in actions[place : place + 1]] == ["type"]
+                and (shown.left or shown.wide or shown.right)
+            ):
+                # A field for text hardly looks different after a click.
+                continue
+            if not changes and action.name in (*control.CLICKS, "key", "drag"):
+                # What comes next counts on this one.
+                break
+        return worked
+
+    def in_front(self) -> None:
+        current, front = self.desktop.front_app()
+        if current != self.process:
+            self.note(f"前台已切换：{front!r}（{current}），游戏是 {self.process}")
+            raise Stopped("游戏不在前台或窗口已关闭，已停止操作。")
+
+    async def uncover(self, listed: Scene) -> None:
+        """Takes the pointer away if it hides cells that were in the list."""
+        cells = {BAG, MAPS} & {thing.part for thing in listed.things}
+        if not cells <= {thing.part for thing in self.view.scene.things}:
+            await self.park()
+
+    async def park(self) -> None:
+        """Puts the pointer where it brings up no description."""
+        control.move_pointer(*self.on_screen(ASIDE))
+        await asyncio.sleep(DESCRIBED)
+        self.view = await self.look()
+
+    async def do(self, action: Action, listed: Scene) -> tuple[str, list[str] | None]:
+        """Does an action, and looks at what came of it.
+
+        Gives both in words, by the names of the things, because their numbers change. There is no list of changes if the
+        action is not meant to change anything.
+        """
+        name, args, before = action.name, action.args, self.view
+        verb = "+".join((*action.modifiers, name))
+        if name == "read":
+            return await self.read(self.aims(args, listed)), None
+        if name == "wait":
+            return await self.wait(args), None
+        if name in ("hold", "release"):
+            (self.hold if name == "hold" else self.release)(args.strip().lower())
+            await asyncio.sleep(QUICK)
+            self.view = await self.look()
+            return f"{verb} {args}", None
+        if name in control.CLICKS:
+            told, changes = await self.click(action, listed)
+        elif name == "move":
+            told, at = await self.find(self.aims(args, listed)[0], listed)
+            control.move_pointer(*self.on_screen(at))
+            changes = await self.settle(before, QUICK)
+        elif name == "drag":
+            told, changes = await self.drag(args, listed)
+        elif name == "scroll":
+            told, changes = await self.scroll(args, listed)
+        elif name == "walk":
+            told = await self.walk(args)
+            changes = await self.settle(before)
+        elif name == "key":
+            told, changes = args, await self.press(args)
+        elif name == "type":
+            told, changes = args[: control.LONGEST_REMINDER], await self.write(args)
+        else:
+            raise ValueError(f"不认识的动作：{name}")
+        if changes is None:
+            return f"{verb} {told}", None
+        nothing = f"没看出变化{HINTS.get(name, '')}"
+        return f"{verb} {told}（{'；'.join(changes) or nothing}）", changes
+
+    async def click(self, action: Action, listed: Scene) -> tuple[str, list[str]]:
+        """Clicks one thing, or several one after the other. Gives their names, and what has changed."""
+        aims, names, changes = self.aims(action.args, listed), [], []
+        for count, aim in enumerate(aims, 1):
+            name, at = await self.find(aim, listed)
+            if RISKY.search(name) or (
+                ACCEPT.search(name) and not ACCEPTING.search(self.wish)
+            ):
+                raise ValueError(f"「{name}」点了可能收不回来，要请玩家自己点")
+            before, number = self.view, self.view.scene.number(at)
+            thing = before.scene.things[number - 1] if number else aim.thing
+            names.append(name)
+            await self.press_button(action, at)
+            self.took(action, aim.thing.at if aim.thing else at)
+            if thing and thing.part in (BAG, MAPS):
+                if count < len(aims):
+                    # Nothing else moves when an item leaves its cell.
+                    await asyncio.sleep(BETWEEN_CLICKS)
+                    self.in_front()
+                    continue
+                # The description of what comes next into the cell would hide others.
+                control.move_pointer(*self.on_screen(ASIDE))
+            in_world = thing and thing.in_world and not before.scene.wide
+            world = thing if in_world else None
+            changes = await self.settle(before, aim=world, part=self.side(at))
+            covered = scene.covered(before.scene) or scene.covered(self.view.scene)
+            now = world and scene.again(world, before.scene, self.view.scene)
+            if world and not covered and now is None:
+                # That is how it looks when something was picked up.
+                changes.append(f"「{world.text}」不见了")
+            elif world and not covered:
+                # Not every name can be clicked. The thing itself is below it.
+                below = now.at[0], now.at[1] + BODY
+                if self.view.scene.number(below) is None:
+                    await self.press_button(action, below)
+                    changes = await self.settle(before, aim=world)
+        several = f" 等 {len(names)} 个" if len(names) > 4 else ""
+        return "、".join(names[:4]) + several, changes
+
+    def side(self, at: Point) -> str:
+        """The part of the window on one side that a point is in, if there is one."""
+        seen, wide = self.view.scene, self.view.size[0] / self.view.size[1]
+        if seen.left and at[0] * wide < scene.TABS_TO:
+            return LEFT
+        beside = seen.right and (1 - at[0]) * wide < scene.PANEL_WIDTH
+        return RIGHT if beside or at[0] > seen.found.edge else ""
+
+    async def press_button(self, action: Action, at: Point) -> None:
+        await control.click_at(
+            *self.on_screen(at),
+            right=action.name == "rclick",
+            double=action.name == "double",
+            modifiers=action.modifiers,
+            flags=control.flags_of(self.held),
+        )
+
+    def took(self, action: Action, at: Point) -> None:
+        """Takes note of a click, for the way of a map from the stash into the map device."""
+        progress = self.progress
+        if progress.in_atlas and progress.found.item(at):
+            look = looks.item(self.view.picture.jpeg, at, progress.found)
+            self.companion.moved = look, progress.node
+        progress.clicked(at, control.moves_items((*action.modifiers, *self.held)))
+
+    async def read(self, aims: Sequence[Aim]) -> str:
+        """Puts the pointer on one cell after the other, and reads what the game says about it."""
+        told, before = [], self.view
+        for aim in aims:
+            thing = aim.thing
+            if thing is None or thing.part not in (BAG, MAPS):
+                raise ValueError("read 只能用在格子上，例如 read #41-#46")
+            self.in_front()
+            look = looks.item(before.picture.jpeg, thing.at, before.scene.found)
+            control.move_pointer(*self.on_screen(thing.at))
+            for _ in range(2):
+                await asyncio.sleep(DESCRIBED)
+                self.view = await self.look()
+                if lines := self.view.scene.told:
+                    break
+            name = scene.item_name(lines)
+            if name and thing.part == BAG:
+                self.items[thing.text] = name, look
+            if len(aims) <= FEW_ITEMS:
+                name = " / ".join(lines)[:LONGEST_ITEM]
+            told.append(f"{thing.text} 是 {name or '没读出来'}")
+        await self.park()
+        return "read 读到：" + "，".join(told)
+
+    async def drag(self, args: str, listed: Scene) -> tuple[str, list[str]]:
+        # "#3 到 #8" is no range here.
+        before, aims = self.view, self.aims(re.sub("[到至→]|-+>", " ", args), listed)
+        if len(aims) != 2:
+            raise ValueError("拖动要写从哪里到哪里，例如 drag #3 #8")
+        (first, start), (second, end) = [await self.find(aim, listed) for aim in aims]
+        await control.drag_to(*self.on_screen(start), *self.on_screen(end))
+        return f"{first} 到 {second}", await self.settle(before, part=self.side(end))
+
+    async def scroll(self, args: str, listed: Scene) -> tuple[str, list[str]]:
+        before, where, at = self.view, "", self.view.picture.pointer
+        amount = control.NUMBER.search(QUOTED.sub("", NUMBERS.sub("", args)))
+        notches = round(float(amount[0])) if amount else 3
+        if target := NUMBERS.search(args) or QUOTED.search(args):
+            where, at = await self.find(self.aims(target[0], listed)[0], listed)
+            control.move_pointer(*self.on_screen(at))
+            await asyncio.sleep(control.HOVER_S)
+        control.scroll_by(notches * NOTCH)
+        changes = await self.settle(before, QUICK, part=self.side(at))
+        return f"{notches} {where}".strip(), changes
+
+    async def walk(self, args: str) -> str:
+        """Clicks on the ground in one of eight directions from the character, and on no name that stands there."""
+        way = max(
+            (way for way in DIRECTIONS if way in args or way[::-1] in args),
+            key=len,
+            default="",
+        )
+        if not way:
+            raise ValueError("方向只能是上、下、左、右、左上、右上、左下、右下")
+        if scene.covered(self.view.scene):
+            raise ValueError("窗口开着，点到的是窗口。先 key space 关掉")
+        turned = math.radians(DIRECTIONS.index(way) * 45)
+        width, height = self.view.size
+        for share in (1, 0.8, 1.2, 0.6):
+            at = (
+                0.5 + math.cos(turned) * STEP * share * height / width,
+                0.5 + math.sin(turned) * STEP * share,
+            )
+            if not self.taken(at):
+                break
+        await control.click_at(
+            *self.on_screen(at), right=False, double=False, modifiers=(), flags=0
+        )
+        return way
+
+    def taken(self, at: Point) -> bool:
+        """Whether something with a name stands at a place in the world."""
+        wide = self.view.size[0] / self.view.size[1]
+        return any(
+            thing.covers(at)
+            or thing.in_world
+            and abs(thing.at[0] - at[0]) * wide < ASTRIDE
+            and -ABOVE < at[1] - thing.at[1] < BELOW
+            for thing in self.view.scene.things
+        )
+
+    async def press(self, key: str) -> list[str] | None:
+        before, name = self.view, key.strip().lower()
+        await control.press_key(key)
+        self.progress.pressed(key)
+        if name in ENTER:
+            self.chatting = not self.chatting
+            # An area that is entered with a command has to load. The chat itself is left out of the list.
+            patience = QUICK if self.chatting else PATIENCE
+            return await self.settle(before, patience) or None
+        return await self.settle(before)
+
+    async def write(self, text: str) -> list[str]:
+        before = self.view
+        if RISKY.search(text) and text.startswith("/"):
+            raise ValueError("这个命令收不回来，要请玩家自己输入")
+        if (
+            self.chatting
+            and not text.startswith("/")
+            and not CHATTING.search(self.wish)
+        ):
+            raise ValueError("聊天框开着，玩家没有让你给别人发消息")
+        control.letters_only()
+        control.type_text(text)
+        changes = await self.settle(before, QUICK)
+        # What is typed into the chat is left out of the list.
+        return changes or ["字打进去了"] if self.chatting else changes
+
+    def hold(self, key: str) -> None:
+        control.key_down(key)
+        self.held.append(key)
+
+    def release(self, key: str) -> None:
+        control.key_up(key)
+        if key in self.held:
+            self.held.remove(key)
+
+    async def wait(self, args: str) -> str:
+        """Waits for some seconds, or until some words can be read."""
+        if quoted := QUOTED.search(args):
+            words = quoted[1]
+            found = await self.appear(words) or self.view.scene.titled(words)
+            return f"wait「{words}」：" + ("出现了" if found else "等不到")
+        number = control.NUMBER.search(args)
+        seconds = min(max(float(number[0]) if number else 0.5, 0), LONGEST_WAIT)
+        await asyncio.sleep(seconds)
+        self.view = await self.look()
+        return f"wait {seconds:g}"
+
+    async def appear(self, words: str) -> list[Thing]:
+        """What some words are written on, as soon as they can be read. Empty if they do not come up, or if they are only
+        the title of a window."""
+        # The English client writes no Chinese.
+        english = re.search("[A-Za-z]", words)
+        until = time.perf_counter() + (LONGEST_WAIT if english else 0)
+        while not (found := self.view.scene.find(words)):
+            before, now = self.view, time.perf_counter()
+            if now > until or before.scene.titled(words):
+                break
+            await asyncio.sleep(BETWEEN_LOOKS)
+            self.view = await self.look()
+            if scene.walked(before.scene, self.view.scene):
+                until = max(until, now + LONGEST_WAIT / 2)
+        return found
+
+    def on_screen(self, at: Point) -> Point:
+        """A place in the window, on the screen."""
+        if at[1] < SAFE_TOP or not (0 <= at[0] <= 1 and at[1] <= 1):
+            raise ValueError("这个位置在窗口的边上，不能点")
+        left, top, width, height = self.view.picture.frame
+        return left + at[0] * width, top + at[1] * height
+
+    # ---- What an action is meant for
+
+    def aims(self, args: str, listed: Scene) -> list[Aim]:
+        """The things that the model has chosen, by their numbers, their names, or their places."""
+        args = args.strip()
+        places = [float(number) for number in control.NUMBER.findall(args)]
+        if "#" in args:
+            args = MORE_NUMBERS.sub(" #", PLACE.sub("", args))
+        elif re.match(r"\d", args) and len(places) == 1:
+            # The sign before the number was forgotten.
+            args = f"#{args}"
+        if spans := NUMBERS.findall(args):
+            numbers = [
+                number
+                for first, last in spans
+                for number in range(int(first), int(last or first) + 1)
+            ]
+            if not 0 < len(numbers) <= MOST_TARGETS:
+                raise ValueError(f"编号要从小到大写，一次最多 {MOST_TARGETS} 个")
+            for number in numbers:
+                if not 1 <= number <= len(listed.things):
+                    last = len(listed.things)
+                    raise ValueError(f"清单里没有 #{number}，最后一个是 #{last}")
+            things = [listed.things[number - 1] for number in numbers]
+            if len(things) > 1:
+                return [Aim(thing.name, thing) for thing in things]
+            rest = NUMBERS.sub("", args).strip(AROUND_NAMES)
+            thing = self.meant(things[0], numbers[0], rest, listed)
+            return [Aim(thing.name, thing, rest)]
+        if words := QUOTED.findall(args):
+            return [Aim(text, None, text) for text in words]
+        if len(places) >= 2 and re.match(r"[(（\d]", args):
+            points = zip(places[::2], places[1::2])
+            return [self.place(x, y) for x, y in points][:2]
+        if letters(args):
+            # The number was left out.
+            return [Aim(args, None, args)]
+        raise ValueError("没有写要点什么")
+
+    def place(self, x: float, y: float) -> Aim:
+        width, height = self.size
+        if not (0 <= x <= width and 0 <= y <= height):
+            raise ValueError(f"坐标超出范围：{x:g} {y:g}")
+        if y * 1000 < control.SAFE_TOP * height:
+            raise ValueError(f"窗口顶部不能按坐标点：{x:g} {y:g}")
+        return Aim(f"{x:g} {y:g}", at=(x / width, y / height))
+
+    def meant(self, thing: Thing, number: int, name: str, listed: Scene) -> Thing:
+        """The thing with a number. If the name behind the number is that of another one, the model has miscounted."""
+        both = all(re.search("[A-Za-z]{3}", text) for text in (thing.text, name))
+        if not both or thing.part in (BAG, MAPS, KINDS):
+            return thing
+        here, there = letters(thing.text), letters(name)
+        if here in there or there in here or scene.alike(here, there) >= scene.UNLIKE:
+            return thing
+        others = listed.find(name)
+        if len(others) == 1:
+            return others[0]
+        raise ValueError(f"#{number} 是「{thing.text}」，不是「{name}」")
+
+    async def find(self, aim: Aim, listed: Scene) -> tuple[str, Point]:
+        """The name of something, and where it is now. It can have moved since the model has seen the list, and words can
+        still have to come up."""
+        if aim.at is not None:
+            return aim.name, aim.at
+        if aim.thing is not None:
+            now = scene.again(aim.thing, listed, self.view.scene)
+            if now is None:
+                raise ValueError(f"「{aim.name}」已经不在画面上了")
+            return aim.name, now.within(aim.words)
+        found = await self.appear(aim.words)
+        if not found:
+            raise ValueError(f"画面上没有「{aim.words}」")
+        if len({letters(thing.text) for thing in found}) > 1:
+            names = "、".join(thing.text for thing in found[:5])
+            raise ValueError(f"有好几个「{aim.words}」：{names}。要按编号选")
+        thing = min(found, key=lambda thing: math.dist(thing.at, (0.5, 0.5)))
+        return thing.name, thing.within(aim.words)
+
+    # ---- Remembering
+
+    def keep(
+        self,
+        turn: int,
+        asked: str,
+        reply: str,
+        record: Sequence[str],
+        times: Sequence[float],
+    ) -> None:
+        """Writes a round down. The log only tells how long it took."""
+        looking, thinking, doing = times
+        self.note(
+            f"第 {turn} 轮：看 {looking:.1f} 秒，想 {thinking:.1f} 秒，做 {doing:.1f} 秒"
+        )
+        line = {
+            "at": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+            "wish": self.wish,
+            "turn": turn,
+            "asked": asked,
+            "reply": reply,
+            "done": list(record),
+            "seconds": [round(seconds, 2) for seconds in times],
+        }
+        try:
+            ROUNDS.parent.mkdir(parents=True, exist_ok=True)
+            if ROUNDS.exists() and ROUNDS.stat().st_size > LARGEST_FILE:
+                lines = ROUNDS.read_text(encoding="utf-8").splitlines(keepends=True)
+                ROUNDS.write_text("".join(lines[len(lines) // 2 :]), encoding="utf-8")
+            with ROUNDS.open("a", encoding="utf-8") as file:
+                file.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError as error:
+            self.note(f"没能记下这一轮：{error}")
+
+
+def _open(jpeg: bytes) -> Image.Image:
+    return Image.open(io.BytesIO(jpeg)).convert("RGB")

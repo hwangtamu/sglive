@@ -8,20 +8,31 @@ from __future__ import annotations
 import functools
 import os
 import re
+import statistics
+import sys
 import threading
+import time
 from collections.abc import Sequence
 from os.path import commonprefix
 from typing import NamedTuple
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
-MISSING = "要先装上认字的组件：.venv/bin/pip install rapidocr onnxruntime"
+MISSING = (
+    "要先装上认字的组件：uv pip install -r companion/requirements-windows.txt"
+    if sys.platform == "win32"
+    else "要先装上认字的组件：.venv/bin/pip install rapidocr onnxruntime"
+)
 # The engine makes a longer picture smaller. The game's lines of text need far less.
 LONGEST_SIDE = 4000
 # Letters that are taken for each other, because they look alike.
 LOOK_ALIKE = str.maketrans("l1058", "iiosb")
 # So many processor cores work on a picture. The engine would take all of them, and the game needs some too.
 THREADS = 4
+# What makes the graphics card read on Windows, and some words to find out whether it is quicker than the processor.
+CARD = "DmlExecutionProvider"
+SAMPLE = "STASH", "Map Device", "Chaos Orb", "Highlight Items", "INVENTORY", "Waypoint"
+SAMPLE_SIZE, ROUNDS = (1920, 1080), 4
 
 
 class Word(NamedTuple):
@@ -78,8 +89,59 @@ def _near(word: str, other: str) -> bool:
 _one_at_a_time = threading.Lock()
 
 
+# Which one reads, and how long both of them took for the sample, for the player to see.
+speed = ""
+
+
 @functools.cache
 def _engine():
+    """What reads: the processor, or the graphics card if it is there and quicker. The game is at work on it too."""
+    global speed
+    engine = _made()
+    if not _has_card():
+        return engine
+    try:
+        card = _made(card=True)
+        usual, quick = _seconds(engine), _seconds(card)
+    except Exception:
+        # The driver may be too old for it.
+        return engine
+    speed = f"显卡 {quick:.2f} 秒，处理器 {usual:.2f} 秒"
+    return card if quick < usual else engine
+
+
+def _has_card() -> bool:
+    try:
+        import onnxruntime
+    except ImportError:
+        return False
+    return CARD in onnxruntime.get_available_providers()
+
+
+def _sample(turn: int) -> Image.Image:
+    """A picture with some words. Each turn has them elsewhere, as in the game."""
+    image = Image.new("RGB", SAMPLE_SIZE, "#1a1814")
+    pen = ImageDraw.Draw(image)
+    for number, words in enumerate(SAMPLE * 5):
+        across, down = (number * 397 + turn * 131) % 1600, 30 + number * 34
+        pen.text((across, down), words[turn % 3 :], "#c8b88a", font_size=20 + turn)
+    return image
+
+
+def _seconds(engine) -> float:
+    """How long the engine takes for a picture that it has not seen. The first ones do not count, because the card gets
+    ready for its work then."""
+    taken = []
+    for turn in range(ROUNDS):
+        pixels, begin = _pixels(_sample(turn)), time.perf_counter()
+        found = engine(pixels, use_det=True, use_rec=True)
+        taken.append(time.perf_counter() - begin)
+        if len(found.txts or ()) < len(SAMPLE) * 4:
+            raise RuntimeError("the engine overlooks most of the words")
+    return statistics.median(taken[ROUNDS // 2 :])
+
+
+def _made(card: bool = False):
     try:
         from rapidocr import RapidOCR
     except ImportError as error:
@@ -96,6 +158,7 @@ def _engine():
             "EngineConfig.onnxruntime.intra_op_num_threads": min(
                 THREADS, os.cpu_count() or 1
             ),
+            "EngineConfig.onnxruntime.use_dml": card,
         }
     )
 

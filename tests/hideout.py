@@ -1,0 +1,398 @@
+"""A hideout to walk in, with a stash, an inventory and people to talk to, which answers clicks and keys as the game does.
+
+Everything has its name written over it, so the picture can be read. Tests that need no reader get the words from this
+stand-in itself: `eyes` puts them in the place of the small model.
+"""
+
+from __future__ import annotations
+
+import functools
+import io
+import math
+import time
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import NamedTuple
+
+import pytest
+from companion import play, scene
+from companion.control import KEY_CODES
+from companion.ocr import Word
+from PIL import Image, ImageDraw, ImageFont
+
+GAME = (501, "Path of Exile com.GGG.PathOfExile")
+# A window on a Mac with a title bar that is 28 high. All places below are pixels of it, or of the world.
+FRAME = (40.0, 60.0, 1728.0, 1000.0)
+WIDTH, HEIGHT, BAR = 1728, 1000, 28
+# The character stands here, and the game shows what is around it.
+CENTRE = WIDTH / 2, 480
+LEFT_CTRL, LEFT_ALT = 59, 58
+KEYS = {code: key for key, code in KEY_CODES.items()}
+# From a name to the thing below it, and how far from it the character stops.
+BODY, NEAR = 70, 60
+# The two windows at the sides, the first cell of the inventory, and how far the next one is.
+PANEL, BAG_FRAME = 598, (1138, 555, 1721, 800)
+BAG_CELL, BAG_PITCH, COLUMNS, ROWS = (1170, 580), (47.8, 48.2), 12, 5
+SEARCH = (175, 828, 330, 850)
+CROSSES = {"left": (586, 60), "right": (1695, 60)}
+GOLD, WHITE, GREY = "#c8a050", "#f0f0e8", "#8c8c84"
+
+
+class Item(NamedTuple):
+    name: str
+    count: int = 1
+    # What its description says besides.
+    lines: tuple[str, ...] = ()
+
+    @property
+    def told(self) -> list[str]:
+        lines = self.lines or (f"STACK SIZE: {self.count}/20",)
+        return [
+            self.name.upper(),
+            *lines,
+            "SHIFT CLICK TO UNSTACK",
+            "RIGHT CLICK THIS ITEM THEN LEFT CLICK ANOTHER",
+        ]
+
+
+@functools.cache
+def font(size: float) -> ImageFont.FreeTypeFont:
+    return ImageFont.load_default(size)
+
+
+def world() -> dict[str, tuple[float, float]]:
+    """The things in the hideout, by the places of their names. The character begins at 0, 0."""
+    return {
+        "STASH": (-260.0, -160.0),
+        "GUILD STASH": (-480.0, -250.0),
+        "MAP DEVICE": (330.0, 120.0),
+        "KIRAC, COMMANDER OF THE WATCH": (180.0, -280.0),
+        "WAYPOINT": (1500.0, -500.0),
+    }
+
+
+class Hideout:
+    """Gets its input as Quartz events, and is the desktop of the companion too."""
+
+    def __init__(self) -> None:
+        self.things = world()
+        self.drops: dict[str, tuple[float, float]] = {}
+        self.place, self.goal = (0.0, 0.0), None
+        # What happens when the character arrives, and what else happens later.
+        self.arrival: Callable[[], None] | None = None
+        self.later: list[tuple[float, Callable[[], None]]] = []
+        # Pixels in a second, and how long the game takes to answer.
+        self.speed, self.delay = 1500.0, 0.05
+        self.now = time.perf_counter()
+        # What is open: the stash with one of its pages, the inventory, and what somebody offers to talk about.
+        self.stash_open = self.bag_open = False
+        self.pages: dict[str, list[Item]] = {"Currency": [], "Map": [], "Dump": []}
+        self.page = "Currency"
+        self.bag: dict[int, Item] = {}
+        self.talk: tuple[str, ...] = ()
+        # Where typed letters go, and what was typed into the search field and sent to the chat.
+        self.focus, self.draft, self.searched = "", "", ""
+        self.sent: list[str] = []
+        self.chat = ["#Stranger: SELLING ALL, visit my hideout"]
+        # Whether the names can be seen without Alt, and whether a click on one counts for what is below it.
+        self.names_shown = self.names_clickable = True
+        # So many clicks do nothing.
+        self.deaf = 0
+        self.pointer, self.held = (900.0, 940.0), set()
+        self.front = GAME
+        # What was clicked, by its name, and every event.
+        self.done: list[str] = []
+        self.events: list[dict] = []
+        self.captures = 0
+        # The words of each picture that was taken.
+        self.words: dict[bytes, list[Word]] = {}
+
+    # ---- companion.macos
+
+    def front_app(self) -> tuple[int, str]:
+        return self.front
+
+    def capture(self, process: int, cursor: bool = True) -> SimpleNamespace:
+        self.captures += 1
+        self.advance()
+        jpeg, words = self.draw(cursor)
+        self.words[jpeg] = words
+        pointer = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
+        return SimpleNamespace(jpeg=jpeg, pointer=pointer, frame=FRAME)
+
+    # ---- Time
+
+    def advance(self) -> None:
+        """Lets everything happen that is due."""
+        now = time.perf_counter()
+        gone, self.now = now - self.now, now
+        if self.goal:
+            far = math.dist(self.place, self.goal)
+            share = min(1, gone * self.speed / far) if far else 1
+            self.place = tuple(
+                a + (b - a) * share for a, b in zip(self.place, self.goal, strict=True)
+            )
+            if share == 1:
+                self.goal, arrival, self.arrival = None, self.arrival, None
+                if arrival:
+                    self.soon(arrival)
+        for due, action in [entry for entry in self.later if entry[0] <= now]:
+            self.later.remove((due, action))
+            action()
+
+    def soon(self, action: Callable[[], None]) -> None:
+        self.later.append((time.perf_counter() + self.delay, action))
+
+    def walk(
+        self, to: tuple[float, float], near: float, arrival: Callable[[], None] | None
+    ) -> None:
+        far = math.dist(self.place, to)
+        share = max(0, 1 - near / far) if far else 0
+        self.goal = tuple(
+            a + (b - a) * share for a, b in zip(self.place, to, strict=True)
+        )
+        self.arrival = arrival
+
+    # ---- What companion.control uses of Quartz. Every constant is its own name.
+
+    def __getattr__(self, name: str) -> str:
+        if name.startswith("kCG"):
+            return name.removeprefix("kCGEvent")
+        raise AttributeError(name)
+
+    def CGEventCreateKeyboardEvent(self, source, code: int, down: bool) -> dict:
+        return {"kind": "KeyDown" if down else "KeyUp", "code": code}
+
+    def CGEventKeyboardSetUnicodeString(self, event: dict, length: int, text) -> None:
+        event["text"] = text
+
+    def CGEventCreateMouseEvent(self, source, kind: str, at, button) -> dict:
+        return {"kind": kind, "at": at}
+
+    def CGEventCreateScrollWheelEvent(self, source, unit, wheels, amount) -> dict:
+        return {"kind": "Scroll", "amount": amount}
+
+    def CGEventSetFlags(self, event: dict, flags: int) -> None:
+        event["flags"] = flags
+
+    def CGEventSetIntegerValueField(self, event: dict, field: str, value: int) -> None:
+        event[field] = value
+
+    def CGEventPost(self, tap: str, event: dict) -> None:
+        self.advance()
+        self.events.append(event)
+        kind, code = event["kind"], event.get("code")
+        if "at" in event:
+            self.pointer = event["at"][0] - FRAME[0], event["at"][1] - FRAME[1]
+            if kind == "LeftMouseUp":
+                self.click(LEFT_CTRL in self.held)
+        elif "text" in event:
+            if kind == "KeyDown" and self.focus:
+                self.draft += event["text"]
+        elif kind == "KeyDown":
+            self.held.add(code)
+            self.press(KEYS.get(code, ""))
+        elif kind == "KeyUp":
+            self.held.discard(code)
+
+    # ---- Input
+
+    def press(self, key: str) -> None:
+        if key in ("enter", "return"):
+            if self.focus == "chat":
+                self.sent.append(self.draft)
+                if self.draft == "/hideout":
+                    self.soon(lambda: setattr(self, "place", (0.0, 0.0)))
+                self.focus = ""
+            else:
+                self.focus = "chat"
+            self.draft = ""
+        elif self.focus:
+            return
+        elif key == "i":
+            self.bag_open = not self.bag_open
+        elif key == "space":
+            self.stash_open = self.bag_open = False
+            self.talk = ()
+
+    def click(self, ctrl: bool) -> None:
+        if self.deaf:
+            self.deaf -= 1
+            return
+        if self.focus == "search":
+            self.searched, self.focus = self.draft, ""
+        (x, y), name = self.pointer, self.target()
+        self.done.append(name)
+        if name in self.pages:
+            self.soon(lambda: setattr(self, "page", name))
+        elif name == "search":
+            self.focus, self.draft = "search", self.searched
+        elif name.startswith("cell "):
+            index = int(name.split()[1])
+            if ctrl and self.stash_open and index in self.bag:
+                self.pages[self.page].append(self.bag.pop(index))
+        elif name in self.talk:
+            self.talk = ()
+        elif name in self.drops:
+            item = Item(name.title())
+
+            def take() -> None:
+                del self.drops[name]
+                free = min(set(range(COLUMNS * ROWS)) - set(self.bag))
+                self.bag[free] = item
+
+            self.walk(self.drops[name], 0, take)
+        elif name in self.things:
+            place = self.things[name]
+            self.walk((place[0], place[1] + BODY), NEAR, lambda: self.open(name))
+        elif name == "ground":
+            to = self.place[0] + x - CENTRE[0], self.place[1] + y - CENTRE[1]
+            self.walk(to, 0, None)
+
+    def open(self, name: str) -> None:
+        if name == "STASH":
+            self.stash_open = self.bag_open = True
+        elif name.startswith("KIRAC"):
+            self.talk = ("Kirac, Commander of the Watch", "Sell Items", "Goodbye")
+
+    def target(self) -> str:
+        """What the pointer is on, by its name."""
+        x, y = self.pointer
+        if self.bag_open and x > WIDTH - PANEL:
+            index = self.cell()
+            return "inventory" if index is None else f"cell {index}"
+        if self.stash_open and x < 710:
+            for name, places in self.tabs().items():
+                if any(abs(x - a) < 45 and abs(y - b) < 13 for a, b in places):
+                    return name
+            left, top, right, bottom = SEARCH
+            return "search" if left < x < right and top < y < bottom else "stash"
+        for line, words in enumerate(self.talk):
+            if abs(x - CENTRE[0]) < 120 and abs(y - 200 - 30 * line) < 14:
+                return words
+        for name, (a, b) in self.shown().items():
+            half = font(17).getlength(name) / 2 + 6
+            if self.names_clickable and abs(x - a) < half and abs(y - b) < 13:
+                return name
+            if name in self.things and abs(x - a) < 45 and abs(y - b - BODY) < 35:
+                return name
+        return "ground"
+
+    def cell(self) -> int | None:
+        """The cell of the inventory below the pointer."""
+        column, row = (
+            round((at - first) / pitch)
+            for at, first, pitch in zip(self.pointer, BAG_CELL, BAG_PITCH, strict=True)
+        )
+        inside = 0 <= column < COLUMNS and 0 <= row < ROWS
+        return column * ROWS + row if inside else None
+
+    # ---- The picture
+
+    def tabs(self) -> dict[str, list[tuple[float, float]]]:
+        """Each page of the stash has a tab on top of it, and its name once more in the column beside it."""
+        return {
+            name: [(70 + 95 * number, 128), (650, 128 + 24 * number)]
+            for number, name in enumerate(self.pages)
+        }
+
+    def shown(self) -> dict[str, tuple[float, float]]:
+        """The names in the world, and where they are on the screen."""
+        here = {
+            name: (CENTRE[0] + x - self.place[0], CENTRE[1] + y - self.place[1])
+            for name, (x, y) in {**self.things, **self.drops}.items()
+        }
+        return {
+            name: (x, y)
+            for name, (x, y) in here.items()
+            if 40 < x < WIDTH - 40 and BAR + 20 < y < 790
+        }
+
+    def draw(self, cursor: bool) -> tuple[bytes, list[Word]]:
+        image = Image.new("RGB", (WIDTH, HEIGHT), (38, 36, 32))
+        pen, words = ImageDraw.Draw(image), []
+
+        def write(x, y, text, size=17, ink=WHITE, anchor="mm") -> None:
+            box = pen.textbbox((x, y), text, font(size), anchor)
+            pen.text((x, y), text, ink, font(size), anchor)
+            words.append(Word(text, *box))
+
+        for name, (x, y) in self.shown().items():
+            pen.ellipse((x - 40, y + 40, x + 40, y + 100), "#4a4238")
+        named = self.names_shown or LEFT_ALT in self.held
+        for name, (x, y) in self.shown().items() if named else ():
+            half = font(17).getlength(name) / 2 + 6
+            pen.rectangle((x - half, y - 13, x + half, y + 13), "black")
+            write(x, y, name)
+        for line, text in enumerate(self.talk):
+            if not line:
+                pen.rectangle((700, 170, 1028, 290), "black", GOLD)
+            write(CENTRE[0], 200 + 30 * line, text, 18, GOLD)
+        for line, text in enumerate(self.chat):
+            write(20, 620 + 20 * line, text, 14, GREY, "lm")
+        write(20, 745, "Life 4,691/4,691", 14, anchor="lm")
+        write(WIDTH - 230, 150, "Alva", 14)
+        if self.stash_open:
+            pen.rectangle((0, BAR, PANEL, 870), "#14120f")
+            write(305, 68, "STASH", 22, GOLD)
+            for name, places in self.tabs().items():
+                for x, y in places:
+                    pen.rectangle((x - 44, y - 12, x + 44, y + 12), "#584018")
+                    write(x, y, name, 15, WHITE if name == self.page else GOLD)
+            for index, item in enumerate(self.pages[self.page]):
+                self.draw_item(pen, 45 + 47 * (index // 12), 190 + 47 * (index % 12))
+            write(110, 839, "Highlight Items", 14)
+            pen.rectangle(SEARCH, "#30302c")
+            text = self.draft if self.focus == "search" else self.searched
+            write(182, 839, text or "Type keywords here...", 14, GREY, "lm")
+        if self.bag_open:
+            self.draw_bag(pen, write)
+        index = self.cell() if self.bag_open else None
+        if index in self.bag:
+            told = self.bag[index].told
+            x, y = min(self.pointer[0], WIDTH - 230), self.pointer[1] - 50
+            pen.rectangle((x - 225, y - 26 * len(told), x + 225, y + 14), "black", GOLD)
+            for line, text in enumerate(reversed(told)):
+                write(x, y - 26 * line, text, 17)
+        pen.rectangle((0, 0, WIDTH, BAR), "#d8d8d8")
+        write(WIDTH / 2, BAR / 2, "Path of Exile", 13, "#202020")
+        if cursor:
+            x, y = self.pointer
+            pen.polygon(((x, y), (x, y + 30), (x + 20, y + 22)), "white")
+        output = io.BytesIO()
+        image.save(output, "JPEG", quality=92)
+        return output.getvalue(), words
+
+    def draw_bag(self, pen: ImageDraw.ImageDraw, write) -> None:
+        pen.rectangle((WIDTH - PANEL, BAR, WIDTH, 870), "#14120f")
+        write(WIDTH - 305, 68, "INVENTORY", 22, GOLD)
+        left, top, right, bottom = BAG_FRAME
+        pen.rectangle(BAG_FRAME, outline=(150, 140, 130), width=2)
+        inner = left + 8, top + 8, right - 8, bottom - 8
+        pen.rectangle(inner, outline=(120, 115, 110), width=2)
+        for index in range(COLUMNS * ROWS):
+            x = BAG_CELL[0] + BAG_PITCH[0] * (index // ROWS)
+            y = BAG_CELL[1] + BAG_PITCH[1] * (index % ROWS)
+            pen.rectangle((x - 22, y - 22, x + 22, y + 22), None, (90, 78, 60), 2)
+            if index in self.bag:
+                self.draw_item(pen, x, y, self.bag[index].name)
+
+    def draw_item(self, pen, x: float, y: float, name: str = "") -> None:
+        """An icon. Another item has another colour."""
+        ink = [(60, 150, 90), (170, 90, 60), (80, 100, 190), (180, 170, 70)][
+            sum(map(ord, name)) % 4
+        ]
+        pen.rectangle((x - 17, y - 17, x + 17, y + 17), ink)
+        pen.polygon(((x, y - 17), (x + 17, y), (x - 8, y + 17)), "wheat")
+
+
+def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads the pictures of the stand-in without a model that reads."""
+
+    def opened(jpeg: bytes) -> Image.Image:
+        image = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        image.words = game.words[jpeg]
+        return image
+
+    monkeypatch.setattr(play, "_open", opened)
+    monkeypatch.setattr(scene, "words_of", lambda image: image.words)

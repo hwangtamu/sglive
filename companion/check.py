@@ -1,15 +1,18 @@
-"""Tries everything the companion needs on this Mac, one thing after the other, before the game does."""
+"""Tries everything the companion needs on this computer, one thing after the other, before the game does."""
 
 from __future__ import annotations
 
 import asyncio
 import io
+import statistics
+import sys
 import time
 
 import httpx
-from companion import atlas, exchange, landmarks, macos, ocr, panels
+from companion import atlas, control, exchange, landmarks, ocr, panels, scene
 from companion.answer import Adviser
 from companion.app import DATABASE, names, save, speech_command, squeezed
+from companion.guide import PLAY_PROMPT
 from companion.journal import Journal
 from companion.keys import KEYS
 from companion.log import default_logs, find_log, log_of
@@ -18,10 +21,20 @@ from companion.voice import SILENT_RMS, Microphone, Speaker, loudness, recognize
 from gateway.config import Settings
 from PIL import Image, ImageDraw
 
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    from companion import windows as desktop
+else:
+    from companion import macos as desktop
+
 KEY_SECONDS = 15
 SPEECH_SECONDS = 4
 GAME_SECONDS = 30
 PICTURES = DATABASE.with_name("check")
+# What the large model is asked to decide, without doing it, and what is shown over the game.
+WISH, CAPTION = "打开仓库", "副驾驶的字幕：看得到这行字就好了"
+# How long a window of the game takes to open, and how exactly the pointer has to get to where it was sent.
+OPENED, NEARBY = 1.0, 0.003
 
 
 def result(good: bool, text: str) -> None:
@@ -67,7 +80,7 @@ async def check_key(settings: Settings) -> None:
     key, pressed = KEYS[settings.companion_key], asyncio.Event()
     loop = asyncio.get_running_loop()
     try:
-        listener = macos.KeyListener(
+        listener = desktop.KeyListener(
             key, lambda: loop.call_soon_threadsafe(pressed.set), lambda: None
         )
     except RuntimeError as error:
@@ -144,7 +157,7 @@ async def check_model(adviser: Adviser) -> None:
         result(False, f"模型：{adviser.model} 出错：{error!r}")
 
 
-def check_panels(picture: macos.Picture) -> None:
+def check_panels(picture: desktop.Picture) -> None:
     """Whether open windows, the nodes of the Atlas and taught things are recognized, for the player to compare with
     the screen."""
     found = panels.read(picture.jpeg, picture.frame[3], picture.pointer)
@@ -170,7 +183,7 @@ def check_panels(picture: macos.Picture) -> None:
         )
 
 
-def check_exchange(picture: macos.Picture) -> None:
+def check_exchange(picture: desktop.Picture) -> None:
     """Whether the exchange that Faustus opens is read right, for the player to compare with the screen."""
     if not ocr.ready():
         result(False, f"浮士德的交易所：{ocr.MISSING}")
@@ -193,18 +206,140 @@ def check_exchange(picture: macos.Picture) -> None:
     result(True, f"浮士德的交易所：{text}。请对照画面看看读得对不对，框在 {path}")
 
 
+def check_reading(picture: desktop.Picture) -> scene.Scene | None:
+    """How quickly the small models read the screen, and the list from which the large one chooses."""
+    if not ocr.ready():
+        result(False, f"读画面：{ocr.MISSING}")
+        return None
+    image = Image.open(io.BytesIO(picture.jpeg)).convert("RGB")
+    began = time.perf_counter()
+    words = scene.words_of(image)
+    seconds = time.perf_counter() - began
+    found = panels.read(picture.jpeg, picture.frame[3], picture.pointer)
+    seen = scene.arrange(words, image.size, found)
+    both = f"（试读一屏：{ocr.speed}）" if ocr.speed else ""
+    result(
+        bool(seen.things),
+        f"读画面：{seconds:.2f} 秒，认出 {len(seen.things)} 样{both}。请对照画面看看：",
+    )
+    print(scene.describe(seen, image.size), flush=True)
+    return seen
+
+
+async def check_decision(
+    adviser: Adviser, seen: scene.Scene, size: tuple[int, int]
+) -> None:
+    """What the large model would do for an easy wish, from the list alone. Nothing of that is done."""
+    system = PLAY_PROMPT.format(most=1, right=size[0] - 1, bottom=size[1] - 1)
+    question = f"最新画面的清单：\n{scene.describe(seen, size)}\n\n玩家说：{WISH}"
+    began = time.perf_counter()
+    try:
+        text = "".join([piece async for piece in adviser.ask(question, (), (), system)])
+    except Exception as error:
+        result(False, f"大模型决策：{adviser.model} 出错：{error!r}")
+        return
+    actions, said = control.parse(text)
+    chosen = "；".join(action.line for action in actions) or said
+    result(
+        bool(chosen),
+        f"大模型决策：想了 {time.perf_counter() - began:.1f} 秒。要是说“{WISH}”，它会：{chosen}（这里只问不做）",
+    )
+
+
+async def check_input(process: int) -> None:
+    """Whether the game gets what the companion sends: the pointer goes where it should, and the inventory opens."""
+    ask("会把鼠标移到窗口中间，再按两下 i：背包应该打开又关上")
+    left, top, width, height = desktop.capture(process, False).frame
+    control.move_pointer(left + width / 2, top + height / 2)
+    looks = []
+    for _ in range(2):
+        looks.append(await asyncio.to_thread(desktop.capture, process, False))
+        await control.press_key("i")
+        await asyncio.sleep(OPENED)
+    reached = all(abs(share - 0.5) < NEARBY for share in looks[0].pointer)
+    result(reached, f"鼠标：到了 {looks[0].pointer[0]:.3f}, {looks[0].pointer[1]:.3f}")
+    before, after = (
+        panels.read(look.jpeg, look.frame[3], look.pointer).bag is None
+        for look in looks
+    )
+    result(
+        before != after,
+        "键盘：背包开关了一次" if before != after else "键盘：按了 i，背包没有动静",
+    )
+
+
+async def check_overlay(process: int, frame: desktop.Frame) -> None:
+    """Whether the player can see the captions, and the pictures of the game leave them out. Only Windows needs that."""
+    from companion.windows_overlay import TEXT_AT, Overlay
+
+    overlay = Overlay(frame, lambda text: None)
+    try:
+        overlay.show(CAPTION)
+        await asyncio.sleep(1)
+        picture = await asyncio.to_thread(desktop.capture, process, False)
+        image = Image.open(io.BytesIO(picture.jpeg)).convert("RGB")
+        across, down = TEXT_AT[0] * image.width, TEXT_AT[1] * image.height
+        spot = image.crop(
+            (
+                round(across - 0.15 * image.width),
+                round(down - 0.08 * image.height),
+                round(across + 0.15 * image.width),
+                round(down),
+            )
+        )
+        words = "".join(word.text for word in ocr.read(spot)) if ocr.ready() else ""
+        hidden = overlay.hidden and "字幕" not in words
+        result(hidden, f"字幕：{'不会' if hidden else '会'}出现在截图里")
+        ask(f"游戏画面中间偏下，应该正显示着“{CAPTION}”")
+        await asyncio.sleep(3)
+    finally:
+        await asyncio.to_thread(overlay.close)
+
+
+async def check_play(process: int, picture: desktop.Picture, adviser: Adviser) -> None:
+    """The closed loop, piece by piece: looking, reading, deciding, and acting."""
+    taken = []
+    for _ in range(5):
+        began = time.perf_counter()
+        await asyncio.to_thread(desktop.capture, process, False)
+        taken.append(time.perf_counter() - began)
+    way = f"，用{desktop.way}" if WINDOWS else ""
+    result(True, f"截图速度：{statistics.median(taken) * 1000:.0f} 毫秒{way}")
+    seen = await asyncio.to_thread(check_reading, picture)
+    if seen is not None:
+        size = Image.open(io.BytesIO(picture.jpeg)).size
+        await check_decision(adviser, seen, size)
+    if desktop.front_app()[0] != process:
+        result(False, "键鼠：游戏不在最前面，没有试")
+        return
+    await check_input(process)
+    if WINDOWS:
+        await check_overlay(process, picture.frame)
+
+
 async def check_picture(settings: Settings, adviser: Adviser) -> None:
-    ask(f"请在 {GAME_SECONDS} 秒内切到游戏，会截一张图；没开游戏就等它跳过")
     apps = [squeezed(name) for name in names(settings.companion_apps)]
+
+    def is_game(app: str) -> bool:
+        return any(name in squeezed(app) for name in apps)
+
+    if WINDOWS:
+        # Whoever started this has another window in front.
+        await asyncio.to_thread(desktop.show_app, is_game)
+    ask(f"请在 {GAME_SECONDS} 秒内切到游戏，会截一张图；没开游戏就等它跳过")
     deadline = time.monotonic() + GAME_SECONDS
     while True:
-        process, app = macos.front_app()
-        if any(name in squeezed(app) for name in apps):
+        process, app = desktop.front_app()
+        if is_game(app):
             break
         if time.monotonic() > deadline:
             result(False, f"截图：跳过，最前面一直是 {app}")
             return
         await asyncio.sleep(0.5)
+    if WINDOWS and (hindrance := desktop.hindrance(process)):
+        result(False, hindrance)
+    if WINDOWS and desktop.exclusive():
+        result(False, desktop.EXCLUSIVE)
     if not settings.companion_log and find_log("") is None:
         if path := await asyncio.to_thread(log_of, process):
             result(True, f"日志：游戏正在写 {path}")
@@ -213,7 +348,7 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
                 "游戏没有开着 Client.txt：找到它，把路径填进 sglive.yaml 的 companion_log"
             )
     try:
-        picture = await asyncio.to_thread(macos.capture, process)
+        picture = await asyncio.to_thread(desktop.capture, process)
         shot = prepare(picture.jpeg, picture.pointer)
         save(shot, PICTURES)
         size = Image.open(io.BytesIO(picture.jpeg)).size
@@ -221,6 +356,7 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
         if settings.companion_control:
             check_panels(picture)
             await asyncio.to_thread(check_exchange, picture)
+            await check_play(process, picture, adviser)
     except Exception as error:
         result(False, f"截图：{error!r}")
         return
@@ -233,9 +369,17 @@ async def check_picture(settings: Settings, adviser: Adviser) -> None:
 
 async def check(settings: Settings) -> None:
     check_log(settings)
-    missing = macos.missing_permissions(KEYS[settings.companion_key])
+    if WINDOWS:
+        # There are no permissions to ask for, and nothing is heard or read aloud here so far.
+        await check_key(settings)
+        async with httpx.AsyncClient(timeout=60) as http:
+            adviser = Adviser(http, settings)
+            await check_model(adviser)
+            await check_picture(settings, adviser)
+        return
+    missing = desktop.missing_permissions(KEYS[settings.companion_key])
     if settings.companion_control:
-        missing += macos.missing_control_permission()
+        missing += desktop.missing_control_permission()
     result(not missing, f"权限：{'缺 ' + '、'.join(missing) if missing else '齐了'}")
     if missing:
         ask("在 系统设置 → 隐私与安全性 里允许终端，然后重启终端再来")

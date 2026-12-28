@@ -333,6 +333,7 @@ class Hands:
 
     async def write(self, text: str) -> None:
         """Types with the keys themselves, as the game expects of a player."""
+        control.letters_only()
         for character in text.lower():
             await self.press("space" if character == " " else character)
             await asyncio.sleep(GAP)

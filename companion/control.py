@@ -1,10 +1,11 @@
-"""Action lines from the model, and the mouse and keyboard events that play the game on macOS."""
+"""Action lines from the model, and the mouse and keyboard events that play the game on macOS and on Windows."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import re
+import sys
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 
@@ -108,7 +109,9 @@ MODIFIER = r"(?:ctrl|control|shift|alt|option|cmd|command|meta)"
 ACTION_LINE = re.compile(
     r"^(?:\d+[.)、]\s*|[-*•]\s*)?`?"
     rf"(?:(?P<modifiers>(?:{MODIFIER}[ \t]*[+-]?[ \t]*)+)(?P<click>click|rclick|double)"
-    r"|(?P<name>key|hold|release|move|click|rclick|double|drag|type|scroll|wait|done))"
+    r"|(?P<name>key|hold|release|move|click|rclick|double|drag|type|scroll|wait|walk|done"
+    # Many an English sentence begins with these.
+    r"|look(?=\W*$)|read(?=\s*#?\d)))"
     # The words after "done" can follow at once, but "doubled" is no action.
     r"(?![A-Za-z])`?[ \t]*(?P<args>.*)$",
     re.IGNORECASE,
@@ -153,6 +156,10 @@ MODIFIERS = {
     "alt": (58, OPTION | LEFT_OPTION),
     "option": (58, OPTION | LEFT_OPTION),
 }
+
+WINDOWS = sys.platform == "win32"
+# What one notch of the wheel is worth on Windows, where it cannot be turned by pixels.
+NOTCH_PIXELS = 100
 
 HOVER_S = 0.12
 # The game reads its input once a frame and misses a press that ends within one.
@@ -244,6 +251,12 @@ def _quartz():
     return Quartz
 
 
+def _windows():
+    from companion import windows_input
+
+    return windows_input
+
+
 FORBIDDEN_KEYS = {"escape", "esc"}
 FORBIDDEN_MODIFIERS = {"cmd", "command", "meta"}
 CLICKS = {"click", "rclick", "double"}
@@ -288,6 +301,10 @@ def flags_of(names: Sequence[str]) -> int:
 
 
 def _key(code: int, down: bool, flags: int) -> None:
+    if WINDOWS:
+        # It knows by itself which modifiers are down.
+        _windows().key(code, down)
+        return
     quartz = _quartz()
     event = quartz.CGEventCreateKeyboardEvent(None, code, down)
     quartz.CGEventSetFlags(event, flags)
@@ -337,7 +354,16 @@ def key_up(combo: str) -> None:
     _key(code, False, 0)
 
 
+def letters_only() -> None:
+    """Has the keys arrive as they are. On Windows an input method can keep them, and it is easily left on."""
+    if WINDOWS:
+        _windows().without_input_method()
+
+
 def type_text(text: str) -> None:
+    if WINDOWS:
+        _windows().text(text)
+        return
     quartz = _quartz()
     for character in text:
         for down in (True, False):
@@ -348,9 +374,25 @@ def type_text(text: str) -> None:
 
 
 def _mouse(
-    kind: int, x: float, y: float, button: int, count: int = 0, flags: int | None = None
+    step: str,
+    x: float,
+    y: float,
+    right: bool = False,
+    count: int = 0,
+    flags: int | None = None,
 ) -> None:
+    """One step of the mouse at a point of the screen: "Moved", "Dragged", "Down" or "Up"."""
+    if WINDOWS:
+        # It counts the clicks itself.
+        _windows().mouse(step, x, y, right)
+        return
     quartz = _quartz()
+    side = "Right" if right else "Left"
+    button = getattr(quartz, f"kCGMouseButton{side}")
+    if step == "Moved":
+        kind = quartz.kCGEventMouseMoved
+    else:
+        kind = getattr(quartz, f"kCGEvent{side}Mouse{step}")
     event = quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     if count:
         quartz.CGEventSetIntegerValueField(event, quartz.kCGMouseEventClickState, count)
@@ -360,8 +402,7 @@ def _mouse(
 
 
 def move_pointer(x: float, y: float) -> None:
-    quartz = _quartz()
-    _mouse(quartz.kCGEventMouseMoved, x, y, quartz.kCGMouseButtonLeft)
+    _mouse("Moved", x, y)
 
 
 async def click_at(
@@ -374,27 +415,21 @@ async def click_at(
     flags: int = 0,
 ) -> None:
     """Clicks with the modifiers held for the click. `flags` are those of keys that are down already."""
-    quartz = _quartz()
-    button = quartz.kCGMouseButtonRight if right else quartz.kCGMouseButtonLeft
-    down_kind = quartz.kCGEventRightMouseDown if right else quartz.kCGEventLeftMouseDown
-    up_kind = quartz.kCGEventRightMouseUp if right else quartz.kCGEventLeftMouseUp
-    _mouse(quartz.kCGEventMouseMoved, x, y, button)
+    _mouse("Moved", x, y, right)
     await asyncio.sleep(HOVER_S)
     async with _holding(modifiers) as held:
         for count in range(1, 3 if double else 2):
-            _mouse(down_kind, x, y, button, count, held | flags)
+            _mouse("Down", x, y, right, count, held | flags)
             try:
                 await asyncio.sleep(HOLD_S)
             finally:
-                _mouse(up_kind, x, y, button, count, held | flags)
+                _mouse("Up", x, y, right, count, held | flags)
 
 
 async def drag_to(x1: float, y1: float, x2: float, y2: float) -> None:
-    quartz = _quartz()
-    button = quartz.kCGMouseButtonLeft
-    _mouse(quartz.kCGEventMouseMoved, x1, y1, button)
+    _mouse("Moved", x1, y1)
     await asyncio.sleep(HOVER_S)
-    _mouse(quartz.kCGEventLeftMouseDown, x1, y1, button, 1)
+    _mouse("Down", x1, y1, count=1)
     last = (x1, y1)
     try:
         await asyncio.sleep(HOLD_S)
@@ -404,13 +439,17 @@ async def drag_to(x1: float, y1: float, x2: float, y2: float) -> None:
                 x1 + (x2 - x1) * progress,
                 y1 + (y2 - y1) * progress,
             )
-            _mouse(quartz.kCGEventLeftMouseDragged, last[0], last[1], button)
+            _mouse("Dragged", *last)
             await asyncio.sleep(DRAG_STEP_S)
     finally:
-        _mouse(quartz.kCGEventLeftMouseUp, last[0], last[1], button, 1)
+        _mouse("Up", *last, count=1)
 
 
 def scroll_by(dy: int) -> None:
+    if WINDOWS:
+        if dy:
+            _windows().wheel(round(dy / NOTCH_PIXELS) or (1 if dy > 0 else -1))
+        return
     quartz = _quartz()
     event = quartz.CGEventCreateScrollWheelEvent(
         None, quartz.kCGScrollEventUnitPixel, 1, -dy

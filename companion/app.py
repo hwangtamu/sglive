@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import re
 import shutil
 import signal
 import sqlite3
@@ -14,7 +15,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-from companion import arbitrage, atlas, control, landmarks, looks, panels, stow, trade
+from companion import (
+    arbitrage,
+    atlas,
+    control,
+    landmarks,
+    looks,
+    ocr,
+    panels,
+    stow,
+    trade,
+)
 from companion.answer import (
     READ_ONLY_RULE,
     SYSTEM_PROMPT,
@@ -30,6 +41,7 @@ from companion.keys import KEYS
 from companion.log import find_log, log_of
 from companion.looks import Looks
 from companion.pictures import Shot, panel_unchanged, prepare, size_of
+from companion.play import Player
 from companion.progress import Progress
 from companion.voice import (
     SILENT_RMS,
@@ -45,6 +57,12 @@ from PIL import Image
 DATABASE = Path(__file__).resolve().parents[1] / "results/companion/poe1.sqlite3"
 # A line written here is handled as if the player had asked it by voice (for testing and injecting input).
 INJECT_FILE = Path(__file__).resolve().parents[1] / "results/companion/input.txt"
+# Words that stop what is being done, and ask for nothing else.
+ONLY_STOP = re.compile(
+    r"(?:快|先|都)*(?:停(?:下来?|止|手)?|别[动点弄搞]|住手|取消|算了|不用|stop|cancel|abort|halt)[吧了啊！!。.\s]*",
+    re.IGNORECASE,
+)
+STOPPED = "停下来了。"
 
 # People start to speak as they press. A frame lasts 128 ms.
 EARLIER_FRAMES = 3
@@ -117,12 +135,16 @@ class Companion:
         self.arbitrage = arbitrage.Arbitrage(self.trader, speaker.show, note)
         self.stower = stow.Stower(self.trader, speaker.show, note)
         self.looks = Looks()
+        # Whether the text on the screen can be read here. The model then chooses from a list, and needs no picture.
+        self.reads = False
         # The last thing that was moved out of the inventory beside the Atlas, and the node that was clicked before.
         self.moved: tuple[Image.Image, tuple[float, float] | None] | None = None
         self.apps = [squeezed(name) for name in names(settings.companion_apps)]
         self.now = datetime.now
         self.log: Path | None = None
         self.log_error = ""
+        # Why there is no picture for the last question.
+        self.blind = ""
         # The log that the game in front has open, if there is none at the usual places, and when that was asked last.
         self.opened: Path | None = None
         self.asked: float | None = None
@@ -195,11 +217,53 @@ class Companion:
                 f"松手后 {question.heard_ms} 毫秒听完，{question.first_ms} 毫秒开口"
             )
 
-    async def say_text(self, text: str) -> None:
-        """Handles words as if they had been heard, keeping the same state as a spoken question."""
+    def halt(self) -> bool:
+        """Falls silent and drops what is being done. Gives whether there was something."""
+        self.speaker.stop()
+        busy = self.question is not None and not self.question.done()
+        if busy:
+            self.question.cancel()
+        return busy
+
+    def write(self, text: str) -> None:
+        """Words that the player has typed. Like a new question, they take the place of what is being done."""
+        busy, before = self.halt(), self.question
+        if busy and ONLY_STOP.fullmatch(text.strip()):
+            note(f"打字：{text}")
+            self.show(STOPPED)
+            return
+
+        async def begin() -> None:
+            if before is not None:
+                # It still has to let go of the keys that it holds.
+                await asyncio.gather(before, return_exceptions=True)
+            await self.say_text(text)
+
+        note(f"打字：{text}")
+        self.question = asyncio.create_task(begin())
+
+    async def game_in_front(self) -> int | None:
+        """The process of the game, if it can be controlled. What is typed in another window has taken the keyboard away
+        from it, and only the module for Windows knows how to bring it back."""
         process, app = self.desktop.front_app()
         if not self.is_game(app):
-            note(f"没有理会注入输入：前台是 {app}，不是游戏")
+            bring = getattr(self.desktop, "show_app", None)
+            process = await asyncio.to_thread(bring, self.is_game) if bring else None
+            if process is None:
+                note(f"没有理会这句话：前台是 {app or '空的'}，不是游戏")
+                self.show("没找到游戏，或者切不过去。先打开游戏，点一下它的窗口再说。")
+                return None
+        hindrance = getattr(self.desktop, "hindrance", None)
+        if hindrance and (why := await asyncio.to_thread(hindrance, process)):
+            note(why)
+            self.show(why)
+            return None
+        return process
+
+    async def say_text(self, text: str) -> None:
+        """Handles words as if they had been heard, keeping the same state as a spoken question."""
+        process = await self.game_in_front()
+        if process is None:
             return
         self.speaker.stop()
         question = Question(self.now())
@@ -277,6 +341,10 @@ class Companion:
             question.heard_ms = 0
         self.show(f"你：{question.question}")
         looked = await look
+        if looked is None and transcript is not None and self.settings.companion_control:
+            question.status = "failed"
+            self.speaker.say(f"截不到游戏画面，这次没法操作。{self.blind}")
+            return
         shot = looked[0] if looked is not None else None
         question.picture = shot is not None
         now = self.now()
@@ -359,7 +427,7 @@ class Companion:
         pieces = self.adviser.ask(
             with_facts(question.question, self.journal.situation(now), shot) + extra,
             shot or (),
-            [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
+            self.lately(now),
             system=system,
         )
         async for sentence in sentences(pieces):
@@ -370,6 +438,10 @@ class Companion:
             raise RuntimeError("the reply was empty")
         question.status = "answered"
         self.recent.append((now, Exchange(question.question, question.answer)))
+
+    def lately(self, now: datetime) -> list[Exchange]:
+        """What was talked about just now."""
+        return [exchange for at, exchange in self.recent if now - at < RECENT_AGE]
 
     async def control(
         self,
@@ -382,6 +454,11 @@ class Companion:
         elapsed_ms,
     ) -> None:
         """Runs action lines and looks again, until the model answers or the step cap is reached."""
+        if self.reads:
+            player = Player(self, question.question, picture, process, note)
+            said = await player.play(now)
+            await self.speak_answer(question, said, now, elapsed_ms)
+            return
         # A line for each round: what the model meant to do, what was done, and what came of it.
         history: list[str] = []
         held: list[str] = []
@@ -442,7 +519,7 @@ class Companion:
                     )
                     + step,
                     marked or (),
-                    [exchange for at, exchange in self.recent if now - at < RECENT_AGE],
+                    self.lately(now),
                     system=control.prompt(size if pixels else None),
                 )
                 reply = "".join([piece async for piece in pieces])
@@ -671,6 +748,7 @@ class Companion:
         # A question without a picture can still be answered.
         except Exception as error:
             note(f"截图出错：{error!r}")
+            self.blind = str(error)
             return None
 
     def microphone_changed(self, active: bool, message: str) -> None:
@@ -793,6 +871,10 @@ async def run(settings: Settings) -> None:
             speech_command(settings), captions.show if captions else lambda text: None
         )
         companion = Companion(settings, journal, http, macos, speaker, captions)
+        if settings.companion_control:
+            companion.reads = await asyncio.to_thread(ocr.ready)
+            if not companion.reads:
+                note(f"{ocr.MISSING}。没有它就不能兑换，每一步也都要传截图，会慢很多。")
         microphone = Microphone(companion.hear, companion.microphone_changed)
         note("正在读游戏日志，第一次可能要十几秒")
         companion.read_log()
