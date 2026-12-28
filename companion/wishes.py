@@ -6,6 +6,7 @@ are kept, and the model reads them together with the list of what the player has
 
 from __future__ import annotations
 
+import difflib
 import functools
 import re
 from collections.abc import Sequence
@@ -68,6 +69,8 @@ ITEMS = {
     shard: (f"{ORBS[orb][0]}碎片", f"(?:{ORBS[orb][1]})的?碎片")
     for shard, orb in SHARDS.items()
 } | ORBS
+# What players call them in English.
+SHORT_NAMES = {"chaos": CHAOS, "div": "Divine Orb", "divine": "Divine Orb", "ex": "Exalted Orb", "exalted": "Exalted Orb"}
 # What the speech recognizer makes of 石.
 STONE = "(?:石头?|时|实|食|是)"
 # The kinds of items: what players call them, a word that is in all of their names, and the category in the game's list.
@@ -129,6 +132,8 @@ ALONE = {
 }
 # In a word that is not longer, a wrong letter makes too much of a difference: Oil is no Coil.
 SHORT_WORD = 4
+# A word that a player typed is one of the names of the essences if it is so much like it. Two of them are 0.67 alike.
+MISSPELLED = 0.85
 VALUABLE = "高价值|高价|值钱|贵重|昂贵|高级|高等级|高阶|顶级|贵"
 # The opposite of that. Only the model can tell which ones are meant then.
 WORTHLESS = f"[不没](?:太|怎么|那么|是很|是)?(?:{VALUABLE})"
@@ -143,7 +148,7 @@ PLACE = "浮士德|福士德|佛士德|弗士德|浮世德|福斯特|faustus|交
 TURN = "兑换|兑|换|卖|出售|出掉|处理掉?|清理?掉"
 # What comes after the first of these is what the player wants. After the second it is only if it is an item.
 INTO = "(?:兑换|兑|换|卖|变|转)(?:成|为|作)"
-SWAP = "兑换|兑|换"
+SWAP = "(?:兑换|兑|换)到?"
 # "用混沌石买十个神圣石" is an exchange too. Anything but an item is bought from a merchant or another player.
 BUYS = "(?:用|拿|花)(?P<give>.{1,20}?)(?:来|去)?买(?P<get>.+)"
 # As if it were said there.
@@ -170,6 +175,30 @@ FETCH = re.compile(
 # These belong to the stash and the map device, or ask for advice.
 OTHER = "地图|一张|张图|开图|传送门|星图|装备|技能|天赋|记住"
 ADVICE = "怎么(?!样(?:$|\\W))|如何|为什么|为啥|要不要|该不该|应不应该|划算|划得来|值得|在哪|是什么|什么是"
+# With the exchange open, an item that no rule knows is meant for it. But none of these is one.
+ELSEWHERE = "商人|npc|角色|武器|姿势|地方|大厅|频道|个图|找(?![出到来])"
+# Another tab of the stash is opened with the same words: "换到通货那一页", "切换仓库页到化石", "把仓库换到通货", "switch to
+# the currency tab". What is said about the items on a page is something else: "把这一页的精华换成混沌石".
+GOES = "(?:切换|[换切翻转跳])"
+TAB = r"(?:页|标签|(?<![A-Za-z])tabs?(?![A-Za-z]))(?!里?的)"
+TAB_EN = r"(?:tab|page)s?\b"
+TURNS = re.compile(
+    rf"{GOES}[到去回成至][^,，。;；!！?？]{{0,12}}?{TAB}|"
+    rf"{GOES}(?:一?下)?(?:仓库的?)?另?[上下前后]?一?个?{TAB}(?:[到去回成至][^,，。;；!！?？]{{1,12}}|(?=\W|[吧了看再然]|$))|"
+    rf"仓库[里的]?{GOES}[到去回至](?!的)[^,，。;；!！?？]{{1,12}}|"
+    r"\b(?:switch|change|go|turn|swap|flip|move|jump)(?:\s+(?:the|my|over|back|stash|tabs?|page))*\s+to\s+"
+    rf"(?:[\w']+\s+){{0,4}}?{TAB_EN}|"
+    rf"\b(?:switch|change|swap|exchange|next|previous|other)\s+(?:(?:the|my|stash)\s+)*{TAB_EN}(?:\s+to\s+[\w' ]{{1,20}})?",
+    re.IGNORECASE,
+)
+# What names a page of the stash says nothing about the items, and "这一页" is no amount: "把这一页的精华换成混沌石", "把
+# Dump 页里的精华卖了". Only "把精华页的东西都卖了" says with the name of the page what is meant.
+ON_PAGE = re.compile(
+    r"(?:[这那第上下前后][^,，。;；、的]{0,3}?|(?P<name>[^\s,，。;；、的里把从将在用拿和跟与以及]{0,12}?))\s*"
+    r"(?:页|标签)(?:[里上中]面?)?的?|(?<![A-Za-z])(?:in|on|from|of|at)[A-Za-z' ]{0,30}?(?:tab|page)s?(?![A-Za-z])",
+    re.IGNORECASE,
+)
+ALL_ON_IT = "\\s*(?:东西|物品|全|所有|都|$|[,，。])"
 # What a yes or a no can be made of, and what can stand between.
 YES = re.compile(
     "(?:嗯|好|行|可以|对|是|没问题|没错|确认|确定|下单?|开始|继续|成交|卖|换|来|走起|冲|ok|okay|yes|go|order|confirm|buy|do\\s*it|"
@@ -384,11 +413,29 @@ def asked_for(text: str) -> str:
     return plain.strip().rstrip(",.!?。！？ ")
 
 
+def _essence_words(text: str) -> str:
+    """The same Chinese sentence with the English names of essences in it as the rules know them: "把 Deafening 精华换成
+    混沌石". One that is misspelled counts too."""
+    if not re.search("[\u4e00-\u9fff]", text) or not re.search(rf"{KINDS[ESSENCES][0]}|essence", text, re.IGNORECASE):
+        return text
+
+    def called(match: re.Match) -> str:
+        word = match[0].lower()
+        close = difflib.get_close_matches(word, names, 1, MISSPELLED) if len(word) > SHORT_WORD + 1 else []
+        return names.get(word) or next((names[one] for one in close), match[0])
+
+    names = EN_TIERS | EN_MOODS | {"essence": ESSENCES, "essences": ESSENCES, "and": "和"}
+    # Python takes "把Essence" for one word.
+    text = re.sub("(?<=[\u4e00-\u9fff])(?=[A-Za-z])|(?<=[A-Za-z])(?=[\u4e00-\u9fff])", " ", text)
+    return re.sub("[A-Za-z]+", called, ESSENCE_OF.sub(r"\1 essences", text))
+
+
 def _english(text: str, waiting: bool = False) -> str:
     """Common English trade requests rewritten into the Chinese words the rules already know.
 
     `waiting` says that they are about a plan that was told.
     """
+    text = _essence_words(text)
     if not re.search(r"[A-Za-z]", text):
         return text
     text = in_digits(text)
@@ -609,7 +656,7 @@ def adds(text: str) -> bool:
 
 def change(text: str) -> Wish | None:
     """What the words ask for if they are about a plan that is waiting."""
-    return hear(HERE + _english(text, waiting=True))
+    return None if turns(text) else hear(HERE + _english(text, waiting=True))
 
 
 def limits(text: str) -> bool:
@@ -632,8 +679,16 @@ def hear(text: str, open_already: bool = False) -> Wish | None:
 
     `open_already` says that the exchange can be seen, so that a question for a price is meant for it.
     """
+    if turns(text):
+        return None
     wish = _hear(_english(text), open_already)
     return wish._replace(text=text) if wish is not None else None
+
+
+def turns(text: str) -> bool:
+    """Whether the words ask for another tab of the stash, and for nothing else that could be an exchange."""
+    rest = TURNS.sub(" ", text)
+    return rest != text and not re.search(f"{TURN}|{PLACE}", _english(rest), re.IGNORECASE)
 
 
 def _hear(text: str, open_already: bool = False) -> Wish | None:
@@ -666,7 +721,7 @@ def _hear(text: str, open_already: bool = False) -> Wish | None:
         # Their names are ordinary words, and some are those of skills: "把愤怒换成憎恨".
         kinds = (ESSENCES,) if get or here else ()
         wish = wish._replace(kinds=kinds)
-    unknown = wish.rest and not re.search(f"吗|没|完|{AMENDS}", text)
+    unknown = wish.rest and not re.search(f"吗|没|完|{AMENDS}|{ELSEWHERE}", text, re.IGNORECASE)
     named = wish.items or wish.kinds or without or get or "通货" in give
     if not (named or re.search(PLACE, text, re.IGNORECASE) or here and unknown):
         # Something else is sold or changed, or nothing is said about what.
@@ -764,6 +819,8 @@ def _sides(text: str) -> tuple[str, str, str, int]:
         if words == INTO and _plain(clause):
             called = re.sub("(?:吧|了|啊|呢|吗|嘛)+$", "", clause)
             called = "" if re.fullmatch("钱|货币", called) else called
+            if get := SHORT_NAMES.get(called.lower()):
+                return f"{give} {' '.join(others)}", get, "", enough
             return f"{give} {' '.join(others)}", "", called, enough
     return text, "", "", 0
 
@@ -799,8 +856,23 @@ def _plain(text: str) -> str:
     return re.sub(SPACE, "", re.sub(FILLERS, " ", text, flags=re.IGNORECASE))
 
 
+def on_page(text: str) -> bool:
+    """Whether the words name a page of the stash. The exchange does not know what lies on it."""
+    return bool(ON_PAGE.search(text))
+
+
+def _off_page(text: str) -> str:
+    """The same text without the pages of the stash that it names, unless all that is there is meant."""
+
+    def page(match: re.Match) -> str:
+        return f" {match['name'] or ''} " if re.match(ALL_ON_IT, text[match.end() :]) else " "
+
+    return ON_PAGE.sub(page, text)
+
+
 def _given(wish: Wish, text: str) -> Wish:
     """Takes in what is said about the items that are given."""
+    text = _off_page(text)
 
     def take(pattern: str) -> re.Match | None:
         """Cuts the first match out of the text."""
@@ -947,6 +1019,11 @@ def belongs(name: str, kind: str) -> bool:
         if _is_word(part, word)
     ]
     return kinds[-1:] == [kind]
+
+
+def kind(name: str) -> str:
+    """The kind that an item is of. Empty for all that is ordinary currency."""
+    return next((kind for kind in KINDS if belongs(name, kind)), "")
 
 
 def _is_word(part: str, word: str) -> bool:

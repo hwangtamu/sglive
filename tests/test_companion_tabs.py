@@ -6,7 +6,7 @@ import io
 from types import SimpleNamespace
 
 import pytest
-from companion import ocr, scene, tabs
+from companion import desk, ocr, scene, tabs
 from companion.ocr import Word
 from PIL import Image, ImageDraw
 from tests.hideout import FRAME, HEIGHT, Hideout
@@ -97,6 +97,21 @@ def test_only_what_has_changed_is_read_again(reader: Reader) -> None:
     assert [tab.text for tab in found if tab.chosen] == ["Dump"]
 
 
+def test_the_world_behind_the_column_is_no_arrow(reader: Reader) -> None:
+    """It can shine through as bright as the arrow, but from the top of a row to the bottom."""
+    image = stash()[1]
+    pen, rows = ImageDraw.Draw(image), tabs.read(image, TITLE / HEIGHT)
+    for row in rows[5:8]:
+        pen.rectangle((604, row.top, 619, row.bottom), fill="#d0a080")
+    found = tabs.read(image, TITLE / HEIGHT)
+    assert [tab.text for tab in found if tab.chosen] == ["XY"]
+    # If it covers the arrow too, nobody can tell which one is chosen.
+    pen.rectangle((604, rows[1].top, 619, rows[1].bottom), fill="#d0a080")
+    found = tabs.read(image, TITLE / HEIGHT)
+    assert [tab.text for tab in found] == TOLD
+    assert not any(tab.chosen for tab in found)
+
+
 def test_a_full_column_has_thirty_rows(reader: Reader) -> None:
     names = [f"{number}" for number in range(30)]
     reader.texts = names
@@ -144,6 +159,35 @@ def test_the_model_that_reads_knows_the_names(monkeypatch: pytest.MonkeyPatch) -
     assert [tab.text for tab in found] == TOLD
     assert [tab.text for tab in found if tab.chosen] == ["XY"]
     assert FRAME[3] == image.height
+
+
+def test_the_exchange_finds_the_tabs_too(reader: Reader) -> None:
+    game, image = stash()
+    right = image.width - 305
+    words = [
+        Word("STASH", 265, TITLE - 12, 345, TITLE + 12),
+        Word("INVENTORY", right - 60, TITLE - 12, right + 60, TITLE + 12),
+    ]
+    # Without the column there is still the row on top of the stash.
+    row = [
+        Word(name, x - 25, TITLE + 35, x + 25, TITLE + 55)
+        for name, x in (("Currency", 60), ("Essence", 130), ("Frag", 200))
+    ]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scene, "words_of", lambda image: words + row)
+        found = desk.tabs_of(image)
+        assert [tab.text for tab in found][-len(TOLD) :] == TOLD
+        for tab, drawn in zip(found[-len(TOLD) :], game.column(), strict=True):
+            middle = (drawn.top + drawn.bottom) / 2 / image.height
+            assert tab.at[1] == pytest.approx(middle, abs=0.005)
+        bare = Image.new("RGB", image.size)
+        assert [tab.text for tab in desk.tabs_of(bare)] == [
+            "Currency",
+            "Essence",
+            "Frag",
+        ]
+        patch.setattr(scene, "words_of", lambda image: row)
+        assert desk.tabs_of(bare) == []
 
 
 def test_many_rows_are_read_at_once(monkeypatch: pytest.MonkeyPatch) -> None:

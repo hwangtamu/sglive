@@ -92,10 +92,13 @@ LIST_BOX = (-0.42, -0.1, 0.42, 0.74)
 LIST_TITLE, LIST_CLOSE, LIST_PARKED = (0.0, -0.068), (0.404, -0.066), (0.30, -0.066)
 # The items stand between these two lines, and below them is a field to search for them.
 LIST_TOP, LIST_BOTTOM = -0.055, 0.67
-SEARCH, SEARCH_LEFT, SEARCH_LINE = (0.15, 0.696), -0.036, (-0.046, 0.683, 0.172, 0.709)
+SEARCH, SEARCH_LEFT, SEARCH_LINE = (0.135, 0.699), -0.052, (-0.062, 0.686, 0.156, 0.712)
 SEARCH_BOX = (-0.42, LIST_BOTTOM, 0.42, 0.8)
-# What stands in it as long as nothing was typed.
+# What stands in it as long as nothing was typed and it has no caret. When a list opens, the field has the caret.
 HINT, HINT_ALIKE = "Type keywords here", 0.6
+# So far from that place a word can be that stands in the field. Between it and the items, the names of things in the
+# world can be seen.
+SEARCH_REACH = (0.03, 0.013)
 # From the left edge of the categories to that of the names in the first column, half of the way to the next column, and
 # from the left edge of an item to its name.
 FIRST_NAMES, HALF_COLUMN, ICON = 0.2272, 0.1026, 0.039
@@ -130,10 +133,12 @@ CATEGORIES = {
 }
 FEWEST_CATEGORIES = 3
 # From one category to the next one, from their left edge to the middle of the list, and the line of one of them.
-CATEGORY, CATEGORY_EDGE, CATEGORY_LINE = 0.0373, 0.3687, (-0.056, -0.013, 0.056, 0.013)
+CATEGORY, CATEGORY_EDGE, CATEGORY_LINE = 0.0373, 0.398, (-0.056, -0.013, 0.056, 0.013)
 
 # A text is the one that was looked for if so much of it agrees.
 ALIKE = 0.8
+# What the game writes instead of a ratio if nobody takes an item now.
+NO_STOCK = "No Stock"
 # By how much a ratio can be off, because it is written with two decimals.
 ROUNDED = 0.0051
 NUMBER_TEXT = re.compile(r"\d[\d.,]*(?=\D*$)")
@@ -233,6 +238,11 @@ class Exchange(NamedTuple):
     lit: bool
     # How many of the ten places for orders are taken.
     count: int | None
+
+    @property
+    def unwanted(self) -> bool:
+        """Whether nobody takes the chosen item now."""
+        return alike(self.market, NO_STOCK) >= ALIKE
 
     def like(self, other: Exchange) -> bool:
         """Whether another picture shows the same. Not every letter of a name is read in the same way each time."""
@@ -799,7 +809,8 @@ def _side(rows: Sequence[tuple[str, str]], usual: float, sign: int) -> Side | No
 def choices(image: Image.Image, known: Choices | None = None) -> Choices | None:
     """Reads the list of items to choose from. None if it is not open.
 
-    `known` is what was read before. If the list is still in the same place, this is twice as fast.
+    `known` is what was read before. If the list is still in the same place, this is twice as fast. It moves if another
+    window opens or closes beside it.
     """
     if known is None:
         place = _folded_out(image)
@@ -811,10 +822,12 @@ def choices(image: Image.Image, known: Choices | None = None) -> Choices | None:
     view, text = _View(image, place), typed(image, field)
     words = scan(image, view.box(LIST_BOX), image.height)
     column = _column(words, place.height)
+    left, top, _, bottom = view.box((-CATEGORY_EDGE, LIST_TOP, 0, LIST_BOTTOM))
     # The game could hide the categories while it looks for a word.
     if not column and (known is None or not text or _best(words, TITLE)):
-        return None
-    left, top, _, bottom = view.box((-CATEGORY_EDGE, LIST_TOP, 0, LIST_BOTTOM))
+        return choices(image) if known else None
+    if known and column and abs(_edge(column) - left) > ALIGNED * place.height:
+        return choices(image)
     left = _edge(column) if column else left
     inside = [word for word in words if top < word.centre[1] < bottom]
     entries = _entries(view, inside, left + FIRST_NAMES * place.height)
@@ -844,13 +857,23 @@ def unfolded(image: Image.Image, known: Choices) -> bool:
         (CATEGORY_LINE, known.place.spot(known.categories[name]))
     )
     (hint,) = _View(image, known.field).lines((SEARCH_LINE, HERE))
-    return alike(category, name) >= ALIKE or alike(hint, HINT) >= HINT_ALIKE
+    return alike(category, name) >= ALIKE or _hints(hint)
 
 
 def typed(image: Image.Image, field: Place) -> str:
-    """What stands in the search field of the open list."""
+    """What stands in the search field of the open list. A single sign is only the caret."""
     (text,) = _View(image, field).lines((SEARCH_LINE, HERE))
-    return "" if alike(text, HINT) >= HINT_ALIKE else text
+    return "" if len(letters(text)) < 2 or _hints(text) else text
+
+
+def has_caret(image: Image.Image, place: Place) -> bool:
+    """Whether letters would arrive in the search field of the list. The game shows its hint there as long as they do
+    not."""
+    return not any(_hints(word.text) for word in _below(image, place))
+
+
+def _hints(text: str) -> bool:
+    return alike(text, HINT) >= HINT_ALIKE
 
 
 def _folded_out(image: Image.Image) -> Place | None:
@@ -865,12 +888,10 @@ def _folded_out(image: Image.Image) -> Place | None:
     height = (lines[-1] - lines[0]) / round((lines[-1] - lines[0]) / step) / CATEGORY
     height = min(max(height, LOWEST * image.height), image.height)
     _, title = _title(words, column)
-    y = (
-        title.centre[1] - LIST_TITLE[1] * height
-        if title
-        else lines[0] + ROW * height / 2
-    )
-    return Place((_edge(column) + CATEGORY_EDGE * height, y), height, image.size)
+    x, y = _edge(column) + CATEGORY_EDGE * height, lines[0] + ROW * height / 2
+    if title:
+        x, y = title.centre[0], title.centre[1] - LIST_TITLE[1] * height
+    return Place((x, y), height, image.size)
 
 
 def arrived(image: Image.Image, listed: Choices, word: str) -> Place | None:
@@ -882,19 +903,18 @@ def arrived(image: Image.Image, listed: Choices, word: str) -> Place | None:
 
 
 def _search_field(image: Image.Image, place: Place) -> Place:
-    """The same for a list that has just been opened: by the hint in the empty field, or by the last word."""
-    words = [word for word in _below(image, place) if len(letters(word.text)) > 1]
-    found = _best(words, HINT)
-    if found is None:
-        # Only words in the search bar itself count; stray words below the list (MENU, flasks, tooltips) must
-        # not be taken for the field.
-        left, top, right, bottom = _View(image, place).box((-0.12, 0.66, 0.26, 0.75))
-        inside = [
-            word
-            for word in words
-            if left <= word.left <= right and top <= word.centre[1] <= bottom
-        ]
-        found = max(inside, key=lambda word: len(letters(word.text)), default=None)
+    """The same for a list that has just been opened: by the hint in the empty field, or by the last word. Without any,
+    it is where it always is."""
+    left, middle = place.middle[0] + SEARCH_LEFT * place.height, SEARCH[1]
+    middle = place.middle[1] + middle * place.height
+    inside = [
+        word
+        for word in _below(image, place)
+        if len(letters(word.text)) > 1
+        and abs(word.left - left) < SEARCH_REACH[0] * place.height
+        and abs(word.centre[1] - middle) < SEARCH_REACH[1] * place.height
+    ]
+    found = max(inside, key=lambda word: len(letters(word.text)), default=None)
     return _by_field(found, place) if found else place
 
 

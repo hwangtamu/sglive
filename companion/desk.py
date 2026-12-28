@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 import time
 from collections.abc import AsyncIterator, Sequence
 
-from companion import control, exchange, landmarks, trade, wishes
+from companion import control, exchange, landmarks, scene, trade, wishes
 from companion.broker import Deal, Full, Refused
 from companion.exchange import HAVE, SHORT, WANT, Market, Order, Point
 from companion.ocr import same
+from companion.scene import Thing
 from companion.trade import (
     GREY,
     TOO_FEW,
@@ -39,6 +41,22 @@ CATEGORIES = "popular currency fragments scarabs essences delve catalysts oils d
 
 # Two places that are closer together are in the same cell of the inventory.
 SAME_CELL = 0.01
+
+# What players call the tabs of the stash with the items of a kind, and those with all that is ordinary currency.
+TAB_NAMES = {
+    "精华": "ess|精华",
+    "圣甲虫": "scar|frag|甲虫|碎片",
+    "化石": "foss|delve|化石|地心|矿",
+    "共振器": "reso|delve|共振|地心|矿",
+    "圣油": "oil|blight|油|凋落|枯萎",
+    "催化剂": "cata|ulti|催化",
+    "纹身": "tatt|纹身",
+    "预兆": "omen|预兆",
+}
+CURRENCY_TABS = "curr|通货|货币"
+# So many of them are opened, and the game takes so long to show what is in one. The row on top of the stash is above
+# that share of the window.
+MOST_TABS, LOADS, TABS_ABOVE = 3, 1.5, 0.17
 
 SLOW = "搜索框里打不进字。套利要选几百次物品，一页页翻太慢。把输入法切到英文，再说“继续套利”。"
 UNSEEN = "按住 Alt 看不到买卖两边的价格，没法套利。请看看游戏设置里 Alt 是不是被改了，或者把日志发给我。"
@@ -271,6 +289,33 @@ class Desk:
         self.note("没打开仓库")
         return False
 
+    async def show_tabs(self, kind: str) -> list[str]:
+        """Opens the tabs of the stash that are named after a kind of items, one after the other, and then the exchange
+        again. Gives their names."""
+        trader, seen = self.trader, list[Thing]()
+        names = re.compile(TAB_NAMES.get(kind, CURRENCY_TABS), re.IGNORECASE)
+        trader.show(f"先翻一下仓库的{kind or '通货'}页……")
+        if await self.leave() and await self.open_stash():
+            for _ in range(MOST_TABS):
+                image = await trader.hands.look()
+                found = [
+                    (tab, name[0])
+                    for tab in await asyncio.to_thread(tabs_of, image)
+                    if (name := names.search(tab.text))
+                    and not any(math.dist(tab.at, one.at) < SAME_CELL for one in seen)
+                ]
+                if not found:
+                    break
+                tab, name = found[0]
+                seen.append(tab)
+                await trader.hands.click(tab.within(name))
+                # The game explains the tab below the pointer, and that covers others.
+                trader.hands.move(trade.ASIDE)
+                await asyncio.sleep(LOADS)
+        self.note(f"仓库里翻过的页：{[tab.text for tab in seen]}")
+        await trader.open()
+        return [tab.text for tab in seen]
+
     async def stashes(self) -> AsyncIterator[Point]:
         """Where the stash is, found in one way after the other."""
 
@@ -307,6 +352,16 @@ class Desk:
             for cell in (bag.bag if bag else ())
             if not any(math.dist(cell, own) < SAME_CELL for own in self.own)
         ]
+
+
+def tabs_of(image: Image.Image) -> list[Thing]:
+    """The tabs of the open stash that can be seen, beside it or on top of it."""
+    words = scene.words_of(image)
+    column = scene.column_of(image, words)
+    things = scene.arrange(words, image.size, column=column).things
+    if column:
+        return [thing for thing in things if thing.part == scene.TABS]
+    return [t for t in things if t.part == scene.LEFT and t.at[1] < TABS_ABOVE]
 
 
 def _still(rows: Sequence[Order], place: int, row: Order) -> bool:

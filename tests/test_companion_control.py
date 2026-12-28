@@ -290,6 +290,11 @@ def test_numbered_and_fenced_action_lines_are_still_actions() -> None:
     ]
 
 
+def test_what_is_said_at_the_end_has_no_leading_comma() -> None:
+    for text in ("done，窗口都关了。", "done: 窗口都关了。", "done 窗口都关了。"):
+        assert control.parse(text)[0][0].args == "窗口都关了。"
+
+
 def test_done_written_with_actions_waits_for_a_fresh_screenshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

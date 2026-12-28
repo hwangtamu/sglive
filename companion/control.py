@@ -191,10 +191,14 @@ def parse(text: str) -> tuple[list[Action], str]:
             continue
         match = ACTION_LINE.match(line)
         if match:
+            name, args = (match["click"] or match["name"]).lower(), match["args"].strip().strip("`").strip()
+            if name == "done":
+                # "done，窗口都关了。"
+                args = args.lstrip("，,。.：:；;、—- ")
             actions.append(
                 Action(
-                    (match["click"] or match["name"]).lower(),
-                    match["args"].strip().strip("`").strip(),
+                    name,
+                    args,
                     line,
                     tuple(re.findall(MODIFIER, (match["modifiers"] or "").lower())),
                 )

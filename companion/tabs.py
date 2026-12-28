@@ -28,10 +28,14 @@ SMALLEST_BAR = 0.008
 OTHER_GROUND, END = 26, 3
 # How much brighter the frame is than the strip.
 FRAME_LEVELS = 15
-# How much the faintest name and the arrow stand out, and how clear a name behind an icon is compared to the icon where
-# the ground has no colour. There it is the world that shines through behind a number without an icon.
-NAME_LEVELS, ARROW_LEVELS = 28, 9
+# How much the faintest name stands out, and how clear a name behind an icon is compared to the icon where the ground has
+# no colour. There it is the world that shines through behind a number without an icon.
+NAME_LEVELS = 28
 NO_COLOUR, AS_CLEAR = 34, 0.4
+# The world shines through the strip with the arrow too, and it can be as bright. But it does so from the top of a row to
+# the bottom, and the arrow stands in the middle: that is so much brighter there, and clearly more so than in any other
+# row. If no row is like that, nobody can tell which one is chosen.
+ARROW_LEVELS, CLEARER = 20, 1.5
 # What stands out less than that share of the letters shines through as well.
 THROUGH = 0.35
 # How far the ends of the rows can be apart. Most of the rows have to end at the same place, because something can shine
@@ -135,16 +139,18 @@ def read(image: Image.Image, title: float) -> list[Tab]:
     texts = _texts(names)
 
     side = pixels[:, round(ARROW[0] * unit) : round(ARROW[1] * unit)].max(axis=2)
-    levels = {number: side[lines(number, 0.25)].mean() for number in range(rows)}
-    usual = np.median(list(levels.values()))
-    clear = [
-        number
-        for number, level in levels.items()
-        if texts.get(number)
-        and level - usual > ARROW_LEVELS
-        and not CHAT_BUTTONS[0] < TOP + (number + 0.5) * ROW < CHAT_BUTTONS[1]
-    ]
-    chosen = max(clear, key=levels.get, default=None)
+    rim, levels = round(row / 8) + 1, {}
+    for number in range(rows):
+        if not CHAT_BUTTONS[0] < TOP + (number + 0.5) * ROW < CHAT_BUTTONS[1]:
+            whole = side[lines(number)]
+            rims = np.concatenate([whole[1:rim], whole[-rim:-1]])
+            levels[number] = side[lines(number, 0.25)].mean() - rims.mean()
+    chosen = max(levels, key=levels.get)
+    others = max(
+        (level for number, level in levels.items() if number != chosen), default=0
+    )
+    if levels[chosen] < max(ARROW_LEVELS, CLEARER * others):
+        chosen = None
     return [
         Tab(
             text,

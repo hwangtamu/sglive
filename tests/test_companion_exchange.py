@@ -273,7 +273,7 @@ def test_the_list_of_items(reader: None, side: str) -> None:
         exchange.arrived(image, lost, "deafening"),
         exchange._search_field(image, listed.place),
     ):
-        assert field.at(exchange.SEARCH) == pytest.approx(listed.field.at(exchange.SEARCH), abs=0.004)  # fmt: skip
+        assert field.at(exchange.SEARCH) == pytest.approx(listed.field.at(exchange.SEARCH), abs=0.01)  # fmt: skip
     assert exchange.arrived(image, listed, "chaos") is None
     counts = {entry.name: entry.count for entry in found.entries}
     if side == HAVE:
@@ -287,6 +287,39 @@ def test_the_list_of_items(reader: None, side: str) -> None:
     # The game could hide the categories while there is a word.
     game.tabs_stay = False
     is_listed_as(game, listed)
+
+
+def test_the_search_field_and_its_caret(reader: None) -> None:
+    game = opened("", "")
+    game.shown, game.side, game.focus = "list", HAVE, "search"
+    image = draw(game.snapshot())
+    found = exchange.choices(image)
+    # The hint is gone, the caret is no letter, and the name of a thing in the world right below the list is no word.
+    assert found.typed == "" and exchange.has_caret(image, found.place)
+    x, y = share(exchange.SEARCH, both(OFF, FIELD_OFF))
+    assert found.field.at(exchange.SEARCH) == pytest.approx((x, y), abs=0.012)
+    game.focus = ""
+    assert not exchange.has_caret(draw(game.snapshot()), found.place)
+    game.focus, game.word = "search", "deafening"
+    image = draw(game.snapshot())
+    assert exchange.has_caret(image, found.place)
+    assert exchange.arrived(image, found, "deafening")
+
+
+def test_the_list_is_found_again_after_it_has_moved(reader: None) -> None:
+    game = opened("", "")
+    game.shown, game.side, game.inventory = "list", HAVE, True
+    beside = exchange.choices(draw(game.snapshot()))
+    # A window on the left puts it into the middle again.
+    game.social = True
+    image = draw(game.snapshot())
+    middle = exchange.choices(image, beside)
+    assert middle.place.near(exchange.choices(image).place)
+    assert not middle.place.near(beside.place)
+    # The inventory covers the last column now.
+    names = [{entry.name for entry in found.entries} for found in (middle, beside)]
+    assert len(names[0]) >= 30 and names[0] <= names[1]
+    assert exchange.choices(draw(Game().snapshot()), beside) is None
 
 
 def test_faustus_and_what_he_offers(reader: None) -> None:

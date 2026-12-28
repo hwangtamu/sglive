@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from companion import exchange, stow, wishes
+from companion import exchange, scene, stow, wishes
 from companion.control import KEY_CODES
 from companion.ocr import same
 from companion.panels import BAG, Panels
@@ -52,8 +52,9 @@ MIDDLE = FRAME[2] / 2, BAR + 0.16 * HEIGHT
 SMALLER = 8
 # The list of items is so far from the middle of the exchange, and its search field from where it was in the pictures of
 # the game.
-OFF, FIELD_OFF = (0.03, 0.02), (-0.04, 0.015)
-CLEAR = 0.19, 0.696
+OFF, FIELD_OFF = (0.03, 0.02), (-0.01, 0.005)
+CLEAR = 0.19, 0.699
+SEARCH_FIELD = -0.053, 0.683, 0.205, 0.715
 CHAOS, DIVINE = "Chaos Orb", "Divine Orb"
 TIERS = "Whispering Muttering Weeping Wailing Screaming Shrieking Deafening".split()
 MOODS = (
@@ -75,8 +76,8 @@ ITEMS = {
     **dict.fromkeys(("Bound Fossil", "Gilded Fossil"), "delve"),
 }
 CATEGORIES = "all owned currency essences scarabs delve".split()
-CATEGORY_LEFT, CATEGORY_TOP, CATEGORY_PITCH = -0.39, -0.019, exchange.CATEGORY
-NAME_LEFT, FIRST_ROW, COLUMN = -0.142, 0.018, 0.2052
+CATEGORY_LEFT, CATEGORY_TOP, CATEGORY_PITCH = -0.42, -0.019, exchange.CATEGORY
+NAME_LEFT, FIRST_ROW, COLUMN = -0.1715, 0.018, 0.2062
 ROWS = 15
 LEFT_CTRL, LEFT_ALT = 59, 58
 LETTERS = {code: key for key, code in KEY_CODES.items() if len(key) == 1}
@@ -84,6 +85,9 @@ KEYS = {51: "backspace", 119: "end", 49: "space"}
 FAUSTUS = (0.62, 0.45)
 # The name over the stash, and how far the exchange moves if the inventory is open.
 STASH_NAME, ROOM_FOR_BAG = (0.36, 0.3), -0.296
+# The rows of the tabs beside the open stash, in heights of the window: where they begin and end, the first one, and how
+# far the next one is.
+TAB_ROWS = 0.64, 0.75, 0.0927, 0.02186
 # The first cell of the inventory, from the right edge and the top of the game's picture, and how far the next one is.
 FIRST_CELL, CELL_PITCH = (-622.2 / 1080, 614.7 / 1080), 53 / 1080
 CELLS, ROWS_OF_BAG = 60, 5
@@ -96,6 +100,8 @@ AROUND_ICON = -0.036, -0.034, 0.036, 0.034
 # pointer, and what it says covers a part of the list above. The words on the buttons stand below the list.
 ACTION_BAR = 0.0, 0.86, 0.36, 1.0
 BUTTONS = {"SHOP": (0.29, 0.945), "MENU": (0.29, 0.965)}
+# The name of a thing in the world that can be seen right below the list, measured like the list itself.
+LOCKER = "RELIC LOCKER", (0.27, 0.747)
 # The button of the question whether an order is really to be closed.
 CONFIRM = (0.0, 0.35)
 # So much time passes in the bazaar with every picture that is taken.
@@ -154,6 +160,9 @@ class Game:
         self.owned_tab, self.counts_shown = True, True
         # An input method can keep the letters. The next digit then only chooses one of its proposals.
         self.letters_arrive, self.kept = True, ""
+        # Whether the search field takes the caret. Without it, letters are keys of the game, and one of them opens a
+        # window on the left, which moves the exchange to the middle.
+        self.takes_caret, self.social = True, False
         # So many pixels move the list by a row.
         self.pitch = 100
         # Whether the list still has the last word in its search field when it is opened again, and the last category of
@@ -178,6 +187,10 @@ class Game:
         # Whether an order takes what it gives from the stash before it takes it from the inventory, whether the name of
         # the stash can be seen, and whether its open page takes what is moved there.
         self.stash_first, self.stash_named, self.stash_takes = True, True, True
+        # The tabs of the stash, the one that is open, and what lies in those that the game has not shown since the
+        # character came here. The exchange does not count that.
+        self.stash_tabs, self.stash_tab = ["1", "通货", "ess", "frag"], "1"
+        self.unseen: dict[str, dict[str, int]] = {}
         # How many stacks of what an order has brought the right button takes, and whether a better price than the one
         # that was asked for leaves some pieces instead of bringing more.
         self.right_takes, self.gives_back = 99, False
@@ -304,9 +317,9 @@ class Game:
         return math.dist(self.pointer, spot) < reach
 
     def shift(self) -> Point:
-        """The exchange makes room for the inventory."""
+        """The exchange makes room for the inventory, unless there is a window on the left as well."""
         moves = self.inventory and self.shown in ("exchange", "list")
-        return (ROOM_FOR_BAG if moves else 0.0), 0.0
+        return (ROOM_FOR_BAG if moves and not self.social else 0.0), 0.0
 
     def click(self, right: bool, ctrl: bool, double: bool) -> None:
         self.was_lit, self.left_field = self.lit(), self.focus in (WANT, HAVE)
@@ -374,13 +387,44 @@ class Game:
             self.dropped.append(self.carried)
             self.carried = None
             return True
+        if self.stash_open:
+            for name, (left, top, right, bottom) in self.tab_rows():
+                spot = share(both(self.pointer, self.shift()))
+                if left < spot[0] < right and top < spot[1] < bottom:
+                    self.turn_to(name)
+                    return True
         named = self.labelled() and self.near((x, y - 0.07), 0.02)
         if not self.stash_open and (named or self.near((x, y), 0.03)):
             self.shown = "exchange" if ctrl and self.ctrl_opens else "talk"
         elif self.labelled() and self.near(self.seen_from_the_middle(STASH_NAME), 0.02):
             self.stash_open = self.inventory = True
+            self.turn_to(self.stash_tab)
         # The character only walks there.
         return True
+
+    def forget(self) -> None:
+        """The character comes into the area again, and the game has shown no tab of the stash yet."""
+        for name, number in self.owned.items():
+            tab = "ess" if "Essence" in name else "通货"
+            self.unseen.setdefault(tab, {})[name] = number
+        self.owned.clear()
+        self.stash_open = self.inventory = False
+        self.shown, self.focus = "world", ""
+
+    def turn_to(self, tab: str) -> None:
+        self.stash_tab = tab
+        self.owned |= self.unseen.pop(tab, {})
+
+    def tab_rows(self) -> list[tuple[str, Box]]:
+        """The rows of the tabs, as shares of the window."""
+        left, right, first, pitch = TAB_ROWS
+        wide = HEIGHT / FRAME[2]
+        rows = []
+        for number, name in enumerate(self.stash_tabs):
+            top, bottom = (first + pitch * line for line in (number, number + 1))
+            high = [(BAR + side * HEIGHT) / FRAME[3] for side in (top, bottom)]
+            rows.append((name, (left * wide, high[0], right * wide, high[1])))
+        return rows
 
     def click_talk(self, right: bool, ctrl: bool, double: bool) -> bool:
         if self.near((0.0, 0.3), 0.03):
@@ -405,7 +449,8 @@ class Game:
                     # It is chosen, and no list opens.
                     self.give(side, self.carried[0])
                     return True
-                self.shown, self.side, self.focus = "list", side, "search"
+                self.shown, self.side = "list", side
+                self.focus = "search" if self.takes_caret else ""
                 self.tab, self.scrolled = "all", 0
                 if self.tab_stays:
                     self.tab = self.last_tab.get(side, "all")
@@ -449,18 +494,22 @@ class Game:
         self.chosen[side] = item
 
     def click_list(self, right: bool, ctrl: bool, double: bool) -> bool:
+        left, top, right, bottom = SEARCH_FIELD
         field = (
-            -0.05 + FIELD_OFF[0],
-            0.68 + FIELD_OFF[1],
-            0.18 + FIELD_OFF[0],
-            0.712 + FIELD_OFF[1],
+            left + FIELD_OFF[0],
+            top + FIELD_OFF[1],
+            # The cross that clears it stands at its end.
+            right - 0.027 + FIELD_OFF[0],
+            bottom + FIELD_OFF[1],
         )
         self.pointer = self.pointer[0] - OFF[0], self.pointer[1] - OFF[1]
+        # A click anywhere else takes the caret out of the field.
+        self.focus = ""
         if self.near(exchange.LIST_CLOSE):
-            self.shown, self.focus = "exchange", ""
+            self.shown = "exchange"
             return True
         if self.over(field):
-            self.focus = "search"
+            self.focus = "search" if self.takes_caret else ""
             return True
         for number, tab in enumerate(self.tabs()):
             middle = CATEGORY_TOP + CATEGORY_PITCH * number
@@ -505,6 +554,7 @@ class Game:
             self.inventory = not self.inventory
         else:
             self.stray.append(key)
+            self.social ^= key == "s"
 
     # ---- The market
 
@@ -825,6 +875,7 @@ class Game:
             },
             tabs=self.tabs(),
             word=self.word,
+            caret=self.focus == "search",
             labelled=self.shown == "world" and self.labelled() and not self.stash_open,
             stash_named=self.stash_named,
         )
@@ -863,6 +914,9 @@ class Game:
 
     def written(self, image: Image.Image, field: Place) -> str:
         return self.seen.word
+
+    def has_caret(self, image: Image.Image, place: Place) -> bool:
+        return bool(self.seen.caret or self.seen.word)
 
     def arrived(self, image: Image.Image, listed: Choices, word: str) -> Place | None:
         return listed.field if self.seen.word == word.lower() else None
@@ -949,6 +1003,11 @@ class Game:
     def chest_open(self, image: Image.Image) -> bool:
         return self.seen.stash_open
 
+    def tabs_read(self, image: Image.Image) -> list[scene.Thing]:
+        """companion.desk, for the last picture."""
+        rows = self.tab_rows() if self.seen.stash_open else ()
+        return [scene.Thing(self.smudged(name), row, scene.TABS) for name, row in rows]
+
     def tip_read(self, image: Image.Image, at: Point, where: Box) -> Tip | None:
         """companion.stow, for the last picture."""
         if self.seen.tip is None or where != self.tips_stand:
@@ -997,7 +1056,7 @@ def share(spot: Point, off: Point = (0, 0)) -> Point:
 def written(price: float | None) -> str:
     """A ratio as the game writes it."""
     if not price:
-        return "N/A"
+        return exchange.NO_STOCK
     side = f"{max(price, 1 / price):,.2f}".removesuffix(".00")
     return f"{side}:1" if price >= 1 else f"1:{side}"
 
@@ -1135,12 +1194,16 @@ def draw(seen: SimpleNamespace) -> Image.Image:
                 edge = dict(stroke_width=1, stroke_fill="black")
                 number, corner = f"{seen.numbers[item]}", at(x - 0.04, y - 0.012)
                 pen.text(corner, number, WHITE, COUNT, "lm", **edge)
+        text(LOCKER[1][0], LOCKER[1][1], LOCKER[0], LABEL)
         off = both(off, FIELD_OFF)
-        box(-0.05, 0.68, 0.2, 0.712, FIELD)
-        words = seen.word or "Type keywords here..."
-        text(
-            exchange.SEARCH_LEFT, 0.696, words, NAME, WHITE if seen.word else GREY, "lm"
-        )
+        box(*SEARCH_FIELD, FIELD)
+        left, middle, hint = exchange.SEARCH_LEFT, exchange.SEARCH[1], GREY
+        if seen.word or not seen.caret:
+            words = seen.word or "Type keywords here..."
+            text(left, middle, words, NAME, WHITE if seen.word else hint, "lm")
+        if seen.caret:
+            end = left + NAME.getlength(seen.word) / HEIGHT + 0.001
+            box(end, middle - 0.008, end + 0.001, middle + 0.008, WHITE)
         text(*CLEAR, "x", NAME)
     for words, (x, y) in BUTTONS.items():
         pen.text((x * FRAME[2], y * FRAME[3]), words, TAN, TINY, "mm")

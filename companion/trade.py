@@ -28,6 +28,7 @@ from companion.exchange import (
     SHORT,
     TYPED,
     WANT,
+    Amount,
     Beside,
     Choices,
     Entry,
@@ -75,6 +76,8 @@ GUESS, MOST_PIECES = 10, 1_000_000
 MOST_SIGNS = 9
 # So many kinds are exchanged at once, and there is room for so many orders.
 MOST_KINDS, PLACES = 40, 10
+# How long the search field takes to show that it has the caret.
+CARET = 1.0
 # So far the list is scrolled at first, in pixels, and so many times at most.
 SCROLL, MOST_SCROLLS = 240, 40
 # How long a plan waits for a yes, and how long all that a request needs can take.
@@ -104,6 +107,8 @@ NOT_FOUND = (
 NOTHING = (
     "没看到能换的{kind}。先打开仓库，点一下放它们的那一页，游戏读到以后再跟我说一次。"
 )
+NOTHING_THERE = "我翻过仓库的{tabs}页了，没看到能换的{kind}。"
+NOT_BY_PAGE = "交易所看不出东西放在哪一页，仓库里有的都算上了。"
 NOTHING_LEFT = "那就没有要换的了。"
 TOO_FEW, GREY = "数量不够了", "下单按钮是灰的，可能金币不够"
 NO_PLAN = "现在没有等着下的单。先告诉我要拿什么换什么。"
@@ -164,8 +169,10 @@ class Plan:
     wish: Wish
     get: str
     lots: list[Lot] = field(default_factory=list)
-    # The items that are not worth a single piece of the wanted one, and those whose price could not be read.
+    # The items that are not worth a single piece of the wanted one, those that nobody takes now, and those whose price
+    # could not be read.
     cheap: list[str] = field(default_factory=list)
+    unwanted: list[str] = field(default_factory=list)
     unclear: list[str] = field(default_factory=list)
     # How the words of the player were taken, if more than one thing could be meant.
     remark: str = ""
@@ -266,6 +273,8 @@ class Plan:
         text = ""
         if self.cheap:
             text += f"有 {len(self.cheap)} 种太便宜，留着不动。"
+        if self.unwanted:
+            text += f"有 {len(self.unwanted)} 种现在没人收，也不动。"
         if self.unclear:
             text += f"有 {len(self.unclear)} 种没看清价钱，也不动。"
         return text
@@ -382,6 +391,8 @@ class Trader:
         self.bare = self.covered = 0.0
         # Whether letters arrive in the search field. An input method can keep them for itself.
         self.can_search = True
+        # The tabs of the stash that were opened for a request.
+        self.turned: list[str] = []
 
     def attach(self, process: int) -> None:
         """Gets ready to look at the window of a process. Nothing is clicked yet."""
@@ -395,6 +406,10 @@ class Trader:
         `begin` is called before the first click.
         """
         self.attach(process)
+        if wishes.turns(words):
+            # "换到通货那一页" is about the stash, also if a plan waits.
+            self.attentive = 0.0
+            return None
         plan = self.plan if self.plan and self.plan.lots else None
         last = self.wish or (plan.again() if plan else None)
         about = time.monotonic() < self.attentive or wishes.orders(words)
@@ -653,6 +668,27 @@ class Trader:
         finally:
             control.key_up("alt")
 
+    async def show_tab(self, kind: str) -> bool:
+        """Lets the game show the tabs of the stash with the items of a kind, and comes back to the exchange. False if
+        there are none.
+
+        The exchange only counts what the game has shown since the character came into the area.
+        """
+        # The desk is built on this module.
+        from companion.desk import Desk
+
+        turned = await Desk(self).show_tabs(kind)
+        self.turned += turned
+        return bool(turned)
+
+    def nothing(self, kinds: Sequence[str], other: str) -> Trouble:
+        """That there is nothing to be exchanged, and what can be done about it."""
+        kind = "、".join(kinds) or other
+        if self.turned:
+            tabs = "、".join(f"“{name}”" for name in dict.fromkeys(self.turned))
+            return Trouble(NOTHING_THERE.format(tabs=tabs, kind=kind))
+        return Trouble(NOTHING.format(kind=kind))
+
     # ---- The list of items
 
     @property
@@ -767,6 +803,8 @@ class Trader:
         )
         if found is None:
             raise Trouble("物品列表看不清，我先停下来。")
+        if not found.place.near(self.open_list.place):
+            self.lists[self.side] = found
         self.beside = found.beside or self.beside
         return found
 
@@ -793,7 +831,8 @@ class Trader:
             return False
         kept = 0
         for _ in range(TRIES):
-            await self.unsearch(kept)
+            if not await self.unsearch(kept):
+                break
             await self.hands.write(word)
             self.hands.move(self.open_list.place.at(exchange.LIST_PARKED))
             field = await self.until(
@@ -805,32 +844,40 @@ class Trader:
             kept = len(word)
         self.note(f"搜索框里没打进 {word}")
         self.can_search = False
-        await self.unsearch(kept)
+        if kept:
+            await self.unsearch(kept)
         return False
 
-    async def unsearch(self, kept: int = 0) -> None:
-        """Clears the search field. The caret stays in it.
+    async def unsearch(self, kept: int = 0) -> bool:
+        """Clears the search field. The caret stays in it. False if it does not get there, because then every letter would
+        be a key of the game, and some of them open other windows.
 
         An input method can have kept so many letters, which it would put into the next field.
         """
-        image = await self.hands.look()
-        shown = await asyncio.to_thread(exchange.typed, image, self.open_list.field)
-        await self.hands.click(self.open_list.field.at(exchange.SEARCH))
+        image, listed = await self.hands.look(), self.open_list
+        shown = await asyncio.to_thread(exchange.typed, image, listed.field)
+        await self.hands.click(listed.field.at(exchange.SEARCH))
+        if not await self.until(
+            lambda image: exchange.has_caret(image, listed.place), seconds=CARET
+        ):
+            self.note(f"点了搜索框，光标没进去：{listed.place}，{listed.field}")
+            return False
         if signs := max(len(shown), kept):
             await self.hands.press("end")
             for _ in range(signs + 1):
                 await self.hands.press("backspace")
+        return True
 
     async def pages(self, listed: Choices) -> AsyncIterator[Choices]:
         """The pages of the list down to its end. How far the game moves it at once is found out on the way."""
         yield listed
-        pixels = SCROLL
+        pixels, factors = SCROLL, (1, 4, 16)
         for _ in range(MOST_SCROLLS):
             if not listed.full:
                 return
             middle = listed.entries[len(listed.entries) // 2].at
             known = listed.entries
-            for factor in (1, 4, 16):
+            for factor in factors:
                 await self.hands.scroll(middle, factor * pixels)
                 after = await self.listed()
                 if not after.like(listed):
@@ -840,6 +887,8 @@ class Trader:
                 return
             left = sum(1 for one in known if _matched(one, after.entries))
             new = sum(1 for one in after.entries if not _matched(one, known))
+            # By now it is known how far the list moves, and one of them can be lost.
+            factors = (1, 2)
             if not left:
                 # Rows were left out. Back, and then less far.
                 await self.hands.scroll(middle, -factor * pixels)
@@ -1000,6 +1049,10 @@ class Trader:
         """Makes the game fill in the wanted amount, which it only does if nothing was typed there."""
         if self.near.amounts[WANT].state not in (FILLED, ""):
             await self.erase(WANT)
+            # The game fills nothing in before something else is typed, even if the other amount is right already.
+            given = self.near.amounts[HAVE].number
+            amounts = {WANT: Amount(None, ""), HAVE: Amount(given, "")}
+            self.near = self.near._replace(amounts=amounts)
 
     async def fill(self, side: str, number: int) -> Exchange:
         """Types an amount, and gives what the window shows then."""
@@ -1089,12 +1142,14 @@ class Trader:
         self, name: str, get: str, wish: Wish, enough: int = 0
     ) -> Lot | str:
         """What can be had for the pieces of an item, or for so many of them that they bring `enough`. If there is no lot
-        to make of it, "none", "cheap" or "unclear"."""
+        to make of it, "none", "unwanted", "cheap" or "unclear"."""
         await self.pair(get, name)
         await self.clear()
         pieces = await self.pieces(name, wish)
         if not pieces:
             return "none"
+        if self.near.unwanted:
+            return "unwanted"
         price = await self.offered(pieces)
         if price and 0 < enough < price:
             pieces = math.ceil(enough * pieces / price)
@@ -1179,11 +1234,17 @@ class Trader:
             remark = "高价值的精华我按破空和没有等级的算。"
         # Without a kind, everything the player has is looked through.
         for kind in wish.kinds or [""] * (not names):
-            some = await self.survey(kind, essences if kind == wishes.ESSENCES else ())
+            some = []
+            for look in (True, False):
+                some = await self.survey(
+                    kind, essences if kind == wishes.ESSENCES else ()
+                )
+                if some or not (look and await self.show_tab(kind)):
+                    break
             found += some
             missing += [kind] * (not some)
         if not names and not found:
-            raise Trouble(NOTHING.format(kind="、".join(wish.kinds) or "东西"))
+            raise self.nothing(wish.kinds, "东西")
         if missing:
             remark += f"没看到能换的{'、'.join(missing)}。"
         found = [
@@ -1198,6 +1259,8 @@ class Trader:
         names = [name for name in names if not same(name, get)] + found
         if not names:
             raise Trouble("按你说的挑下来，没有要换的。")
+        if wishes.on_page(wish.text):
+            remark += NOT_BY_PAGE
         if len(names) > MOST_KINDS:
             remark += f"种类太多，这次只看了 {MOST_KINDS} 种，换完可以再说一次。"
         return names[:MOST_KINDS], remark
@@ -1221,11 +1284,17 @@ class Trader:
             least, enough = max(least, enough / wish.amount), 0
         wish = wish._replace(least=least, enough=enough)
         await self.choose(WANT, get)
+        self.turned = []
         names, plan.remark = await self.meant(wish, get)
+        looked = False
         for number, name in enumerate(names, 1):
             self.show(f"问价 {number}/{len(names)}：{wishes.spoken(name)}")
             try:
                 lot = await self.quote(name, get, wish, enough)
+                if lot == "none" and wish.items and not looked:
+                    looked = True
+                    if await self.show_tab(wishes.kind(name)):
+                        lot = await self.quote(name, get, wish, enough)
             except Missing as missing:
                 self.note(str(missing))
                 lot = "unclear"
@@ -1238,12 +1307,16 @@ class Trader:
                     break
             elif lot == "cheap":
                 plan.cheap.append(name)
+            elif lot == "unwanted":
+                plan.unwanted.append(name)
             elif lot == "unclear":
                 plan.unclear.append(name)
-                if len(plan.unclear) > 1 and not (plan.lots or plan.cheap):
+                if len(plan.unclear) > 1 and not (
+                    plan.lots or plan.cheap or plan.unwanted
+                ):
                     raise Trouble("价钱一种都没看清，我先停下来。")
-        if not (plan.lots or plan.cheap or plan.unclear):
-            raise Trouble(NOTHING.format(kind="、".join(wish.kinds) or "它们"))
+        if not (plan.lots or plan.cheap or plan.unwanted or plan.unclear):
+            raise self.nothing(wish.kinds, "这些东西")
         if plan.lots and enough > 0:
             plan.remark += f"凑不够 {wish.enough} 个。"
         # What matters most is done first.
@@ -1312,6 +1385,7 @@ class Trader:
         placed: list[Lot] = []
         failed: list[str] = []
         lots, trouble, waiting, taken = len(plan.lots), "", 0, True
+        looked = False
         try:
             while plan.lots:
                 number, name = lots - len(plan.lots) + 1, plan.lots[0].name
@@ -1326,6 +1400,11 @@ class Trader:
                     placed.append(lot)
                     continue
                 self.note(f"没下单：{plan.lots[0].name}：{problem}")
+                if problem == TOO_FEW and not looked:
+                    # The player was somewhere else since the prices were asked for.
+                    looked = True
+                    if await self.show_tab(wishes.kind(plan.lots[0].name)):
+                        continue
                 failed.append(f"{wishes.spoken(plan.lots.pop(0).name)}：{problem}")
                 if len(failed) > 1 and not placed and plan.lots:
                     raise Trouble("连着两种都没下成，我先停下来。")

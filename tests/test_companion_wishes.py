@@ -232,6 +232,125 @@ def test_yes_and_no(text: str, meant: bool | None) -> None:
     assert wishes.answer(text) is meant
 
 
+# The stash shows another page then, and that is asked for with the words of an exchange.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把仓库换到通货那一页",
+        "把仓库换到通货",
+        "把仓库换到 Dump 那一页",
+        "仓库换到精华页",
+        "换到神圣石那页",
+        "换到混沌石那一页",
+        "换一页",
+        "换到第二页",
+        "换成通货页",
+        "切换到通货标签",
+        "切换仓库页到化石",
+        "打开仓库然后换到精华页看看",
+        "换到卖东西的那页看看",
+        "帮我换到放精华的那一页",
+        "switch to the currency tab",
+        "switch the stash to the currency tab",
+        "change the stash tab to currency",
+        "swap to the essence tab",
+        "go to the currency tab",
+        "exchange tab",
+    ],
+)
+def test_another_tab_of_the_stash_is_no_exchange(text: str) -> None:
+    assert wishes.turns(text)
+    for open_already in (False, True):
+        assert wishes.hear(text, open_already=open_already) is None
+    assert wishes.change(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "换个角色",
+        "换一下武器",
+        "换个地方",
+        "换到大厅",
+        "找商人卖东西",
+        "把垃圾卖给商人",
+        "去找基拉克，我要卖东西",
+    ],
+)
+def test_other_things_are_changed_and_sold_too(text: str) -> None:
+    assert wishes.hear(text, open_already=True) is None
+
+
+@pytest.mark.parametrize(
+    "text, wish",
+    [
+        ("把这一页的精华都换成混沌石", {"kinds": (ESSENCES,)}),
+        ("把通货页里的精华换成混沌石", {"kinds": (ESSENCES,)}),
+        ("把仓库里的精华换到神圣石", {"kinds": (ESSENCES,), "get": DIVINE}),
+        ("把混沌石换到神圣石", {"items": (CHAOS,), "get": DIVINE}),
+        ("从仓库里拿出精华去换混沌石", {"kinds": (ESSENCES,)}),
+        ("把Dump页里的精华换成混沌石", {"kinds": (ESSENCES,)}),
+        ("把仓库第二页的化石换成神圣石", {"kinds": ("化石",), "get": DIVINE}),
+        ("把那页的圣甲虫卖了", {"kinds": ("圣甲虫",)}),
+        ("把一页精华换成混沌石", {"kinds": (ESSENCES,)}),
+        ("把精华页里的神圣石换成混沌石", {"items": (DIVINE,)}),
+        # Only the name of the page says what is meant.
+        ("把精华页的东西都卖了换混沌石", {"kinds": (ESSENCES,)}),
+        # These are amounts.
+        ("从第三页拿两个神圣石换成混沌石", {"items": (DIVINE,), "amount": 2}),
+        ("把这一页的精华换成混沌石，每种留两个", {"kinds": (ESSENCES,), "keep": 2}),
+        ("把混沌石换到二十个神圣石", {"items": (CHAOS,), "get": DIVINE, "enough": 20}),
+        ("exchange the essences in my currency tab for chaos orbs", {"kinds": (ESSENCES,)}),
+    ],
+)  # fmt: skip
+def test_an_exchange_can_name_a_page_of_the_stash(text: str, wish: dict) -> None:
+    assert not wishes.turns(text) and understood(text) == wish
+    assert wishes.on_page(text) == bool(re.search("页|tab", text))
+
+
+@pytest.mark.parametrize(
+    "text, essences",
+    [
+        # As it was typed.
+        ("只把defeaning精华换成混沌石", ((BEST, ()),)),
+        ("把Deafening精华换成混沌石", ((BEST, ()),)),
+        ("把 deafening essence 换成混沌石", ((BEST, ()),)),
+        ("把尖啸精华换成chaos", ((("Shrieking",), ()),)),
+        ("把shreiking精华换成混沌石", ((("Shrieking",), ()),)),
+        ("把Essence of Hatred换成混沌石", (((), ("Hatred",)),)),
+        ("把Deafening Essence of Hatred换成混沌石", ((BEST, ("Hatred",)),)),
+        ("把Deafening Essence of Hatred and Woe换成混沌石", ((BEST, ("Hatred", "Woe")),)),
+        ("把essence换成混沌石", ()),
+    ],
+)  # fmt: skip
+def test_english_names_of_essences_in_a_chinese_sentence(
+    text: str, essences: tuple
+) -> None:
+    wish = {"kinds": (ESSENCES,)} | ({"essences": essences} if essences else {})
+    assert understood(text) == wish
+
+
+@pytest.mark.parametrize(
+    "text, get",
+    [
+        ("把精华换成chaos", ""),
+        ("把精华换成div", DIVINE),
+        ("把精华换成ex", "Exalted Orb"),
+        ("把精华换成Exalted吧", "Exalted Orb"),
+    ],
+)
+def test_short_names_of_what_is_wanted(text: str, get: str) -> None:
+    wanted = {"get": get} if get else {}
+    assert understood(text) == {"kinds": (ESSENCES,)} | wanted
+
+
+def test_the_kind_of_an_item() -> None:
+    assert wishes.kind("Deafening Essence of Woe") == ESSENCES
+    assert wishes.kind("Essence Scarab of Ascent") == "圣甲虫"
+    assert wishes.kind("Gilded Fossil") == "化石"
+    assert wishes.kind(CHAOS) == wishes.kind("Maven's Chisel of Scarabs") == ""
+
+
 def test_other_words_about_a_plan() -> None:
     assert all(map(wishes.again, ("再试一次", "重新问价", "从头再来", "再来一遍吧")))
     assert not any(map(wishes.again, ("再说吧", "重新开一张图", "再把圣油换了")))

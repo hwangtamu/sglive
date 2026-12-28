@@ -12,7 +12,16 @@ from datetime import datetime
 
 import httpx
 import pytest
-from companion import app, control, exchange, landmarks, ocr, panels, trade
+from companion import (
+    app,
+    control,
+    desk,
+    exchange,
+    landmarks,
+    ocr,
+    panels,
+    trade,
+)
 from companion.app import Companion
 from companion.exchange import Choices, Entry
 from companion.journal import Journal
@@ -45,12 +54,14 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr(trade, "FOLDER", tmp_path / "exchange")
     readers = {"offers": game.offered, "orders": game.ordered, "typed": game.written}
-    readers["covered"] = game.covers
+    readers |= {"covered": game.covers, "stash_open": game.chest_open}
+    readers["has_caret"] = game.has_caret
     for name in ("read", "unfolded", "choices", "arrived", "counted", "outside"):
         readers[name] = getattr(game, name)
     for name, reader in readers.items():
         monkeypatch.setattr(exchange, name, reader)
     monkeypatch.setattr(panels, "read", game.panels_read)
+    monkeypatch.setattr(desk, "tabs_of", game.tabs_read)
     for module, name, seconds in (
         (control, "HOVER_S", 0),
         (control, "HOLD_S", 0),
@@ -61,6 +72,8 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
         (trade, "SOON", 0.02),
         (trade, "WALK", 0.02),
         (trade, "FILL", 0.02),
+        (trade, "CARET", 0.02),
+        (desk, "LOADS", 0),
     ):
         monkeypatch.setattr(module, name, seconds)
     yield game
@@ -223,8 +236,95 @@ def test_what_nobody_buys_at_a_fair_price_waits_for_a_buyer(game: Game) -> None:
 def test_items_the_game_has_not_loaded_are_explained(game: Game) -> None:
     game.owned = {CHAOS: 100}
     said = Player(game).says(SELL)
-    assert "先打开仓库" in said and "精华" in said
+    assert "翻过仓库的“ess”页了，没看到能换的精华" in said
     assert not game.placed
+
+
+@pytest.mark.parametrize(
+    "words, tab, orders", [(SELL, "ess", 3), ("把神圣石换成混沌石", "通货", 1)]
+)
+def test_a_tab_of_the_stash_is_opened_if_the_game_has_not_shown_it(
+    game: Game, words: str, tab: str, orders: int
+) -> None:
+    """It only counts what it has shown since the character came into the area."""
+    game.owned[DIVINE] = 5
+    game.forget()
+    player = Player(game)
+    assert trade.CONFIRM in player.says(words)
+    assert game.stash_tab == tab and any("翻一下仓库" in text for text in player.shown)
+    # The player goes somewhere else before the answer.
+    game.forget()
+    game.stash_tab = "1"
+    assert player.says("下单").startswith(f"换好了，{orders} 单")
+    assert game.stash_tab == tab and len(game.placed) == orders and not game.stray
+
+
+def test_a_tab_is_only_opened_if_something_is_missing(game: Game) -> None:
+    player = Player(game)
+    player.says(SELL)
+    player.says("下单")
+    assert game.stash_tab == "1" and len(game.placed) == 3
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_tab_that_cannot_be_found_is_explained(game: Game, named: bool) -> None:
+    game.stash_tabs, game.stash_named = ["1", "2", "3"], named
+    game.forget()
+    said = Player(game).says(SELL)
+    assert "先打开仓库" in said and "精华" in said and not game.placed
+
+
+def test_a_page_of_the_stash_is_no_amount(game: Game) -> None:
+    plan = Player(game).says("把这一页的破空精华换成混沌石")
+    assert f"12 个 {spoken(HATRED)}" in plan and trade.NOT_BY_PAGE in plan
+
+
+def test_another_tab_of_the_stash_changes_no_plan(game: Game) -> None:
+    player = Player(game)
+    player.says(SELL)
+    clicks = len(game.events)
+    assert player.says("把仓库换到通货那一页") is None
+    assert player.says("换到神圣石那页") is None and len(game.events) == clicks
+    # Nobody has to ask for the prices again.
+    assert player.says("下单").startswith("换好了，3 单")
+
+
+def test_what_nobody_takes_now_is_told(game: Game) -> None:
+    game.market[HATRED] = []
+    player = Player(game)
+    plan = player.says(SELL)
+    assert plan.startswith("2 种") or "能换" in plan
+    assert "有 1 种现在没人收，也不动。" in plan and "没看清" not in plan
+    assert "换好了，2 单" in player.says("下单")
+    game.market.clear()
+    assert "有 1 种现在没人收" in Player(game).says("把破空精华换成混沌石")
+
+
+def test_no_letter_is_typed_where_it_would_be_a_key_of_the_game(game: Game) -> None:
+    """One of them opens a window, which moves the exchange."""
+    game.takes_caret = False
+    player = Player(game)
+    plan = player.says(SELL)
+    assert "3 种一共 17 个，能换 74 个" in plan and trade.SLOW in plan
+    assert not game.stray and not game.social
+    assert "光标没进去" in "\n".join(player.log)
+
+
+@pytest.mark.parametrize("after", [3, 6])
+def test_another_window_moves_the_open_list(
+    game: Game, monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    game.shown, game.inventory = "exchange", True
+    choices, looks = game.choices, []
+
+    def moved(image, known=None):
+        looks.append(image)
+        game.social = len(looks) > after
+        return choices(image, known)
+
+    monkeypatch.setattr(exchange, "choices", moved)
+    assert "3 种一共 17 个，能换 74 个" in Player(game).says(SELL)
+    assert game.social
 
 
 @pytest.mark.parametrize("owned", [1, 7, 10, 11, 40, 137, 5000])
@@ -1813,5 +1913,5 @@ def test_a_number_that_is_seen_once_tells_where_the_others_stand(game: Game) -> 
     # The player has none of what is asked for, and nothing has to be tried.
     game.owned, game.owned_tab = {CHAOS: 100, "Vaal Orb": 3}, False
     player = Player(game)
-    assert "先打开仓库" in player.says(ALL)
+    assert "没看到能换的精华" in player.says(ALL)
     assert player.trader.beside and "红字" not in "\n".join(player.log)
