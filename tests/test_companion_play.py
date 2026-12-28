@@ -36,6 +36,7 @@ def drawn(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Hideout:
         "PATIENCE": 0.5,
         "ARRIVED": 0.25,
         "LONGEST_WAIT": 1.5,
+        "ALL_AT_ONCE": 0.3,
         "SOON": 0.1,
         "QUICK": 0.2,
         "DESCRIBED": 0.02,
@@ -90,7 +91,7 @@ class Played(SimpleNamespace):
 def number(text: str, name: str) -> str:
     """The number of a thing in the list that the model gets."""
     listed = text[text.rindex("最新画面的清单") :]
-    found = re.search(rf"(#\d+)[ =]{re.escape(name)}(?![\w行列])", listed)
+    found = re.search(rf"(#\d+)[ =「]{re.escape(name)}(?![\w行列])", listed)
     assert found, f"no {name} in {listed}"
     return found[1]
 
@@ -250,6 +251,40 @@ def test_a_success_that_cannot_be_is_doubted_once(game: Hideout) -> None:
     assert played.said == "放好了，真的。"
 
 
+def test_the_program_checks_which_tab_is_open(game: Hideout) -> None:
+    """A model told the player to click it, and then that it was done. The name of the tab is no word for moving items."""
+    replies = (
+        pick("click", "STASH"),
+        "done 仓库开了，你直接点 #3 Dump 就行。",
+        pick("click", "Dump"),
+        "done 换到 #5 Dump 了（#5）。",
+    )
+    played = request(game, "把仓库换到Dump那一页", *replies)
+    assert "仓库开着的是「Currency」页，不是「Dump」页" in played.text(2)
+    assert "仓库从「Currency」页换到了「Dump」页" in played.text(3)
+    assert "背包和开始时一样多" not in played.text(3) and game.page == "Dump"
+    # The player does not see the numbers of the list.
+    assert played.said == "换到 Dump 了。"
+
+
+def test_tabs_have_names_of_any_kind(game: Hideout) -> None:
+    game.pages = {"Map": [], "通货": [], "1": [], "14": [], "Map'": [], "1'": []}
+    game.page = "Map"
+    request(
+        game,
+        "打开仓库的通货页",
+        lambda text: f'click {number(text, "STASH")} STASH\nclick "通货"',
+        lambda text: f"click {number(text, '14')} 14",
+        # The number of another one: what counts is a name that only one of them has.
+        lambda text: f"click {number(text, '14')} 通货",
+        # Of two with one name the first is meant.
+        'click "1"',
+        'click "Map"',
+        "done 好了。",
+    )
+    assert game.done == ["STASH", "通货", "14", "通货", "1", "Map"]
+
+
 def test_an_answer_to_a_question_is_not_doubted(game: Hideout) -> None:
     played = request(game, "附近有没有地图装置", "done 有，在你右边。")
     assert len(played.asked) == 1 and not game.done
@@ -311,6 +346,7 @@ def test_somebody_is_talked_to(game: Hideout) -> None:
     )
     assert game.done == ["KIRAC, COMMANDER OF THE WATCH", "Sell Items"]
     assert "角色走动了；新出现了 Sell Items、Goodbye" in played.text(1)
+    assert "左边打开了窗口「SELL ITEMS」" in played.text(2)
 
 
 def test_a_name_that_cannot_be_clicked_is_tried_below(game: Hideout) -> None:
@@ -341,6 +377,52 @@ def test_three_rounds_without_effect_are_enough(game: Hideout) -> None:
     assert len(played.asked) == 3
     # From the third one on the model gets a picture, because the list was not enough.
     assert [played.pictures(turn) for turn in range(3)] == [0, 0, 2]
+
+
+def test_the_same_steps_are_not_repeated_for_ever(game: Hideout) -> None:
+    kirac = "KIRAC, COMMANDER OF THE WATCH"
+    played = request(
+        game,
+        "跟基拉克说说话",
+        *[pick("click", kirac), pick("click", "Goodbye")] * 5,
+        steps=12,
+    )
+    assert played.said == "同样的几步做了几次，结果都一样，我先停下来。"
+    assert "再来一遍也一样" in played.text(4)
+    assert "再来一遍也一样" not in played.text(2)
+    # From the second time on nobody has to walk, so that was something else.
+    assert game.done.count(kirac) in (3, 4)
+
+
+def test_many_drops_can_have_the_same_name(game: Hideout) -> None:
+    def next_one(text: str) -> str:
+        game.drops["CHAOS ORB"] = (game.place[0] + 80, game.place[1] - 60)
+        time.sleep(play.STALE)
+        return 'click "CHAOS ORB"'
+
+    played = request(
+        game, "把混沌石都捡起来", *[next_one] * 5, "done 捡好了。", steps=8
+    )
+    assert played.said == "捡好了。" and len(game.bag) == 5
+
+
+def test_one_item_after_the_other_is_no_repetition(game: Hideout) -> None:
+    """The rest moves up in some windows, so that the next one is always in the first cell."""
+    game.stash_open = game.bag_open = True
+    game.bag = {index: Item("Chaos Orb", 20) for index in range(5)}
+
+    def first(text: str) -> str:
+        reply = f"ctrl+click {number(text, '1行1列')}"
+        game.bag = dict(enumerate(game.bag.values()))
+        return reply
+
+    def more(text: str) -> str:
+        game.bag = dict(enumerate(game.bag.values()))
+        time.sleep(play.STALE)
+        return 'ctrl+click "1行1列"'
+
+    played = request(game, "把背包清空", first, *[more] * 4, "done 都放好了。", steps=8)
+    assert played.said == "都放好了。" and not game.bag
 
 
 def test_a_picture_is_only_sent_if_the_model_asks_for_one(game: Hideout) -> None:

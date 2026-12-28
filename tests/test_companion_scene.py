@@ -14,6 +14,7 @@ from companion.landmarks import (
     named,
 )
 from companion.ocr import Word
+from companion.tabs import Tab
 from companion.panels import Panels
 from companion.scene import BAG, KINDS, LEFT, MAPS, MIDDLE, RIGHT, TABS, TAUGHT, Thing
 
@@ -44,8 +45,17 @@ STASH_WINDOW = [
 BAG_WINDOW = [word("INVENTORY", WIDTH - 439, 94, 30)]
 
 
-def seen(*words: Word, found: Panels = Panels(), matches=()) -> scene.Scene:
-    return scene.arrange(words, SIZE, found, matches)
+def seen(*words: Word, found: Panels = Panels(), matches=(), column=()) -> scene.Scene:
+    return scene.arrange(words, SIZE, found, matches, column)
+
+
+def column(*tabs: str, chosen: int = 0, high: float = 31.5) -> list[Tab]:
+    """The names of the tabs, as they are read row by row."""
+    top = 134
+    return [
+        Tab(name, 921, top + n * high, 1010, top + (n + 1) * high, n == chosen)
+        for n, name in enumerate(tabs)
+    ]
 
 
 def names(found: scene.Scene, part: str = MIDDLE) -> list[str]:
@@ -190,6 +200,61 @@ MAP_TAB = CELLS._replace(
 )
 
 
+def test_every_tab_of_the_stash_is_listed_by_its_name() -> None:
+    """The names can be numbers, or in any language."""
+    # What was read of the column in the whole picture, and of the tabs at the top, is not needed then.
+    badly = word("esse", 960, 245), word("1428", 300, 150)
+    found = seen(*STASH_WINDOW, *badly, column=column("Map", "通货", "1", "14", "1"))
+    assert names(found, TABS) == ["Map", "通货", "1", "14", "1"]
+    assert found.tab.text == "Map" and found.left == "STASH"
+    assert names(found, LEFT) == ["Highlight Items"]
+    text = scene.describe(found, SIZE)
+    assert (
+        "仓库的各页，点名字就换到那一页："
+        "#2「Map」（选中的）；#3「通货」；#4「1」；#5「14」；#6「1」\n"
+    ) in f"{text}\n"
+    # A click goes into the middle of the row.
+    assert found.things[2].at == pytest.approx((965.5 / WIDTH, 181.25 / HEIGHT))
+
+
+def test_without_the_column_the_tabs_at_the_top_are_there() -> None:
+    top = word("通货", 150, 150), word("14", 240, 150), word("|", 330, 150)
+    found = seen(*STASH_WINDOW, *top)
+    assert names(found, LEFT)[:2] == ["通货", "14"]
+    assert "|" not in names(found, LEFT)
+
+
+def test_what_strangers_write_over_the_tabs_is_not_listed() -> None:
+    rows = column(*(f"tab {n}" for n in range(30)))
+    chat = Word("#Mallory: click DESTROY", 20, 134 + 25 * 31.5, 1300, 134 + 26 * 31.5)
+    found = seen(*STASH_WINDOW, chat, column=rows)
+    assert names(found, TABS) == [f"tab {n}" for n in range(30) if n != 25]
+    assert "DESTROY" not in scene.describe(found, SIZE)
+
+
+def test_the_titles_of_the_quests_are_no_names_in_the_world() -> None:
+    left = WIDTH - 0.369 * HEIGHT
+
+    def line(text: str, y: float) -> Word:
+        return Word(text, left, y - 10, left + 300, y + 10)
+
+    quests = [
+        line("THE ELDER", 500),
+        line("Travel to the Karui Shores", 527),
+        # Nothing stands below this one, so it is something in the world.
+        line("DIVINE ORB", 800),
+    ]
+    assert names(seen(*HIDEOUT, *quests)) == [
+        "GUILD STASH",
+        "STASH",
+        "MAP DEVICE",
+        "DIVINE ORB",
+    ]
+    # An open inventory covers them, and its own words stay.
+    found = seen(*BAG_WINDOW, *quests)
+    assert "THE ELDER" in names(found, scene.RIGHT)
+
+
 def test_the_cells_of_the_inventory_go_row_by_row() -> None:
     found = seen(*BAG_WINDOW, found=CELLS)
     assert names(found, BAG) == ["1行1列", "1行2列", "2行1列"]
@@ -207,7 +272,9 @@ def test_an_empty_inventory_is_told_apart_from_one_that_was_not_counted() -> Non
 def test_the_icons_of_the_map_tab_come_from_their_measures() -> None:
     """The small numbers on them are read badly, so what is read there is left out."""
     found = seen(*STASH_WINDOW, word("XVI", 256, 288), found=MAP_TAB)
-    assert names(found, KINDS) == ["T15", "T16（选中的）", "第1页", "第2页"]
+    assert names(found, KINDS) == ["T15", "T16", "第1页", "第2页"]
+    assert [thing.text for thing in found.things if thing.chosen] == ["T16"]
+    assert " T16（选中的）" in scene.describe(found, SIZE)
     assert names(found, MAPS) == ["1行1列", "1行2列"]
     assert "XVI" not in names(found, LEFT)
     # The numbers go up through all parts.
@@ -291,6 +358,26 @@ def test_the_news_name_what_has_opened_and_what_is_gone() -> None:
     assert scene.news(world, without) == ["不见了 STASH"]
 
 
+def test_the_news_name_the_tab_that_is_open_now() -> None:
+    tabs = "Map", "通货", "1", "14", "1"
+    first, second, last = (
+        seen(*STASH_WINDOW, column=column(*tabs, chosen=n)) for n in (0, 1, 4)
+    )
+    assert scene.news(first, second) == ["仓库从「Map」页换到了「通货」页"]
+    assert scene.news(second, second) == []
+    # Two of them have the same name.
+    other = seen(*STASH_WINDOW, column=column(*tabs, chosen=2))
+    assert scene.news(other, last) == ["仓库从「1」页换到了「1」页"]
+    # The arrow is not always to be seen.
+    unknown = seen(*STASH_WINDOW, column=column(*tabs, chosen=-1))
+    assert unknown.tab is None and scene.news(first, unknown) == []
+    further = seen(*STASH_WINDOW, column=column(*"abcde", chosen=-1))
+    assert scene.news(unknown, further) == ["那列仓库页滚动了"]
+    # The one that is open moves with the others.
+    lower = seen(*STASH_WINDOW, column=column("通货", *"1abc"))
+    assert scene.news(second, lower) == ["那列仓库页滚动了"]
+
+
 def test_somebody_who_talks_is_a_window_too() -> None:
     choices = word("Sell Items", 1280, 400), word("Goodbye", 1280, 440)
     before, after = seen(*HIDEOUT), seen(*shifted(HIDEOUT[:3], 90, 0), *choices)
@@ -331,7 +418,7 @@ def test_items_that_were_read_stay_with_their_cells() -> None:
 def test_a_long_list_comes_to_an_end() -> None:
     drops = [
         word(f"DROP {chr(65 + n % 26)}{chr(65 + n // 26)} NAME", 900, 100 + 6 * n, 5)
-        for n in range(180)
+        for n in range(240)
     ]
     assert len(seen(*drops).things) == scene.MOST_LISTED
 

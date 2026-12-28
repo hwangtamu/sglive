@@ -19,6 +19,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +44,7 @@ from companion.scene import (
     Scene,
     Thing,
 )
+from companion.tabs import Tab
 from PIL import Image
 
 # What was decided and done, round by round, for finding out later what went wrong. The older half goes if it gets large.
@@ -59,8 +61,9 @@ QUICK, SOON = 0.4, 0.2
 # How long the companion waits for the game to stand still, and how long while the character walks or an area loads.
 LONGEST_CHANGE, LONGEST_WALK = 3.0, 12.0
 BETWEEN_LOOKS = 0.05
-# How long it waits for words that are to come up on the screen.
-LONGEST_WAIT = 6.0
+# How long it waits for words that are to come up on the screen. The English client writes none in another language, only
+# the player does so in the names of the stash's tabs, and all of those come up at once.
+LONGEST_WAIT, ALL_AT_ONCE = 6.0, 1.0
 # Many clicks in the cells of one grid need no look after each of them.
 BETWEEN_CLICKS = 0.05
 # The description of an item comes up this long after the pointer has reached it.
@@ -68,6 +71,8 @@ DESCRIBED = 0.15
 MOST_ACTIONS, MOST_TARGETS = 6, 60
 # So many rounds in a row without any effect, and the companion gives up. From the second one the model gets a picture.
 MOST_MISSES = 3
+# The same steps with the same result so many times, and nothing else is to be expected. Walking and waiting is different.
+MOST_REPEATS = 3
 # How long until a request that has failed is sent once more.
 ONCE_MORE = 1.0
 # What to try after an action that had no effect.
@@ -111,6 +116,12 @@ CHATTING = re.compile(
     "说|发|聊|告诉|回复|喊|私|密|chat|say|tell|whisper", re.IGNORECASE
 )
 ENTER = {"enter", "return"}
+# Something in the world is not there any more, after a click on it.
+GONE = "」不见了"
+# What the player says who wants another tab of the stash.
+TURNING = re.compile(r"页|标签|[换切翻]到|\btabs?\b", re.IGNORECASE)
+# The player does not see the numbers of the list.
+TOLD_NUMBER = re.compile(r"#\s*\d+\s*(?=\S)|\s*[(（]?#\s*\d+[)）]?")
 # What goes into the inventory or out of it, and what is only a question.
 MOVING = re.compile(
     "[存放搬塞扔丢拿取捡拾卖]|挑出|清空|收起|put|store|move|take|pick|sell|drop|dump",
@@ -128,6 +139,8 @@ class View(NamedTuple):
     # What the desktop gives: the picture, where the pointer is in it, and where the window is on the screen.
     picture: object
     words: Sequence[Word]
+    # The tabs of the stash, if it is open.
+    column: Sequence[Tab]
     size: tuple[int, int]
     scene: Scene
     taken: float
@@ -168,6 +181,8 @@ class Player:
         self.history: list[str] = []
         self.held: list[str] = []
         self.misses = 0
+        # How often each round came to the same.
+        self.repeated: Counter[tuple[str, ...]] = Counter()
         # Whether anything has changed since the request, and whether the end was doubted already.
         self.changed = self.doubted = False
         # Whether the game's chat may be open, where strangers read what is typed.
@@ -204,25 +219,31 @@ class Player:
                 if said is not None and turn > 1 and (doubt := self.doubt()):
                     self.doubted, said = True, None
                     record.append(
-                        f"你说办完了，但是{doubt}。没办到就接着做，办不到就告诉玩家为什么，真的办到了就再写一次 done"
+                        f"你说办完了，程序核对：{doubt}。没办到就接着做；办不到就告诉玩家为什么；"
+                        "真的办到了就再写一次 done，只说结果，不要提这次核对"
                     )
                 elif said is None and any(action.name == "look" for action in actions):
                     record.append("要看截图")
                     # Nothing new is to be seen in a second one.
                     worked, showing = False if shown else None, True
                 elif said is None:
+                    before = len(record)
                     worked = await self.act(actions[:MOST_ACTIONS], listed, record)
+                    if again := self.again(actions, record[before:]):
+                        record.append(again)
                 done = time.perf_counter()
                 times = seen - begin, decided - seen, done - decided
                 self.keep(turn, asked, reply, record, times)
                 if said is not None:
-                    return said
+                    return TOLD_NUMBER.sub("", said).strip() or said
                 self.history.append(f"第 {turn} 轮：" + "；".join(record))
                 if worked is not None:
                     self.misses = 0 if worked else self.misses + 1
                     self.changed |= worked
                 if self.misses == MOST_MISSES:
                     raise Stopped("试了几次画面都没有变化，我先停下来。")
+                if MOST_REPEATS in self.repeated.values():
+                    raise Stopped("同样的几步做了几次，结果都一样，我先停下来。")
             return "这一轮操作先到这里。"
         except Stopped as stopped:
             self.note(f"停下来：{stopped}")
@@ -249,12 +270,45 @@ class Player:
         success that there was none. It is asked only once, because it can be right."""
         if self.doubted or self.progress.goal:
             return ""
+        tab, named = self.view.scene.tab, self.tabs_named()
+        if named and tab and tab.text not in named and TURNING.search(self.wish):
+            return f"仓库开着的是「{tab.text}」页，不是「{named[0]}」页"
         counted, now = self.progress.first, self.progress.last
-        if MOVING.search(self.wish) and counted is not None and counted == now:
+        if self.moving() and counted is not None and counted == now:
             return "背包和开始时一样多，看不出搬过东西"
         if not (self.changed or ASKING.search(self.wish)):
             return "到现在画面还没有因为你的动作变过"
         return ""
+
+    def tabs_named(self) -> list[str]:
+        """The tabs of the stash that the player speaks of. One letter or digit can be in any wish."""
+        tabs = [t.text for t in self.view.scene.things if t.part == TABS]
+        wish = letters(self.wish)
+        return [
+            name for name in tabs if len(letters(name)) > 1 and letters(name) in wish
+        ]
+
+    def moving(self) -> bool:
+        """Whether the player speaks of putting something somewhere. "Dump" can be the name of a tab."""
+        wish = self.wish
+        for name in self.tabs_named():
+            wish = re.sub(re.escape(name), "", wish, flags=re.IGNORECASE)
+        return MOVING.search(wish) is not None
+
+    def again(self, actions: Sequence[Action], record: Sequence[str]) -> str:
+        """Counts what was done and what came of it. Gives what the model is told if it has been the same before."""
+        if not record or any(a.name in ("walk", "wait", "scroll") for a in actions):
+            return ""
+        if any(GONE in told for told in record):
+            # There can be many drops with the same name.
+            return ""
+        # To take out one item after the other is no repetition either: each time there is one more.
+        bag = self.view.scene.found.bag
+        steps = *record, "" if bag is None else str(len(bag))
+        self.repeated[steps] += 1
+        if self.repeated[steps] < 2:
+            return ""
+        return "这几步和结果前面都有过，再来一遍也一样：换个办法，或者告诉玩家卡在哪里"
 
     # ---- Looking
 
@@ -282,8 +336,9 @@ class Player:
                 panels.read, picture.jpeg, picture.frame[3], picture.pointer
             ),
         )
-        seen = scene.arrange(words, image.size, found)
-        return View(picture, words, image.size, seen, taken)
+        column = await asyncio.to_thread(scene.column_of, image, words)
+        seen = scene.arrange(words, image.size, found, column=column)
+        return View(picture, words, column, image.size, seen, taken)
 
     async def recognize(self) -> None:
         """Adds what is no text to the last look: what the player has taught, the nodes of the Atlas, and items."""
@@ -306,7 +361,7 @@ class Player:
         if progress.placed and progress.in_world:
             # The map was used up.
             self.companion.moved = None
-        seen = scene.arrange(view.words, view.size, found, matches)
+        seen = scene.arrange(view.words, view.size, found, matches, view.column)
         self.view = view._replace(scene=scene.with_items(seen, self.lying(seen)))
         self.note(f"清单：{scene.summary(self.view.scene)}")
 
@@ -408,7 +463,9 @@ class Player:
         if turn == 1:
             parts.append(f"玩家说：{self.wish}")
         else:
-            parts.append(control.next_round(self.wish, str(progress)).strip())
+            told = progress.goal or progress.taking or progress.first != progress.last
+            counted = str(progress) if told or self.moving() else ""
+            parts.append(control.next_round(self.wish, counted).strip())
         text = "\n\n".join(filter(None, parts))
         system = PLAY_PROMPT.format(
             most=MOST_ACTIONS, right=size[0] - 1, bottom=size[1] - 1
@@ -597,7 +654,7 @@ class Player:
             now = world and scene.again(world, before.scene, self.view.scene)
             if world and not covered and now is None:
                 # That is how it looks when something was picked up.
-                changes.append(f"「{world.text}」不见了")
+                changes.append(f"「{world.text}{GONE}")
             elif world and not covered:
                 # Not every name can be clicked. The thing itself is below it.
                 below = now.at[0], now.at[1] + BODY
@@ -610,7 +667,9 @@ class Player:
     def side(self, at: Point) -> str:
         """The part of the window on one side that a point is in, if there is one."""
         seen, wide = self.view.scene, self.view.size[0] / self.view.size[1]
-        if seen.left and at[0] * wide < scene.TABS_TO:
+        number = seen.number(at)
+        tab = number and seen.things[number - 1].part == TABS
+        if seen.left and (tab or at[0] * wide < scene.TABS_TO):
             return LEFT
         beside = seen.right and (1 - at[0]) * wide < scene.PANEL_WIDTH
         return RIGHT if beside or at[0] > seen.found.edge else ""
@@ -764,9 +823,8 @@ class Player:
     async def appear(self, words: str) -> list[Thing]:
         """What some words are written on, as soon as they can be read. Empty if they do not come up, or if they are only
         the title of a window."""
-        # The English client writes no Chinese.
         english = re.search("[A-Za-z]", words)
-        until = time.perf_counter() + (LONGEST_WAIT if english else 0)
+        until = time.perf_counter() + (LONGEST_WAIT if english else ALL_AT_ONCE)
         while not (found := self.view.scene.find(words)):
             before, now = self.view, time.perf_counter()
             if now > until or before.scene.titled(words):
@@ -833,10 +891,17 @@ class Player:
 
     def meant(self, thing: Thing, number: int, name: str, listed: Scene) -> Thing:
         """The thing with a number. If the name behind the number is that of another one, the model has miscounted."""
+        here, there = letters(thing.text), letters(name)
+        if thing.part == TABS and here != there:
+            # Their names can be as short as one digit, and in any language.
+            tabs = [
+                t for t in listed.things if t.part == TABS and letters(t.text) == there
+            ]
+            if len(tabs) == 1:
+                return tabs[0]
         both = all(re.search("[A-Za-z]{3}", text) for text in (thing.text, name))
         if not both or thing.part in (BAG, MAPS, KINDS):
             return thing
-        here, there = letters(thing.text), letters(name)
         if here in there or there in here or scene.alike(here, there) >= scene.UNLIKE:
             return thing
         others = listed.find(name)
@@ -860,7 +925,9 @@ class Player:
         if len({letters(thing.text) for thing in found}) > 1:
             names = "、".join(thing.text for thing in found[:5])
             raise ValueError(f"有好几个「{aim.words}」：{names}。要按编号选")
-        thing = min(found, key=lambda thing: math.dist(thing.at, (0.5, 0.5)))
+        # Of several tabs with one name the first is meant, and else the one that is closest to the character.
+        nearest = min(found, key=lambda thing: math.dist(thing.at, (0.5, 0.5)))
+        thing = next((thing for thing in found if thing.part == TABS), nearest)
         return thing.name, thing.within(aim.words)
 
     # ---- Remembering

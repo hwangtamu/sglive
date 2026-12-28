@@ -18,6 +18,7 @@ import pytest
 from companion import play, scene
 from companion.control import KEY_CODES
 from companion.ocr import Word
+from companion.tabs import Tab
 from PIL import Image, ImageDraw, ImageFont
 
 GAME = (501, "Path of Exile com.GGG.PathOfExile")
@@ -34,6 +35,10 @@ BODY, NEAR = 70, 60
 PANEL, BAG_FRAME = 598, (1138, 555, 1721, 800)
 BAG_CELL, BAG_PITCH, COLUMNS, ROWS = (1170, 580), (47.8, 48.2), 12, 5
 SEARCH = (175, 828, 330, 850)
+# The names of all pages stand in a column beside the stash, as in the game: from where to where its rows go, where the
+# first one begins, and how high each of them is.
+COLUMN = 622, 701, 118.1, 21.25
+GROUNDS = "#c8c8c8", "#30057a", "#36470a", "#76090d", "#0c0a08"
 CROSSES = {"left": (586, 60), "right": (1695, 60)}
 GOLD, WHITE, GREY = "#c8a050", "#f0f0e8", "#8c8c84"
 
@@ -85,7 +90,8 @@ class Hideout:
         self.speed, self.delay = 1500.0, 0.05
         self.now = time.perf_counter()
         # What is open: the stash with one of its pages, the inventory, and what somebody offers to talk about.
-        self.stash_open = self.bag_open = False
+        self.stash_open = self.bag_open = self.selling = False
+        self.stash = "STASH"
         self.pages: dict[str, list[Item]] = {"Currency": [], "Map": [], "Dump": []}
         self.page = "Currency"
         self.bag: dict[int, Item] = {}
@@ -104,8 +110,9 @@ class Hideout:
         self.done: list[str] = []
         self.events: list[dict] = []
         self.captures = 0
-        # The words of each picture that was taken.
+        # The words of each picture that was taken, and the column beside the stash in it.
         self.words: dict[bytes, list[Word]] = {}
+        self.columns: dict[bytes, list[Tab]] = {}
 
     # ---- companion.macos
 
@@ -117,6 +124,7 @@ class Hideout:
         self.advance()
         jpeg, words = self.draw(cursor)
         self.words[jpeg] = words
+        self.columns[jpeg] = self.column() if self.stash_open else []
         pointer = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
         return SimpleNamespace(jpeg=jpeg, pointer=pointer, frame=FRAME)
 
@@ -212,7 +220,7 @@ class Hideout:
         elif key == "i":
             self.bag_open = not self.bag_open
         elif key == "space":
-            self.stash_open = self.bag_open = False
+            self.stash_open = self.bag_open = self.selling = False
             self.talk = ()
 
     def click(self, ctrl: bool) -> None:
@@ -233,6 +241,8 @@ class Hideout:
                 self.pages[self.page].append(self.bag.pop(index))
         elif name in self.talk:
             self.talk = ()
+            if name == "Sell Items":
+                self.soon(self.sell)
         elif name in self.drops:
             item = Item(name.title())
 
@@ -250,10 +260,13 @@ class Hideout:
             self.walk(to, 0, None)
 
     def open(self, name: str) -> None:
-        if name == "STASH":
-            self.stash_open = self.bag_open = True
+        if name.endswith("STASH"):
+            self.stash, self.stash_open, self.bag_open = name, True, True
         elif name.startswith("KIRAC"):
             self.talk = ("Kirac, Commander of the Watch", "Sell Items", "Goodbye")
+
+    def sell(self) -> None:
+        self.selling = self.bag_open = True
 
     def target(self) -> str:
         """What the pointer is on, by its name."""
@@ -262,11 +275,16 @@ class Hideout:
             index = self.cell()
             return "inventory" if index is None else f"cell {index}"
         if self.stash_open and x < 710:
-            for name, places in self.tabs().items():
-                if any(abs(x - a) < 45 and abs(y - b) < 13 for a, b in places):
+            for name, (a, b) in self.tabs().items():
+                if abs(x - a) < 45 and abs(y - b) < 13:
+                    return name
+            for name, tab in zip(self.pages, self.column(), strict=True):
+                if tab.left < x < tab.right and tab.top < y < tab.bottom:
                     return name
             left, top, right, bottom = SEARCH
             return "search" if left < x < right and top < y < bottom else "stash"
+        if self.selling and x < PANEL:
+            return "window"
         for line, words in enumerate(self.talk):
             if abs(x - CENTRE[0]) < 120 and abs(y - 200 - 30 * line) < 14:
                 return words
@@ -289,12 +307,28 @@ class Hideout:
 
     # ---- The picture
 
-    def tabs(self) -> dict[str, list[tuple[float, float]]]:
-        """Each page of the stash has a tab on top of it, and its name once more in the column beside it."""
+    def tabs(self) -> dict[str, tuple[float, float]]:
+        """The tabs on top of the stash. There is only room for some of them."""
         return {
-            name: [(70 + 95 * number, 128), (650, 128 + 24 * number)]
-            for number, name in enumerate(self.pages)
+            name: (70 + 95 * number, 128)
+            for number, name in enumerate(list(self.pages)[:6])
         }
+
+    def column(self) -> list[Tab]:
+        """The names of all pages, in the column beside the stash. Those with a stroke behind them have the name of another
+        one."""
+        left, right, top, high = COLUMN
+        return [
+            Tab(
+                name.rstrip("'"),
+                left,
+                top + number * high,
+                right,
+                top + (number + 1) * high,
+                name == self.page,
+            )
+            for number, name in enumerate(self.pages)
+        ]
 
     def shown(self) -> dict[str, tuple[float, float]]:
         """The names in the world, and where they are on the screen."""
@@ -334,17 +368,22 @@ class Hideout:
         write(WIDTH - 230, 150, "Alva", 14)
         if self.stash_open:
             pen.rectangle((0, BAR, PANEL, 870), "#14120f")
-            write(305, 68, "STASH", 22, GOLD)
-            for name, places in self.tabs().items():
-                for x, y in places:
-                    pen.rectangle((x - 44, y - 12, x + 44, y + 12), "#584018")
-                    write(x, y, name, 15, WHITE if name == self.page else GOLD)
+            write(305, 90, self.stash, 22, GOLD)
+            for name, (x, y) in self.tabs().items():
+                pen.rectangle((x - 44, y - 12, x + 44, y + 12), "#584018")
+                write(x, y, name, 15, WHITE if name == self.page else GOLD)
+            self.draw_column(pen, write)
             for index, item in enumerate(self.pages[self.page]):
                 self.draw_item(pen, 45 + 47 * (index // 12), 190 + 47 * (index % 12))
             write(110, 839, "Highlight Items", 14)
             pen.rectangle(SEARCH, "#30302c")
             text = self.draft if self.focus == "search" else self.searched
             write(182, 839, text or "Type keywords here...", 14, GREY, "lm")
+        if self.selling:
+            pen.rectangle((0, BAR, PANEL, 870), "#14120f")
+            write(305, 90, "SELL ITEMS", 22, GOLD)
+            write(200, 800, "ACCEPT", 18, GOLD)
+            write(400, 800, "CANCEL", 18, GOLD)
         if self.bag_open:
             self.draw_bag(pen, write)
         index = self.cell() if self.bag_open else None
@@ -363,9 +402,29 @@ class Hideout:
         image.save(output, "JPEG", quality=92)
         return output.getvalue(), words
 
+    def draw_column(self, pen: ImageDraw.ImageDraw, write) -> None:
+        """A frame, a dark strip with an arrow beside the page that is open, and a row for each page with an icon."""
+        rows = self.column()
+        frame = 599, rows[0].top - 3, rows[0].right + 3, rows[-1].bottom + 3
+        pen.rectangle(frame, "#040404", "#70503a", 3)
+        for number, row in enumerate(rows):
+            ground = GROUNDS[number % len(GROUNDS)]
+            y = (row.top + row.bottom) / 2
+            pen.rectangle((row.left, row.top, row.right, row.bottom), ground)
+            x, start = row.left + 7, row.left + 20
+            if ground == GROUNDS[-1]:
+                # The tabs that cost nothing have neither a colour nor an icon.
+                start = row.left + 4
+            else:
+                pen.polygon(((x - 6, y), (x, y - 6), (x + 6, y), (x, y + 6)), "#9fd0e0")
+            ink = "#6a6a6a" if ground == GROUNDS[0] else GOLD
+            write(start, y, row.text, 14, ink, "lm")
+            if row.chosen:
+                pen.polygon(((604, y - 6), (619, y), (604, y + 6)), "#a06850")
+
     def draw_bag(self, pen: ImageDraw.ImageDraw, write) -> None:
         pen.rectangle((WIDTH - PANEL, BAR, WIDTH, 870), "#14120f")
-        write(WIDTH - 305, 68, "INVENTORY", 22, GOLD)
+        write(WIDTH - 305, 90, "INVENTORY", 22, GOLD)
         left, top, right, bottom = BAG_FRAME
         pen.rectangle(BAG_FRAME, outline=(150, 140, 130), width=2)
         inner = left + 8, top + 8, right - 8, bottom - 8
@@ -391,8 +450,9 @@ def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
 
     def opened(jpeg: bytes) -> Image.Image:
         image = Image.open(io.BytesIO(jpeg)).convert("RGB")
-        image.words = game.words[jpeg]
+        image.words, image.column = game.words[jpeg], game.columns[jpeg]
         return image
 
     monkeypatch.setattr(play, "_open", opened)
     monkeypatch.setattr(scene, "words_of", lambda image: image.words)
+    monkeypatch.setattr(scene, "column_of", lambda image, words: image.column)

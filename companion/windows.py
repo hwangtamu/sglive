@@ -27,6 +27,8 @@ POLL_SECONDS = 0.01
 # Nothing in a picture of the game is brighter than this only if there is no picture. The game shows black for a moment
 # when it loads, so it is tried for some time.
 BLACK, BLACK_SECONDS = 12, 2.0
+# The graphics card gives no picture before the screen changes for the first time. A game changes it all the time.
+FIRST_SECONDS = 0.2
 # How long a window may take to come to the front. A game that has the whole screen to itself changes the display then.
 FRONT_SECONDS = 3.0
 
@@ -392,7 +394,12 @@ def _copied(window: int, frame: Frame) -> Image.Image | None:
         return None
     try:
         region = x, y, x + round(frame[2]), y + round(frame[3])
+        until = time.monotonic() + FIRST_SECONDS
         pixels = camera.grab(region, new_frame_only=False)
+        while pixels is None and time.monotonic() < until:
+            # That is only so before the first one. Later there is always the last one.
+            time.sleep(0.005)
+            pixels = camera.grab(region, new_frame_only=False)
     except Exception:
         # The next one is a new one only if this one is given back.
         with contextlib.suppress(Exception):

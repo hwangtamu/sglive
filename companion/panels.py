@@ -58,10 +58,14 @@ MAPS_CROSS, BAG_CROSS = (630, 65), (-36, 64)
 SIDE, LINE_LEVELS = 4, 15
 # How far a line can be from its place in the layout.
 REACH = 3
+# An item right beside the frame hides that line. The other side gives its place then, if the grid is always at the same
+# height, and so many of the lines between the cells are there and stand out by so much.
+INNER_LINES, INNER_LEVELS = 0.7, 8
 # The picture in an empty cell varies less. A part of so few pixels tells nothing.
 FLAT, FEWEST_PIXELS = 20, 40
-# The icon of the chosen kind has a yellow ground, and the others a dark one.
-CHOSEN_LEVELS = 90
+# The icon of the chosen kind has a yellow ground, and the others a dark one. This far from its middle in both directions
+# there is only the ground, and it is brighter by so much.
+CORNER, CHOSEN_LEVELS = 24, 60
 # So many icons can be hidden below the pointer or an item's description.
 MOST_HIDDEN = 5
 # So many maps are listed for the model.
@@ -176,26 +180,46 @@ class _Picture:
             ),
             False,
         )
-        tops = sorted({_line_near(rows, i) for i in range(HEIGHT)} - {None})
-        found = {}
+        lines = sorted({_line_near(rows, i) for i in range(HEIGHT)} - {None})
+        found: dict[tuple[int, int, int, int], bool] = {}
         for scale, bar in self.fits:
+            wide, high = (
+                (layout.right - layout.left) * scale,
+                (layout.bottom - layout.top) * scale,
+            )
             left = _line_near(columns, edge + layout.left * scale)
             right = _line_near(columns, edge + layout.right * scale)
-            if left is None or right is None:
+            if left is None and right is None:
                 continue
-            for top in tops:
-                lower = (top - bar) / scale - layout.top
-                if not -layout.up - REACH <= lower <= layout.down + REACH:
-                    continue
-                bottom = _line_near(rows, top + (layout.bottom - layout.top) * scale)
-                if bottom is not None:
-                    frame = left, top, right, bottom
-                    found[frame] = _Grid(self, layout, frame)
+            sides = (
+                round(right - wide) if left is None else left,
+                round(left + wide) if right is None else right,
+            )
+            for line in lines:
+                for top, bottom in (
+                    (line, _line_near(rows, line + high)),
+                    (_line_near(rows, line - high), line),
+                ):
+                    whole = None not in (left, right, top, bottom)
+                    top = round(line - high) if top is None else top
+                    bottom = round(line + high) if bottom is None else bottom
+                    lower = (top - bar) / scale - layout.top
+                    if -layout.up - REACH <= lower <= layout.down + REACH:
+                        frame = sides[0], top, sides[1], bottom
+                        found[frame] = found.get(frame, False) or whole
         # There is a second frame inside of this one, and it can be the brighter one. Only the right one has the lines
         # between the cells in their places.
-        return max(
-            found.values(), key=lambda grid: grid.match(columns, rows), default=None
-        )
+        best, best_level = None, (False, 0)
+        for frame, whole in found.items():
+            grid = _Grid(self, layout, frame)
+            levels = grid.lines(columns, rows)
+            clear = sum(level >= INNER_LEVELS for level in levels) / len(levels)
+            fixed = not (layout.up or layout.down)
+            if whole or fixed and clear >= INNER_LINES:
+                level = whole, sum(levels)
+                if best is None or level > best_level:
+                    best, best_level = grid, level
+        return best
 
     def share(self, x: float, y: float) -> Point:
         return x / self.width, y / HEIGHT
@@ -243,8 +267,8 @@ class _Grid:
         """A place that does not move with the grid. It is measured from the bottom, where nothing covers the game."""
         return self.place(at)[0], HEIGHT - (HEIGHT - at[1]) * self.across
 
-    def match(self, columns: bytes, rows: bytes) -> int:
-        """How clearly the lines between the cells show. They are dark between two items, and bright otherwise."""
+    def lines(self, columns: bytes, rows: bytes) -> list[int]:
+        """How clearly each line between the cells shows. They are dark between two items, and bright otherwise."""
         (x, y), pitch = self.layout.cell, self.layout.pitch
         lines = [
             (columns, self.place((x + pitch * (column + 0.5), y))[0])
@@ -254,10 +278,10 @@ class _Grid:
             (rows, self.place((x, y + pitch * (row + 0.5)))[1])
             for row in range(self.layout.rows - 1)
         ]
-        return sum(
+        return [
             max(max(_line(profile, i), _line(profile, i, -1)) for i in _around(at, 1))
             for profile, at in lines
-        )
+        ]
 
     def pitch(self) -> Point:
         """The size of a cell, as shares of the picture."""
@@ -329,7 +353,7 @@ def read(jpeg: bytes, height: float, pointer: Point) -> Panels:
     missing = [at for at in icons if not picture.varies(*at, 20 * maps.across)]
     if len(missing) > MOST_HIDDEN:
         return found
-    levels = [picture.ground(*at, 26 * maps.across) for at in icons]
+    levels = [picture.ground(*at, CORNER * maps.across) for at in icons]
     brightest = max(levels)
     cells, pointed = maps.filled()
     stands_out = brightest - sorted(levels)[len(levels) // 2] > CHOSEN_LEVELS

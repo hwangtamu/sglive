@@ -216,7 +216,8 @@ def check_reading(picture: desktop.Picture) -> scene.Scene | None:
     words = scene.words_of(image)
     seconds = time.perf_counter() - began
     found = panels.read(picture.jpeg, picture.frame[3], picture.pointer)
-    seen = scene.arrange(words, image.size, found)
+    column = scene.column_of(image, words)
+    seen = scene.arrange(words, image.size, found, column=column)
     both = f"（试读一屏：{ocr.speed}）" if ocr.speed else ""
     result(
         bool(seen.things),
@@ -246,6 +247,16 @@ async def check_decision(
     )
 
 
+def bag_open(look: desktop.Picture) -> bool:
+    """Whether the inventory is open. Its grid can be hidden by what lies in it, and its title cannot."""
+    if panels.read(look.jpeg, look.frame[3], look.pointer).bag is not None:
+        return True
+    if not ocr.ready():
+        return False
+    image = Image.open(io.BytesIO(look.jpeg)).convert("RGB")
+    return bool(scene.arrange(scene.words_of(image), image.size).right)
+
+
 async def check_input(process: int) -> None:
     """Whether the game gets what the companion sends: the pointer goes where it should, and the inventory opens."""
     ask("会把鼠标移到窗口中间，再按两下 i：背包应该打开又关上")
@@ -258,10 +269,7 @@ async def check_input(process: int) -> None:
         await asyncio.sleep(OPENED)
     reached = all(abs(share - 0.5) < NEARBY for share in looks[0].pointer)
     result(reached, f"鼠标：到了 {looks[0].pointer[0]:.3f}, {looks[0].pointer[1]:.3f}")
-    before, after = (
-        panels.read(look.jpeg, look.frame[3], look.pointer).bag is None
-        for look in looks
-    )
+    before, after = [await asyncio.to_thread(bag_open, look) for look in looks]
     result(
         before != after,
         "键盘：背包开关了一次" if before != after else "键盘：按了 i，背包没有动静",

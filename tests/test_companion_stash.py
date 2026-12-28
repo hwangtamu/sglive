@@ -638,6 +638,49 @@ def test_the_panels_are_measured_in_windows_of_any_kind(
     assert found.chosen == "T16" and found.bag == []
 
 
+@pytest.mark.parametrize("rows", [5, 3])
+def test_an_item_beside_the_frame_does_not_hide_the_inventory(
+    tab: MapTab, rows: int
+) -> None:
+    """In the game the ground of an item covers the line at the left of its cell."""
+    tab.bag = [16] * rows
+    window = Image.open(io.BytesIO(tab.picture()))
+    draw = ImageDraw.Draw(window)
+    left, top, right, bottom = BAG_FRAME
+    for number in range(rows):
+        x, y = BAG_CELLS[0, number]
+        draw.rectangle((left - 4, y - 24, x - 18, y + 24), fill=(60, 58, 60))
+    output = io.BytesIO()
+    window.save(output, "JPEG", quality=92)
+    found = panels.read(output.getvalue(), 1000, (0.5, 0.9))
+    assert near(found.bag, list(BAG_CELLS.values())[:rows])
+    # One side of a frame is not enough without the lines between the cells.
+    draw.rectangle((left - 4, top + 4, right - 4, bottom - 4), fill=(60, 58, 60))
+    output = io.BytesIO()
+    window.save(output, "JPEG", quality=92)
+    assert panels.read(output.getvalue(), 1000, (0.5, 0.9)).bag is None
+
+
+@pytest.mark.parametrize(("others", "chosen"), [(30, 152), (85, 244)])
+def test_the_chosen_kind_has_a_brighter_ground(
+    tab: MapTab, others: int, chosen: int
+) -> None:
+    """In the game, and on a photo of the screen. The ground does not reach as far as the button does."""
+    tab.choose(16)
+    window = Image.open(io.BytesIO(tab.picture()))
+    draw = ImageDraw.Draw(window)
+    for tier, (x, y) in {**TIERS, **SPECIAL}.items():
+        level = chosen if tier == 16 else others
+        for across, down in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
+            corner = x + across * 21, y + down * 21
+            for half, shade in ((6, 20), (3.5, level)):
+                box = [side + way * half for way in (-1, 1) for side in corner]
+                draw.rectangle(box, fill=(shade, shade - 10, shade - 20))
+    output = io.BytesIO()
+    window.save(output, "JPEG", quality=92)
+    assert panels.read(output.getvalue(), 1000, (0.5, 0.9)).chosen == "T16"
+
+
 @pytest.mark.parametrize("up", [0, 110, -40])
 def test_the_maps_are_found_higher_and_lower_too(tab: MapTab, up: int) -> None:
     """The unique maps have icons of their own above the grid, and the other kinds may need less room."""
@@ -741,6 +784,24 @@ def test_the_check_shows_what_it_recognizes(
     monkeypatch.setattr("companion.panels.MAPS", panels.BAG)
     check.check_panels(tab.capture(GAME[0]))
     assert capsys.readouterr().out.startswith("→ 想知道")
+
+
+def test_the_check_knows_the_inventory_by_its_title_too(
+    tab: MapTab, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    check = the_check(monkeypatch, tmp_path)
+    look = tab.capture(GAME[0])
+    assert check.bag_open(look)
+    # Without the grid it takes what is written above it.
+    monkeypatch.setattr(check.panels, "read", lambda *look: panels.Panels())
+    words = [check.ocr.Word("INVENTORY", 1370, 80, 1480, 100)]
+    monkeypatch.setattr(check.ocr, "ready", lambda: True)
+    monkeypatch.setattr(check.scene, "words_of", lambda image: words)
+    assert check.bag_open(look)
+    words.clear()
+    assert not check.bag_open(look)
+    monkeypatch.setattr(check.ocr, "ready", lambda: False)
+    assert not check.bag_open(look)
 
 
 def panel(cells: list[tuple[int, int]], pointer: tuple[int, int]) -> bytes:

@@ -15,11 +15,12 @@ import statistics
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
-from companion import ocr, panels, wishes
+from companion import ocr, panels, tabs, wishes
 from companion.exchange import alike
 from companion.landmarks import FAUSTUS, GUILD_STASH, MAP_DEVICE, STASH, Match, named
 from companion.ocr import Word, letters
 from companion.panels import Panels, Point
+from companion.tabs import Tab
 from PIL import Image
 
 Box = tuple[float, float, float, float]
@@ -28,8 +29,8 @@ Box = tuple[float, float, float, float]
 READ_HEIGHT = 1080
 
 # The parts of the screen: a window on the left, the icons for each kind of map in the map tab of the stash and the maps
-# of the chosen one, the column of the stash's tabs beside it, what is between the windows, what the player has taught
-# and the game writes no name over, a window on the right, and the cells of the inventory. They are listed in this order.
+# of the chosen one, the tabs of the stash, what is between the windows, what the player has taught and the game writes no
+# name over, a window on the right, and the cells of the inventory. They are listed in this order.
 LEFT, KINDS, MAPS, TABS = "left", "kinds", "maps", "tabs"
 MIDDLE, TAUGHT, RIGHT, BAG = "middle", "taught", "right", "bag"
 ORDER = LEFT, KINDS, MAPS, TABS, MIDDLE, TAUGHT, RIGHT, BAG
@@ -46,13 +47,18 @@ PANEL_WIDTH, PANEL_BOTTOM = 0.615, 0.86
 TITLE_AT, TITLE_REACH = (0.305, 0.065), (0.05, 0.035)
 # A window over the whole screen, such as the Atlas, has its title at the top in the middle.
 WIDE_TITLE_BELOW, WIDE_TITLE_REACH = 0.1, 0.12
-# The names of all tabs of the stash stand in a column beside it, which begins here.
+# The names of all tabs of the stash stand in a column beside it (tabs.py), which begins here. Some of them stand in a
+# row at the top of the stash too, so far below its title.
 TABS_FROM, TABS_TO = 0.6, 0.71
+TABS_ROW = 0.025, 0.065
 # Fewer than this are no column of tabs.
 FEWEST_TABS = 3
 # The small map in the corner with the area's name, the quests below it, and the chat above the life globe.
 MAP_WIDTH, MAP_BOTTOM = 0.27, 0.27
 QUESTS_WIDTH, QUESTS_BOTTOM = 0.4, 0.74
+# The titles of the quests are written in capitals, like the names in the world. But what is to be done stands right below
+# them, and all of it begins at the same distance from the right.
+QUESTS_LEFT, QUESTS_REACH, QUEST_LINE = 0.369, 0.012, 0.03
 CHAT_WIDTH, CHAT_TOP = 0.8, 0.5
 # Life and mana are written above their globes.
 STATE_WIDTH, STATE_TOP, STATE_BOTTOM = 0.27, 0.69, 0.81
@@ -91,7 +97,7 @@ ROW = 0.012
 # same name is away, as shares of the window.
 JITTER, APART = 0.004, 0.06
 # So many things are listed at most, so many maps, so many names on the small map, and so many names are told as news.
-MOST_LISTED, MOST_MAPS, MOST_AROUND, MOST_NEWS = 140, 24, 12, 8
+MOST_LISTED, MOST_MAPS, MOST_AROUND, MOST_NEWS = 200, 24, 12, 8
 
 # What the game writes over the things that the program knows.
 WORLD_NAMES = {
@@ -115,6 +121,8 @@ class Thing(NamedTuple):
     part: str = MIDDLE
     # What lies in a cell, if that is known.
     item: str = ""
+    # Whether it is the tab or the kind of maps that is open.
+    chosen: bool = False
 
     @property
     def name(self) -> str:
@@ -162,6 +170,11 @@ class Scene(NamedTuple):
     around: tuple[tuple[str, str], ...] = ()
     # The windows that were measured.
     found: Panels = Panels()
+
+    @property
+    def tab(self) -> Thing | None:
+        """The tab of the stash that is open, if that can be seen."""
+        return next((t for t in self.things if t.part == TABS and t.chosen), None)
 
     def known(self) -> list[Match]:
         """The things in the world whose names the program knows, of each the one closest to the character."""
@@ -251,11 +264,16 @@ def words_of(image: Image.Image) -> list[Word]:
     ]
 
 
-def read(
-    image: Image.Image, found: Panels = Panels(), matches: Sequence[Match] = ()
-) -> Scene:
-    """What a picture of the window shows. `found` and `matches` are what was measured and recognized in it."""
-    return arrange(words_of(image), image.size, found, matches)
+def column_of(image: Image.Image, words: Sequence[Word]) -> list[Tab]:
+    """The tabs of the stash, if it is open. `words` is what was read in the picture."""
+    high = image.height
+    for word in words:
+        x, y = (at / high for at in word.centre)
+        near = abs(x - TITLE_AT[0]) < TITLE_REACH[0]
+        if near and abs(y - TITLE_AT[1]) < TITLE_REACH[1]:
+            if letters(word.text).endswith("stash"):
+                return tabs.read(image, y)
+    return []
 
 
 def arrange(
@@ -263,8 +281,10 @@ def arrange(
     size: tuple[int, int],
     found: Panels = Panels(),
     matches: Sequence[Match] = (),
+    column: Sequence[Tab] = (),
 ) -> Scene:
-    """Sorts what was read by where it stands, and leaves out what nobody can click.
+    """Sorts what was read by where it stands, and leaves out what nobody can click. `found`, `matches` and `column` are
+    what was measured and recognized in the same picture.
 
     The chat is left out for another reason: strangers write there, and the large model does what it reads.
     """
@@ -281,7 +301,7 @@ def arrange(
     right = title and alike(title.text, "INVENTORY") >= ALIKE or has_bag
     right = "INVENTORY" if right else ""
     title = _title(pieces, TITLE_AT[0])
-    if title and not (right or told or _in_use(pieces, found)):
+    if title and not (right or told or column or _in_use(pieces, found)):
         # The name of something in the world can stand there too.
         title = None
     left = title.text if title else ""
@@ -290,6 +310,8 @@ def arrange(
     edge = wide - PANEL_WIDTH if right else wide
     if has_bag:
         edge = min(edge, found.edge * wide)
+    rows = _rows(column, pieces, height) if left else {}
+    quests = [] if right else _quest_titles(pieces, edge)
     parts: dict[str, list[_Piece]] = {part: [] for part in (LEFT, TABS, MIDDLE, RIGHT)}
     around, state = [], []
     for piece in pieces:
@@ -298,7 +320,14 @@ def arrange(
         if corner and STATE_TOP < y < STATE_BOTTOM and not capital(text):
             if STATE.match(text) and ":" not in text:
                 state.append(piece)
-        elif not _says(text) or piece is title:
+        elif any(row.left < x < row.right and abs(row.y - y) < ROW for row in rows):
+            # It was read again by itself.
+            continue
+        elif left and x < PANEL_WIDTH and TABS_ROW[0] < y - title.y < TABS_ROW[1]:
+            # The column has the names of all tabs. A name can be a number, or in any language.
+            if not rows and letters(text):
+                parts[LEFT].append(piece)
+        elif not _says(text) or piece is title or piece in quests:
             continue
         elif left and x < PANEL_WIDTH:
             if y < PANEL_BOTTOM:
@@ -328,6 +357,10 @@ def arrange(
         for part in (LEFT, TABS, MIDDLE, RIGHT)
         for piece in _in_rows(parts[part])
     ]
+    things += [
+        Thing(row.text, _share(row, wide), TABS, chosen=chosen)
+        for row, chosen in rows.items()
+    ]
     icons = _icons(found)
     things = [
         thing
@@ -350,6 +383,40 @@ def arrange(
         tuple(_directions(around, edge)),
         found,
     )
+
+
+def _rows(
+    column: Sequence[Tab], pieces: Sequence[_Piece], height: int
+) -> dict[_Piece, bool]:
+    """The rows of the column, and whether each one is chosen. Those that the chat covers are left out: what strangers
+    write there crosses the edge of the column."""
+    rows = {}
+    for tab in column:
+        row = _Piece(tab.text, *(side / height for side in tab[1:5]))
+        if not any(
+            piece.left < row.right < piece.right - ROW and abs(piece.y - row.y) < ROW
+            for piece in pieces
+        ):
+            rows[row] = tab.chosen
+    return rows
+
+
+def _quest_titles(pieces: Iterable[_Piece], edge: float) -> list[_Piece]:
+    left = edge - QUESTS_LEFT
+    quests = [
+        piece
+        for piece in pieces
+        if abs(piece.left - left) < QUESTS_REACH and piece.y > MAP_BOTTOM
+    ]
+    return [
+        title
+        for title in quests
+        if capital(title.text)
+        and any(
+            0 < line.y - title.y < QUEST_LINE and not capital(line.text)
+            for line in quests
+        )
+    ]
 
 
 def _share(piece: _Piece, wide: float) -> Box:
@@ -475,12 +542,12 @@ def _icons(found: Panels) -> list[Thing]:
     """What the map tab of the stash shows: the icons for the kinds of maps, the tabs of the pages, and the maps."""
     if not found.kinds:
         return []
-    places = [
-        (name + CHOSEN if name == found.chosen else name, at)
-        for name, at in found.kinds.items()
-    ]
+    places = list(found.kinds.items())
     places += [(f"第{number}页", at) for number, at in enumerate(found.pages, 1)]
-    icons = [Thing(name, _around(at, found.tile), KINDS) for name, at in places]
+    icons = [
+        Thing(name, _around(at, found.tile), KINDS, chosen=name == found.chosen)
+        for name, at in places
+    ]
     maps = _cells(found.maps or (), (), found.cell, MAPS)
     return icons + maps[:MOST_MAPS]
 
@@ -518,9 +585,13 @@ def describe(scene: Scene, size: tuple[int, int]) -> str:
     def listed(number: int, thing: Thing) -> str:
         if thing.part in (MAPS, BAG):
             return f"#{number}={thing.text}{f' {thing.item}' if thing.item else ''}{meaning(thing.item)}"
+        chosen = CHOSEN if thing.chosen else ""
+        if thing.part == TABS:
+            # Many players give their tabs numbers.
+            return f"#{number}「{thing.text}」{chosen}"
         x, y = thing.at
         place = f" ({round(x * size[0])},{round(y * size[1])})"
-        said = meaning(thing.text) if thing.part == MIDDLE else ""
+        said = meaning(thing.text) if thing.part == MIDDLE else chosen
         return f"#{number} {thing.text}{said}{place if thing.part in PLACED else ''}"
 
     windows = ("左边", scene.left), ("整个屏幕", scene.wide), ("右边", scene.right)
@@ -531,7 +602,7 @@ def describe(scene: Scene, size: tuple[int, int]) -> str:
         LEFT: "左边窗口里",
         KINDS: "地图页的等级图标和分页，点一下就换",
         MAPS: f"下面格子里的地图都是 {kind}，这一页有 {maps} 张",
-        TABS: "仓库旁边那列仓库页",
+        TABS: "仓库的各页，点名字就换到那一页",
         MIDDLE: "窗口里" if scene.wide else "中间（世界里的名字牌，中间的窗口）",
         TAUGHT: "玩家教你认过的",
         RIGHT: "右边窗口里",
@@ -602,15 +673,8 @@ def again(thing: Thing, before: Scene, after: Scene) -> Thing | None:
     """The same thing in a later look, wherever it is now. None if it is gone."""
     if thing.part in (BAG, MAPS, KINDS):
         # Each of them has a name of its own.
-        name = thing.text.removesuffix(CHOSEN)
-        return next(
-            (
-                other
-                for other in after.things
-                if other.part == thing.part and other.text.removesuffix(CHOSEN) == name
-            ),
-            None,
-        )
+        names = {t.text: t for t in after.things if t.part == thing.part}
+        return names.get(thing.text)
     across, down = 0.0, 0.0
     if thing.part in (MIDDLE, TAUGHT):
         across, down = moved(before, after) or (0.0, 0.0)
@@ -684,13 +748,14 @@ def news(before: Scene, after: Scene) -> list[str]:
             said.append(f"{side}的窗口从「{was}」换成了「{now}」")
     if measured := panels.change(before.found, after.found):
         said.append(measured)
+    said += _turned(before, after)
     if on_the_way := walked(before, after):
         said.append("角色走动了")
     if after.told and after.told != before.told:
         said.append("出现了说明：" + " / ".join(after.told[:2]))
     parts = set()
     if bool(before.left) == bool(after.left):
-        parts |= {LEFT, TABS}
+        parts.add(LEFT)
     if bool(before.wide) == bool(after.wide):
         parts.add(MIDDLE)
     if bool(before.right) == bool(after.right):
@@ -710,6 +775,24 @@ def news(before: Scene, after: Scene) -> list[str]:
             more = f" 等 {len(names)} 个" if len(names) > MOST_NEWS else ""
             said.append(f"{change} " + "、".join(names[:MOST_NEWS]) + more)
     return said
+
+
+def _turned(before: Scene, after: Scene) -> list[str]:
+    """Whether another tab of the stash is open, or the column shows other ones."""
+    first, second = (
+        [letters(thing.text) for thing in scene.things if thing.part == TABS]
+        for scene in (before, after)
+    )
+    if not (first and second):
+        return []
+    as_before = sum(map(str.__eq__, first, second))
+    scrolled = as_before * 2 < max(len(first), len(second))
+    one, two = before.tab, after.tab
+    if one and two:
+        elsewhere = math.dist(one.at, two.at) > JITTER and not scrolled
+        if one.text != two.text or elsewhere:
+            return [f"仓库从「{one.text}」页换到了「{two.text}」页"]
+    return ["那列仓库页滚动了"] if scrolled else []
 
 
 def _has(scene: Scene, thing: Thing) -> bool:
