@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from companion.exchange import ALIKE, alike, scan
+from companion.ocr import Word
 from companion.panels import HEIGHT, Point
 from PIL import Image
 
@@ -108,6 +109,11 @@ def read(jpeg: bytes) -> list[Node] | None:
 
 def is_open(image: Image.Image) -> bool:
     """Whether the Atlas is open, by its title."""
+    return title(image) is not None
+
+
+def title(image: Image.Image) -> Word | None:
+    """The title of the open Atlas and where it stands."""
     middle, high = image.width / 2, image.height
     box = (
         middle - TITLE_REACH * high,
@@ -115,7 +121,8 @@ def is_open(image: Image.Image) -> bool:
         middle + TITLE_REACH * high,
         TITLE_BOTTOM * high,
     )
-    return any(alike(word.text, TITLE) >= ALIKE for word in scan(image, box, high))
+    words = scan(image, box, high)
+    return next((word for word in words if alike(word.text, TITLE) >= ALIKE), None)
 
 
 def window(image: Image.Image, near: Window | None = None) -> Window | None:

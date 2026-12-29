@@ -25,6 +25,7 @@ from companion import (
     control,
     exchange,
     landmarks,
+    map_names,
     ocr,
     panels,
     progress,
@@ -33,7 +34,7 @@ from companion import (
     trade,
     wishes,
 )
-from companion.atlas import Window
+from companion.atlas import Node, Window
 from companion.cards import NORMAL, RARE, UNIQUE, Card
 from companion.desk import CURRENCY_TABS, LOADS, MOST_TABS, SAME_CELL, Desk
 from companion.exchange import ALIKE, Point, alike, scan
@@ -85,7 +86,7 @@ OPENED = f"把.*(?:{MAP}).*(?<![打离分])开(?:了|掉|吧|$)|把这一?张.*�
 # "开 Strand" names a place on the Atlas, and "打开 Discord" does not. In an English sentence, only words with a capital
 # can be such a name.
 NAMED = f"(?<!打)开(?:一?下|[{progress.DIGITS}个张])*[A-Za-z]{{3}}"
-CHINESE, CAPITALS = "[\u4e00-\u9fff]", r"(?:[A-Z][a-z']+ ?)+"
+CHINESE, CAPITALS = "[\u4e00-\u9fff]", r"(?:(?:[A-Z][a-z']+|of|the) ?)+"
 # To go through a portal.
 NOT_ENTERED = "(?:先|都)?(?:不用|不要|不必|别|不)(?:急着|着急|再|先|去|走)*进(?:去|图|门|传送门|地图)?"
 ENTERS = "(?<![放塞插装搬挪移])(?:走|跑|钻|直接)?进(?:去|入|图|门)?(?:地图|传送门|图|去)*(?:里面?)?(?:打|刷|玩)?"
@@ -103,6 +104,24 @@ OUT_OF_BAG = "(?:从|用|把)(?:我的?)?(?:身上|背?包)|(?:身上|背?包)�
 EVERY = "所有|全部?|都|每一?张?|剩下|[这那]些|这几[张个]"
 THIS = "[这它](?!些|几)(?:一?[张个幅])?"
 TIER = rf"[Tt](?:\d+|[{progress.DIGITS}]+)|(?:\d+|[{progress.DIGITS}]+)[级阶]"
+# Several tiers: "T14 到 T16", "14-16 级", "T14 以上" and "最高级的". The best ones of these come first. Nobody gets a
+# map of tier 17 without saying so, because these are far harder and cost much more.
+_N = rf"(?:\d+|[{progress.DIGITS}]+)"
+_TO = "[级阶]?(?:到|至|或者?|[-~～—–]+|to)"
+BETWEEN = (
+    f"[Tt](?P<low>{_N}){_TO}[Tt]?(?P<high>{_N})[级阶]?|"
+    f"(?P<low2>{_N}){_TO}(?P<high2>{_N})[级阶]"
+)
+AT_LEAST = (
+    f"(?:至少|最低|起码)(?:要|是)?(?P<a>{TIER})|"
+    f"(?P<b>{TIER})(?:或者?|及|和)?(?:[以之]上|更高|orhigher|orabove|[+])"
+)
+AT_MOST = (
+    f"(?:至多|最多|最高)(?:到|是)?(?P<a>{TIER})|"
+    f"(?P<b>{TIER})(?:或者?|及|和)?(?:[以之]下|更低|orlower|orbelow)"
+)
+BEST = r"(?:等级)?最高(?!.{0,4}(?:词缀|价))(?:的?(?:等级|级别|级|阶))?的?"
+HIGHEST = 16
 # What is said about properties. Whoever speaks of one of them does not want to have it, unless with one of the first.
 LIKED = "不怕|可以有|能打|允许|接受|无所谓|没关系|没事|随便|随意|不管|不挑|都行|也行|都可以|也可以|不介意"
 AVOIDS = "避开|避免|躲开|去掉|洗掉|排除|跳过|除了|(?:不要|别|不能|不想要?|没|不)[带有]?|[带有]"
@@ -140,8 +159,10 @@ ENGLISH = (
     (r"\b(?:all|every)\b", "所有"),
     (r"\b(?:without|avoid|no|except)\b", "不要"),
     (r"\btier\s*(\d+)\b", r"T\1"),
-    (r"\b(\d+)\s+(?=(?:T\d+\s+)?maps?\b)", r"\1张"),
-    (r"\b(?:an?|one)\s+(?=(?:T\d+\s+)?maps?\b)", "一张"),
+    (r"\bhighest(?:\s+tier)?\b", "最高级的"),
+    (r"\bor\s+(higher|above|lower|below)\b", r"or\1"),
+    (r"\b(\d+)\s+(?=(?:T\d+(?:\s*(?:to|-)\s*T?\d+)?\s+)?maps?\b)", r"\1张"),
+    (r"\b(?:an?|one)\s+(?=(?:T\d+(?:\s*(?:to|-)\s*T?\d+)?\s+)?maps?\b)", "一张"),
     (r"(?<![A-Za-z])maps?(?![A-Za-z])", "地图"),
     (r"\b(?:and\s+then|and|then)\b", "然后"),
     (r"\b(?:the|my|please|some|it|them|an?|of)\b", " "),
@@ -175,7 +196,20 @@ MOST_READ, MOST_TAKEN = 12, 3
 # How long a description takes to come up, and the small window after the Atlas or after a click on a place.
 APPEARS, FOLLOWS = 1.2, 1.5
 # What is said about a place while the pointer is on its node stands so close to it. So many nodes are looked at.
-NODE_AROUND, MOST_NODES = (-0.45, -0.6, 0.45, 0.6), 60
+NODE_AROUND, MOST_NODES = (-0.45, -0.6, 0.45, 0.6), 150
+# The search box is below the title of the Atlas: the part of the window where its words stand, the field, and the cross
+# that empties it. They are given from the title and in heights of the window. After a click the caret gets there in
+# this time, and the game marks the places that fit.
+BOX, FIELD, CROSS = (-0.17, 0.018, 0.17, 0.055), (0.055, 0.036), (0.18, 0.036)
+FIELD_REACH, CARET_LEVELS = (0.1, 0.012), 40
+# Where the title is if it cannot be read, from the top.
+TITLE_DOWN = 0.062
+FOCUSES, MARKS = 0.8, 0.6
+# So much around a node is compared with how it was before, and so many of those that have changed unlike the others are
+# looked at first.
+MARKED_AROUND, MOST_MARKED = 0.022, 12
+# If a name can mean more places than this, the player is not asked which.
+MOST_ASKED = 8
 # When a map is opened, the portals of the last one fade first, and it takes a while until six new ones stand there.
 # Some of their names can be hidden by others. Then it takes the game so long to load the map.
 FADES, OPENS_IN, FEWEST_PORTALS, COMPLETED = 1.5, 12.0, 2, "complet"
@@ -205,7 +239,8 @@ NO_DEVICE = (
     "就把鼠标停在它上面，按住键说“记住这个是地图装置”。"
 )
 NO_WINDOW = "星图开了，但是放地图的小窗没出来。你点一下要开的地方，再说一次。"
-NO_PLACE = "在星图上没找到 {area}。你点一下它，等小窗出来，再说“开图”。"
+WHICH_PLACE = "你说的“{part}”可能是 {names}。说全名或者英文名，我就去开。"
+NO_PLACE = "在星图上没找到 {area}，也可能是你还没打通过它。你点一下它，等小窗出来，再说“开图”。"
 OCCUPIED = "装置里已经有一张地图，我拿不出来，先停下来。"
 EMPTY = "装置里没有地图。说“开一张 T6”，我就去拿一张放进去。"
 REFUSED = "地图放不进装置，这个地方要的等级可能更高。我先停下来。"
@@ -244,8 +279,10 @@ class Order(NamedTuple):
     # Whether they come out of the stash, or are what the player points at.
     takes: bool = False
     this: bool = False
-    # 0 if it can be any tier, and "" if it can be any place on the Atlas.
+    # 0 if it can be any tier, and "" if it can be any place on the Atlas. With `least`, it can be any from there up to
+    # the tier, and the higher the better.
     tier: int = 0
+    least: int = 0
     area: str = ""
     # The properties that no map may have, and what was said about them that nobody here knows.
     avoid: tuple[str, ...] = cards.USUAL
@@ -253,11 +290,84 @@ class Order(NamedTuple):
     # Whether it is the same as the last time, and the rest only says which part of it. What is ready since then does
     # not count for it.
     again: bool = False
+    # What to ask the player if a name can mean several places.
+    unclear: str = ""
+
+    def allows(self, tier: int) -> bool:
+        return self.least <= tier <= self.tier if self.least else self.tier in (0, tier)
+
+    @property
+    def called(self) -> str:
+        """The tiers that are meant."""
+        if self.least > 1 and self.least < self.tier:
+            return f"T{self.least} 到 T{self.tier}"
+        return f"T{self.tier}" + (" 以下的" if self.least == 1 else "")
 
 
 def hear(text: str) -> Order | None:
-    """What is to be done with maps. None if the words are about something else, or not all of them are known."""
-    plain = re.sub(POLITE, " ", _chinese(text))
+    """What is to be done with maps. None if the words are about something else, or not all of them are known. A part of
+    the name of a place is enough if they are about a map."""
+    if order := _hear(text):
+        return order
+    part, found = map_names.like(re.sub(ELSE, " ", text, flags=re.IGNORECASE))
+    if not found or not re.search(MAP, text.replace(part, " ")):
+        return None
+    orders = {name: _hear(text.replace(part, name)) for name in found}
+    if not all(order and order.area for order in orders.values()):
+        return None
+    if len(places := set(found.values())) == 1:
+        return next(iter(orders.values()))
+    if len(places) > MOST_ASKED:
+        return None
+    # The first name of each place, which is a simplified one.
+    first = {english: name for name, english in reversed(found.items())}
+    names = "、".join(f"{first[place]}（{place}）" for place in sorted(places))
+    return Order(unclear=WHICH_PLACE.format(part=part, names=names))
+
+
+def _several(text: str) -> tuple[str, int]:
+    """A text in which several tiers are only the highest of them, and the lowest one. That is 0 if there is only
+    one."""
+    lows = list[int]()
+
+    def one(words: str) -> int:
+        found = progress.tiers(words if re.search("[Tt级阶]", words) else f"T{words}")
+        return int(found.pop()[1:]) if found else 0
+
+    def between(found: re.Match) -> str:
+        ends = [found["low"] or found["low2"], found["high"] or found["high2"]]
+        low, high = sorted(map(one, ends))
+        lows.append(low)
+        return f"T{high}"
+
+    def up(found: re.Match) -> str:
+        lows.append(one(found["a"] or found["b"]))
+        return f"T{max(HIGHEST, lows[-1])}"
+
+    def down(found: re.Match) -> str:
+        lows.append(1)
+        return f"T{one(found['a'] or found['b'])}"
+
+    def best(found: re.Match) -> str:
+        lows.append(1)
+        return f"T{HIGHEST}"
+
+    for pattern, put in (
+        (BETWEEN, between),
+        (AT_LEAST, up),
+        (AT_MOST, down),
+        (BEST, best),
+    ):
+        text = re.sub(pattern, put, text)
+    return text, lows[0] if len(lows) == 1 else -1 if lows else 0
+
+
+def _hear(text: str) -> Order | None:
+    plain, least = _several(re.sub(POLITE, " ", _chinese(map_names.kept(text))))
+    plain = map_names.translated(plain, bool(re.search(MAP, plain)))
+    if least < 0:
+        return None
+    best = least == 1 and re.search(BEST, _chinese(text))
     whole = re.sub(SPACE, "", plain)
     if re.fullmatch(AGAIN, whole):
         return Order(
@@ -297,6 +407,9 @@ def hear(text: str) -> Order | None:
         return None
     counts = [wishes.count(found["count"]) for found in re.finditer(SOME, rest)]
     takes = re.search(f"{TAKES}|{STASHED}", rest) and not re.search(OUT_OF_BAG, rest)
+    if best and not re.search("身上|背?包", text):
+        # What the player has at hand may be lower.
+        takes = True
     every, this = (bool(re.search(words, rest)) for words in (EVERY, THIS))
     rest, enters = re.subn(ENTERS, " ", rest)
     if rolls and (aim == ACTIVATE or enters) or takes and enters and not aim:
@@ -320,6 +433,7 @@ def hear(text: str) -> Order | None:
         takes=bool(takes),
         this=this,
         tier=int(tiers.pop()[1:]) if tiers else 0,
+        least=least,
         area=area,
         avoid=avoid,
     )
@@ -387,6 +501,8 @@ class Mapper:
         # The last request, and the place on the Atlas that was opened last.
         self.last: Order | None = None
         self.opened = ""
+        # Whether something may stand in the search box of the Atlas, with the caret behind it.
+        self.typed = False
         self.begin()
 
     def begin(self) -> None:
@@ -397,7 +513,7 @@ class Mapper:
         # said, and how many maps could not be taken out of the stash, because the inventory was full or because there
         # were not that many.
         self.done, self.fine, self.left = 0, 0, Counter[str]()
-        self.assumed, self.missing, self.full = 0, 0, False
+        self.assumed, self.missing, self.full, self.stuck = 0, 0, False, False
         # Where the orbs are: in the inventory, and in the open page of the stash. The tabs that were opened for them.
         self.carried: dict[str, Point] = {}
         self.stored: dict[str, Point] = {}
@@ -422,6 +538,8 @@ class Mapper:
             return None
         if order.unknown:
             return UNKNOWN.format(what=order.unknown, names="、".join(cards.MODS))
+        if order.unclear:
+            return order.unclear
         if order.again:
             order = self.repeated(order)
         if order is None or order.enters and not (order.aim or self.opened):
@@ -454,7 +572,13 @@ class Mapper:
             return more._replace(rolls=True, aim="", enters=False)
         if (order.aim or last.aim == OPEN) and (last.aim != OPEN or last.count > 1):
             # The others are still in the inventory.
-            return Order(aim=OPEN, tier=last.tier, area=last.area, avoid=last.avoid)
+            return Order(
+                aim=OPEN,
+                tier=last.tier,
+                least=last.least,
+                area=last.area,
+                avoid=last.avoid,
+            )
         return last if last.aim else more
 
     async def do(self, order: Order) -> str:
@@ -490,7 +614,7 @@ class Mapper:
                 ready = await self.roll(maps, order)
                 if order.again and (missing := order.count - self.done) > 0:
                     tier = order.tier or (ready[0].card.tier if ready else self.usual())
-                    await self.roll(await self.take(tier, missing), order)
+                    await self.roll(await self.take(tier, missing, order.least), order)
                 if not (order.aim and ready):
                     return self.told()
                 ready = ready[0]
@@ -543,6 +667,7 @@ class Mapper:
 
     async def close(self) -> None:
         """Closes all windows of the game, except for the exchange."""
+        await self.unsearch()
         await self.trader.hands.press("space")
         await asyncio.sleep(control.SETTLE_SECONDS)
 
@@ -609,9 +734,11 @@ class Mapper:
 
     # ---- Finding maps
 
-    async def maps_in(self, bag: Panels, tier: int, one: bool) -> dict[Point, int]:
-        """The cells of the inventory with maps in them and their tiers, or only those of one tier. If only `one` map is
-        needed, not everything has to be known. Also finds out which orbs lie there."""
+    async def maps_in(self, bag: Panels, order: Order, one: bool) -> dict[Point, int]:
+        """The cells of the inventory with maps of the wanted tiers in them, and their tiers. If only `one` map is
+        needed and any of them will do, not everything has to be known. Also finds out which orbs lie there.
+        """
+        one = one and not order.least
         image = Image.open(io.BytesIO(self.trader.hands.jpeg)).convert("RGB")
         kinds = await asyncio.to_thread(grouped, image, bag.bag, bag.bag_cell)
         icons = [kind.icon for kind in kinds]
@@ -620,7 +747,7 @@ class Mapper:
         looks = itertools.count(1)
 
         def fits(name: Known | None) -> bool:
-            return bool(_tier(name)) and tier in (0, _tier(name))
+            return bool(_tier(name)) and order.allows(_tier(name))
 
         def enough(names: Sequence[Known | None]) -> bool:
             return one and (any(map(fits, names)) or next(looks) > MOST_READ)
@@ -632,6 +759,8 @@ class Mapper:
                 self.carried[name.name] = kind.cells[0]
             if fits(name):
                 found |= dict.fromkeys(kind.cells, _tier(name))
+        if order.least:
+            return dict(sorted(found.items(), key=lambda one: (-one[1], one[0])))
         return dict(sorted(found.items()))
 
     async def meant(self) -> Point:
@@ -657,12 +786,12 @@ class Mapper:
         """Gets the maps that are meant into the inventory, beside the open stash. Gives their cells."""
         bag = await self.freed()
         one = bool(order.aim) and order.count in (0, 1)
-        maps = {} if order.takes else await self.maps_in(bag, order.tier, one)
+        maps = {} if order.takes else await self.maps_in(bag, order, one)
         if order.count == ALL and order.takes:
             count = len(bag.bag_free)
         elif order.count == ALL or not (order.count or order.aim or order.takes):
             if not maps:
-                tier = f" T{order.tier} " if order.tier else ""
+                tier = f" {order.called} " if order.tier else ""
                 raise Trouble(NONE_HERE.format(tier=tier))
             return list(maps)
         elif not order.count and order.rolls and order.takes and not order.aim:
@@ -674,17 +803,17 @@ class Mapper:
             return list(maps)
         common = Counter(maps.values()).most_common(1)
         tier = order.tier or (common[0][0] if common else self.usual())
-        return [*maps, *await self.take(tier, missing)]
+        return [*maps, *await self.take(tier, missing, order.least)]
 
     async def at_hand(self, order: Order) -> list[Point]:
         """The maps in the inventory beside the open Atlas."""
-        return list(await self.maps_in(await self.freed(), order.tier, one=True))
+        return list(await self.maps_in(await self.freed(), order, one=True))
 
     async def fetch(self, order: Order) -> list[Point]:
         """Gets a map out of the stash."""
         tier = order.tier or self.usual()
         await self.stash()
-        return await self.take(tier, 1)
+        return await self.take(tier, 1, order.least)
 
     def usual(self) -> int:
         """The tier that is taken if nobody has said which: that of the maps that the player looks at in the stash, or
@@ -694,16 +823,38 @@ class Mapper:
             raise Trouble(WHICH)
         return self.assumed
 
-    async def take(self, tier: int, count: int) -> list[Point]:
-        """Takes maps of a tier out of the open stash. Gives their cells in the inventory."""
+    async def take(self, tier: int, count: int, least: int = 0) -> list[Point]:
+        """Takes maps out of the open stash: of a tier, or if there are not enough also of lower ones down to the
+        `least`. Gives their cells in the inventory."""
+        found = list[Point]()
+        for lower in range(tier, (least or tier) - 1, -1):
+            found += await self.take_tier(lower, count - len(found))
+            if len(found) >= count or self.full:
+                break
+        if found:
+            self.missing = count - len(found)
+            return found
+        tiers = Order(tier=tier, least=least).called
+        raise Trouble(NOT_TAKEN if self.stuck else NONE_LEFT.format(tier=tiers))
+
+    async def take_tier(self, tier: int, count: int) -> list[Point]:
+        """The same for a single tier. Empty if there are none."""
         hands, name = self.trader.hands, f"T{tier}"
         self.show(f"从仓库拿 {count} 张 {name}……")
         page = await self.map_tab()
+        self.stuck = False
         if name not in page.kinds:
-            raise Trouble(NONE_LEFT.format(tier=name))
-        if page.chosen != name:
+            return []
+        for _ in range(TRIES):
+            if page.chosen == name:
+                break
             await hands.click(page.kinds[name])
             page = await self.turned(lambda now: now.chosen == name and now.maps)
+        if page.chosen not in (name, ""):
+            # What lies there is of another tier.
+            self.note(f"点了 {name}，选中的还是 {page.chosen}")
+            self.stuck = True
+            return []
         before, new, tries = page.bag, list[Point](), 0
         others = iter(page.pages)
         while len(new) < count and tries < TRIES and page.bag_free:
@@ -719,9 +870,9 @@ class Mapper:
             tries += len(now := _new(page, before)) == len(new)
             new = now
         self.note(f"从仓库拿 {name}：要 {count} 张，拿到 {len(new)} 张")
+        self.full, self.stuck = not page.bag_free, bool(page.maps) and not new
         if not new:
-            raise Trouble(NOT_TAKEN if page.maps else NONE_LEFT.format(tier=name))
-        self.missing, self.full = count - len(new), not page.bag_free
+            return []
         # Now it is known what they look like in the inventory.
         image = Image.open(io.BytesIO(hands.jpeg)).convert("RGB")
         kinds = await asyncio.to_thread(grouped, image, new, page.bag_cell)
@@ -954,7 +1105,7 @@ class Mapper:
             card is None
             or bad
             or card.unread
-            or order.tier not in (0, card.tier)
+            or not order.allows(card.tier)
             or order.area
             and not _called(self.window.name, order.area)
         ):
@@ -1013,13 +1164,17 @@ class Mapper:
         return window
 
     async def search(self, area: str) -> Window:
-        """Looks for a place on the Atlas by its name, which only shows while the pointer is on its node."""
+        """Looks for a place on the Atlas by its name, which only shows while the pointer is on its node. What is typed
+        into the search box makes the game mark the places that fit, and these come first.
+        """
         trader = self.trader
         self.show(f"在星图上找 {area}……")
         # Nothing that the game says may hide a node.
         await self.bag()
         nodes = await asyncio.to_thread(atlas.read, trader.hands.jpeg) or []
         nodes.sort(key=lambda node: math.dist(node.at, (0.5, 0.5)))
+        marked = await self.marked(area, nodes)
+        nodes = [*marked, *(node for node in nodes if node not in marked)]
 
         def opened(image: Image.Image) -> Window | None:
             found = atlas.window(image)
@@ -1030,12 +1185,62 @@ class Mapper:
             await asyncio.sleep(control.SETTLE_SECONDS)
             image = await trader.hands.look()
             if await asyncio.to_thread(_about, image, node.at, area):
+                if self.typed:
+                    # The next one is looked for among all of them again. The click on the node takes the caret away.
+                    await trader.hands.click(_beside(image, CROSS))
+                    self.typed = False
                 await trader.hands.click(node.at)
                 trader.hands.move(self.aside)
                 if window := await trader.until(opened, FOLLOWS):
                     return window
         self.note(f"星图上看了 {len(nodes)} 个地方，没有 {area}")
+        await self.unsearch()
         raise Trouble(NO_PLACE.format(area=area))
+
+    async def unsearch(self) -> None:
+        """Empties the search box and takes the caret out of it. Otherwise Space would only be a letter."""
+        if self.typed and await self.shown():
+            image = await self.trader.hands.look()
+            await self.trader.hands.click(_beside(image, CROSS))
+            await self.trader.hands.click(_beside(image))
+        self.typed = False
+
+    async def marked(self, area: str, nodes: Sequence[Node]) -> list[Node]:
+        """Types a name into the search box of the Atlas. Gives the nodes that look different then, unlike most others.
+        Nobody has to know whether the game lights up what fits or darkens the rest."""
+        trader = self.trader
+        before = await trader.hands.look()
+        if not nodes or await asyncio.to_thread(_searched, before):
+            # Something stands there already.
+            await trader.hands.click(_beside(before, CROSS))
+            before = await trader.until(
+                lambda image: None if _searched(image) else image
+            )
+        if not nodes or before is None:
+            return []
+        # The game finds a name by a part of it, and some signs are keys that do something else.
+        area = max(re.split("[^A-Za-z ]+", area), key=len).strip()
+        await trader.hands.click(_beside(before, FIELD))
+        self.typed = True
+        # The keys mean something else to the game if the caret did not get there. Then nothing changes in the field,
+        # and if something does, a single letter has to do first.
+        there = await trader.until(partial(_touched, before), FOCUSES)
+        if there:
+            await trader.hands.write(area[0])
+            there = await trader.until(_searched, FOCUSES)
+        if not there:
+            self.note("星图的搜索框打不进字，一个个指过去找")
+            await self.unsearch()
+            return []
+        await trader.hands.write(area[1:])
+        trader.hands.move(self.aside)
+        if not await trader.until(partial(_searched, area=area)):
+            self.note(f"星图的搜索框里没看到 {area}")
+        await asyncio.sleep(MARKS)
+        after = await trader.hands.look()
+        found = await asyncio.to_thread(_changed, before, after, nodes)
+        self.note(f"搜索 {area}：{len(nodes)} 个地方里有 {len(found)} 个不一样")
+        return found
 
     async def activate(self, ready: Ready) -> str:
         """Presses the button, which uses up the map that lies there. Gives what to say then."""
@@ -1126,6 +1331,65 @@ def _about(image: Image.Image, at: Point, area: str) -> bool:
     left, top, right, bottom = (side * high for side in NODE_AROUND)
     words = scan(image, (x + left, y + top, x + right, y + bottom), high)
     return any(_called(word.text, area) for word in words)
+
+
+def _beside(image: Image.Image, at: Point = (0.0, 0.0)) -> Point:
+    """A place that is given from the title of the Atlas, in shares of the window."""
+    found, high = atlas.title(image), image.height
+    x, y = found.centre if found else (image.width / 2, TITLE_DOWN * high)
+    return (x + at[0] * high) / image.width, y / high + at[1]
+
+
+def _searched(image: Image.Image, area: str = "") -> bool:
+    """Whether something stands in the search box of the Atlas, or this name."""
+    (x, y), high = _beside(image), image.height
+    left, top, right, bottom = (side * high for side in BOX)
+    x, y = x * image.width, y * high
+    words = scan(image, (x + left, y + top, x + right, y + bottom), high)
+    words.sort(key=lambda word: word.left)
+    text = ocr.letters("".join(word.text for word in words))
+    if area:
+        return ocr.letters(area) in text
+    # Without a name there is the hint "Type keywords here..." or nothing.
+    name = text.partition("maps")[2]
+    return bool(name) and "keyword" not in name and "type" not in name
+
+
+def _touched(before: Image.Image, image: Image.Image) -> bool:
+    """Whether the search box of the Atlas looks different than before, as with a caret in it."""
+    import numpy as np
+
+    x, y = _beside(before, FIELD)
+    x, y, high = x * before.width, y * before.height, before.height
+    across, down = (reach * high for reach in FIELD_REACH)
+    box = tuple(map(round, (x - across, y - down, x + across, y + down)))
+    one, two = (
+        np.asarray(one.crop(box).convert("L"), np.int16) for one in (before, image)
+    )
+    return bool((np.abs(one - two) > CARET_LEVELS).sum() >= 4)
+
+
+def _changed(
+    before: Image.Image, after: Image.Image, nodes: Sequence[Node]
+) -> list[Node]:
+    """The nodes that have changed by another amount than most, those with the greatest difference first."""
+    import numpy as np
+
+    one, two = (
+        np.asarray(image.convert("RGB"), dtype=np.float32) for image in (before, after)
+    )
+    high, wide = one.shape[:2]
+    reach, amounts = round(MARKED_AROUND * high), []
+    for node in nodes:
+        x, y = round(node.at[0] * wide), round(node.at[1] * high)
+        part = np.s_[max(0, y - reach) : y + reach, max(0, x - reach) : x + reach]
+        # Something bright changes more than something dark if both become half as bright.
+        amounts.append(
+            float(np.abs(two[part] - one[part]).mean() / (one[part].mean() + 1))
+        )
+    usual = float(np.median(amounts))
+    order = sorted(range(len(nodes)), key=lambda at: -abs(amounts[at] - usual))
+    return [nodes[at] for at in order[:MOST_MARKED]]
 
 
 def _called(name: str, area: str) -> bool:

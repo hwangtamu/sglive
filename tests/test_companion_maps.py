@@ -648,6 +648,128 @@ def test_a_place_that_the_player_names(home) -> None:
     assert len(player.game.used) == 1
 
 
+@pytest.mark.parametrize("marks", ["light", "dark"])
+def test_a_place_is_found_with_the_search_box(home, marks: str) -> None:
+    player = home(Chart(7), Chart(7))
+    game, seen = player.game, []
+    game.marks = marks
+    about = maps._about
+
+    def looked(image, at, area) -> bool:
+        seen.append(at)
+        return about(image, at, area)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(maps, "_about", looked)
+        # The game's own Chinese name.
+        said = player.says("开一张 T7 的旱地墓室")
+    assert said == "开好了：Burial Chambers（T7）。"
+    # The first one that was looked at was right, and nothing is left in the box.
+    assert len(seen) == 1 and not (game.searched or game.focus)
+    game.portals.clear()
+    assert player.says("开 Atoll") == "开好了：Atoll（T7）。"
+
+
+def test_the_game_marks_no_place(home) -> None:
+    player = home(Chart(7))
+    player.game.marks = ""
+    assert player.says("开 Burial Chambers") == "开好了：Burial Chambers（T7）。"
+
+
+@pytest.mark.parametrize("shut, tried", [("shut", ""), ("lit", "b")])
+def test_nobody_can_type_into_the_search_box(home, shut: str, tried: str) -> None:
+    player = home(Chart(7))
+    player.game.shut = shut
+    assert player.says("开 Burial Chambers") == "开好了：Burial Chambers（T7）。"
+    # The letters would be keys of the game. The program itself has only opened the inventory.
+    assert player.game.strays.replace("i", "") == tried
+
+
+def test_the_search_box_is_emptied(home) -> None:
+    player = home(Chart(7), Chart(7))
+    game = player.game
+    game.searched = "strand"
+    said = player.says("开 Colosseum")
+    assert said == maps.NO_PLACE.format(area="Colosseum")
+    assert not (game.searched or game.focus)
+    # The windows close with Space again.
+    asyncio.run(player.mapper.close())
+    assert not game.atlas_open
+
+
+def test_the_best_of_several_tiers(home) -> None:
+    player = home(Chart(5), Chart(7))
+    game = player.game
+    game.vault = {(14, 0): [Chart(14)], (13, 0): [Chart(13)]}
+    assert player.says("开一张 T4 到 T8 的图") == "开好了：Strand（T7）。"
+    assert player.says("从仓库拿两张 T13 到 T14") == "拿出来了 2 张地图。"
+    assert sorted(one.tier for one in game.bag.values()) == [5, 13, 14]
+    assert player.says("从仓库拿一张 T11 到 T12") == maps.NONE_LEFT.format(
+        tier="T11 到 T12"
+    )
+    # What the player has is not the best there is.
+    game.vault = {(16, 0): [Chart(16)]}
+    assert player.says("开一张最高级的图") == "开好了：Strand（T16）。"
+
+
+def test_a_name_that_can_mean_two_places(home) -> None:
+    player = home(Chart(7))
+    said = player.says("开海滩图")
+    assert "Beach" in said and "Shore" in said
+    assert not (player.game.used or player.game.done)
+
+
+@pytest.mark.parametrize(
+    "text, meant",
+    [
+        ("开暮色沙丘", {"area": "Dunes"}),
+        ("开沙丘图", {"area": "Dunes"}),
+        ("开一张 T14 的墓地", {"count": 1, "tier": 14, "area": "Cemetery"}),
+        ("开装备库", {"area": "Armoury"}),
+        ("开广场图", {"area": "Plaza"}),
+        ("开濱海山丘", {"area": "Atoll"}),
+        (
+            "开一张 T6 的 Maze of the Minotaur",
+            {"count": 1, "tier": 6, "area": "Maze of the Minotaur"},
+        ),
+        ("开一张 T14 到 T16 的图", {"count": 1, "tier": 16, "least": 14}),
+        ("开一张 16 到 14 级的图", {"count": 1, "tier": 16, "least": 14}),
+        ("开一张 T14 或者 T16 的图", {"count": 1, "tier": 16, "least": 14}),
+        ("开一张十四级以上的图", {"count": 1, "tier": 16, "least": 14}),
+        ("开一张 T17", {"count": 1, "tier": 17}),
+        ("开一张 T6 以下的图", {"count": 1, "tier": 6, "least": 1}),
+        ("至少 T14 的图开一张", {"count": 1, "tier": 16, "least": 14}),
+        (
+            "开一张最高级的图",
+            {"count": 1, "tier": 16, "least": 1, "takes": True},
+        ),
+        (
+            "开一张背包里最高级的图",
+            {"count": 1, "tier": 16, "least": 1},
+        ),
+        ("open a T14 or higher map", {"tier": 16, "least": 14}),
+    ],
+)
+def test_names_and_tiers(text: str, meant: dict) -> None:
+    assert hear(text) == Order(**{"aim": OPEN, **meant})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "开核心",
+        "开装备",
+        "开神庙",
+        "开宝库",
+        "打开仓库",
+        "价格最高的图是哪张",
+        "洗图，最高级的词缀",
+    ],
+)
+def test_what_is_no_name_of_a_place(text: str) -> None:
+    assert hear(text) is None
+
+
 def test_a_place_that_asks_for_a_higher_tier(home) -> None:
     player = home(Chart(6))
     player.game.last_node = "Dunes"

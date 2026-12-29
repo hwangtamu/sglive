@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 
-from companion import atlas
+from companion import atlas, map_names
 from companion.control import THIS_ONE
 from companion.landmarks import ACTIVATE, ATLAS_NODE, MAP_DEVICE, STASH, Match
 from companion.panels import BAG, Panels, Point, by, change
@@ -73,8 +73,9 @@ def tiers(question: str) -> set[str]:
 
 
 def area(question: str) -> str:
-    """The English name of the area that the player wants to go to. Empty if there is none."""
-    found = WORDS.findall(question)
+    """The English name of the area that the player wants to go to, who may have said the Chinese one. Empty if there is
+    none."""
+    found = WORDS.findall(map_names.translated(question))
     return next((w for w in found if set(w.casefold().split()) - NO_AREAS), "")
 
 
@@ -320,8 +321,8 @@ class Progress:
             return number(at) or f"{round(at[0] * size[0])} {round(at[1] * size[1])}"
 
         self.unknown = ""
-        # Without the places of the windows the program knows less than the model, and at first also about what the player
-        # points at.
+        # Without the places of the windows the program knows less than the model, and at first also about what the
+        # player points at.
         known = self.goal and self.nodes is not None and not self.unclear
         step = self._step(place) if known else ""
         # The same place is not measured the same every time.

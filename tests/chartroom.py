@@ -64,6 +64,8 @@ SHEETS = {"GENERAL": (0.148, 0.142), "ATLAS": (0.307, 0.142), "LEAGUE": (0.466, 
 OTHERS = {"Mirror of Mirrors": (0.4576, 0.2556), "Divine Orb": (0.3508, 0.2556)}
 # Where the parts of the small window of a place are, from the left top corner of the game's picture in heights of it.
 NAME, SLOT, BUTTON = (0.583, 0.2), (0.583, 0.309), (0.583, 0.463)
+# The search box of the Atlas, from the middle of the window: its words, the field and the cross.
+LABEL, FIELD, CROSS = (-0.095, 0.098), (0.055, 0.098), (0.18, 0.098)
 # The places on the Atlas, with the colours of their tiers and the tiers.
 PLACES = {
     "Strand": (300, 640, YELLOW, 6),
@@ -155,6 +157,11 @@ class Chartroom(Hideout):
         # Whether the Atlas is open, the place whose small window is, and the map that lies in it.
         self.atlas_open, self.node = False, ""
         self.last_node = "Strand"
+        # What the search box of the Atlas does to the places: it lights up those that fit, or darkens the others, or
+        # nothing. No caret gets into it if it is "shut", and with "lit" it only looks as if.
+        self.marks, self.shut = "light", ""
+        # The letters that were pressed while nobody could type.
+        self.strays = ""
         self.inside: Chart | None = None
         # What was used up, and the portals: what is written over each of them, and where in the world. How long it
         # takes until new ones are there.
@@ -213,6 +220,10 @@ class Chartroom(Hideout):
                 self.takes_orb()
 
     def press(self, key: str) -> None:
+        if self.focus == "search" and self.atlas_open:
+            self.draft += " " if key == "space" else key
+            return
+        self.strays += key if len(key) == 1 else ""
         if key == "space" and not self.focus:
             self.atlas_open, self.node, self.orb = False, "", ""
         super().press(key)
@@ -234,6 +245,9 @@ class Chartroom(Hideout):
         x, y = self.pointer
         beside = not (self.bag_open and x > WIDTH - PANEL)
         if self.atlas_open and beside:
+            for name, at in (("field", FIELD), ("cross", CROSS)):
+                if self.on(_across(at), 40 if name == "field" else 12):
+                    return name
             for name, at in (("slot", SLOT), ("activate", BUTTON)):
                 if self.node and self.on(_pixel(at), 20):
                     return name
@@ -268,7 +282,7 @@ class Chartroom(Hideout):
         name = self.pressed
         kind, _, number = name.partition(" ")
         if self.deaf or not (
-            name in ("slot", "activate", "atlas")
+            name in ("slot", "activate", "atlas", "field", "cross")
             or name in PLACES
             or name in self.spots()
             or kind in ("kind", "leaf", "map", "sheet", "portal", "cell")
@@ -278,7 +292,13 @@ class Chartroom(Hideout):
                 self.hand = None
             return super().click(ctrl)
         self.done.append(f"ctrl {name}" if ctrl else name)
-        if kind == "cell":
+        if self.focus == "search":
+            self.searched, self.focus = self.draft, ""
+        if name == "field" and not self.shut:
+            self.focus, self.draft = "search", self.searched
+        elif name == "cross":
+            self.searched = self.draft = ""
+        elif kind == "cell":
             self.click_cell(int(number), ctrl)
         elif kind == "kind":
             chosen = int(number) if number.isdigit() else number
@@ -414,8 +434,20 @@ class Chartroom(Hideout):
         pen.rectangle(whole, (52, 50, 48))
         _cover(words, whole)
         write(WIDTH / 2, _pixel((0, 0.062))[1], "ATLAS", 22, GOLD)
-        for x, y, colour, _ in PLACES.values():
+        text = self.draft if self.focus == "search" else self.searched
+        write(*_across(LABEL), "Highlight Maps", 13)
+        if self.focus == "search" or self.shut == "lit" and self.target() == "field":
+            x, y = _across(FIELD)
+            pen.line((x + 70, y - 8, x + 70, y + 8), "white", 2)
+        write(*_across(FIELD), text or "Type keywords here...", 13)
+        for name, (x, y, colour, _) in PLACES.items():
             draw_node(image, (x, y), colour)
+            fits = text and text.strip().lower() in name.lower()
+            if fits and self.marks == "light":
+                pen.ellipse((x - 21, y - 21, x + 21, y + 21), None, "white", 3)
+            elif text and not fits and self.marks == "dark":
+                box = tuple(round(side) for side in (x - 20, y - 20, x + 20, y + 20))
+                image.paste(image.crop(box).point(lambda value: value // 2), box)
         if self.node:
             (x, top), (_, low) = _pixel(NAME), _pixel(BUTTON)
             pen.rectangle((x - 160, top - 30, x + 160, low + 30), (25, 22, 20), "tan")
@@ -479,6 +511,11 @@ class Chartroom(Hideout):
 def _pixel(at: tuple[float, float]) -> tuple[float, float]:
     """A place that is given in heights of the game's picture, from its left top corner."""
     return at[0] * HIGH, BAR + at[1] * HIGH
+
+
+def _across(at: tuple[float, float]) -> tuple[float, float]:
+    """The same from the middle of the window."""
+    return WIDTH / 2 + at[0] * HIGH, BAR + at[1] * HIGH
 
 
 def _cover(words: list[Word], box: Sequence[float]) -> None:
