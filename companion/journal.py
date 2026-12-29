@@ -354,6 +354,13 @@ class Journal:
     def run(self, run_id: int) -> sqlite3.Row:
         return self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
 
+    def last_tier(self) -> int:
+        """The tier of the map that was run last. 0 if there was none, or if its level does not tell."""
+        run = self.db.execute(
+            "SELECT level FROM runs WHERE kind = 'map' ORDER BY started_at DESC, id DESC"
+        ).fetchone()
+        return run["level"] - 67 if run and 68 <= run["level"] <= 83 else 0
+
     def session(self, now: datetime | None = None) -> list[sqlite3.Row]:
         """The runs since the last long break, oldest first: none when that break lasts until now."""
         runs: list[sqlite3.Row] = []

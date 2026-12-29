@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 from companion import broker, exchange, icons, landmarks, panels, stow, trade
 from companion.icons import Icons, Known
+from companion.ocr import Word
 from companion.stow import Tip, hear
 from companion.wishes import Essences
 from gateway.config import Settings
+from PIL import Image
 from test_companion_exchange import opened, reader  # noqa: F401
 from test_companion_trade import (  # noqa: F401
     HATRED,
@@ -515,6 +517,34 @@ def test_descriptions_are_read(
             stow.tip(draw(game.snapshot()), cell(place + 1 if place < 59 else 1))
             is None
         )
+
+
+@pytest.mark.parametrize("tier", ["MAP (TIER 7)", "MAP|(TIER 7)", "MAP (TIER 16)"])
+def test_the_size_of_a_pack_is_no_stack(
+    monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    """A rare map says "Monster Pack Size: +23%", which looks like "Stack Size: 13/20"."""
+    image = Image.new("RGB", (1920, 1080))
+    lines = [
+        "PALE HARVEST",
+        tier,
+        "MONSTER LEVEL: 74",
+        "ATLAS DROPS: +61%",
+        "MONSTER PACK SIZE: +23%",
+        "MONSTERS DEAL 74% EXTRA PHYSICAL DAMAGE AS FIRE",
+    ]
+    words = []
+    for number, line in enumerate(lines):
+        parts, y = line.split("|"), 300 + 26 * number
+        x = 1500 - 5 * len(line)
+        for part in parts:
+            words.append(Word(part, x, y, x + 10 * len(part), y + 20))
+            x += 10 * len(part) + 6
+    monkeypatch.setattr(stow, "scan", lambda *args: words)
+    number = re.search(r"\d+", tier)[0]
+    known = Tip(f"Map (Tier {number})", 0, stacks=False)
+    for where in (stow.ABOVE, stow.AROUND):
+        assert stow.tip(image, (1500 / 1920, 0.5), where) == known
 
 
 @pytest.mark.parametrize("shown", ["exchange", "world"])

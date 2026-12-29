@@ -20,7 +20,7 @@ from companion import (
     trade,
 )
 from companion.icons import Icons, Known
-from companion.landmarks import FAUSTUS, STASH
+from companion.landmarks import FAUSTUS, MAP_DEVICE, STASH
 from companion.ocr import Word
 from tests.hideout import GAME, Hideout, Item
 from tests.test_companion_play import drawn, game, request  # noqa: F401
@@ -477,6 +477,21 @@ def test_what_was_seen_once_is_found_from_elsewhere(game: Hideout) -> None:
     assert not trouble and game.stash_open and len(game.done) <= 6
     x, y = places_of(game.events)[0]
     assert x < 40 + 864 and y < 60 + 500
+
+
+def test_the_map_device_is_found_like_the_stash(game: Hideout) -> None:
+    game.people = dict(PEOPLE)
+    # It is seen on the way to something else.
+    sent_to(game, STASH)
+    assert json.loads(places.FILE.read_text(encoding="utf-8"))[HOME][MAP_DEVICE]
+    game.place, game.stash_open, game.bag_open = (-1100.0, -600.0), False, False
+    game.events.clear()
+    _, trouble = sent_to(game, MAP_DEVICE)
+    # Nothing is clicked there.
+    assert not trouble and set(game.done) == {"ground"} and len(game.done) <= 6
+    assert "MAP DEVICE" in game.shown() and not game.held
+    x, y = places_of(game.events)[0]
+    assert x > 40 + 864 and y > 60 + 500
 
 
 def test_a_place_is_only_known_as_long_as_the_names_agree(

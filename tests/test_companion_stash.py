@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import companion
 import httpx
 import pytest
-from companion import control, guide, panels
+from companion import control, guide, ocr, panels
 from companion.answer import uses_pixels
 from companion.app import MOST_MISSES, Companion
 from companion.journal import Journal, Question
@@ -221,6 +221,8 @@ def tab(monkeypatch: pytest.MonkeyPatch, tmp_path) -> MapTab:
     monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
     monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.0)
+    # With the small model that reads, the program does all of this by itself.
+    monkeypatch.setattr(ocr, "ready", lambda: False)
     return tab
 
 

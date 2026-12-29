@@ -22,6 +22,8 @@ from companion import (
     control,
     landmarks,
     looks,
+    loot,
+    maps,
     ocr,
     panels,
     places,
@@ -143,6 +145,10 @@ class Companion:
         # What lies in the inventory, as the icons tell.
         self.icons = Icons()
         self.stower = stow.Stower(self.trader, speaker.show, note, self.icons)
+        self.looter = loot.Looter(self.trader, speaker.show, note, self.playing)
+        self.mapper = maps.Mapper(
+            self.trader, self.stower, speaker.show, note, journal.last_tier
+        )
         # Where the stash and Faustus are, as the small map tells.
         self.places = places.Places()
         # The chart of the last walk through unknown land, and in which area that was.
@@ -237,6 +243,21 @@ class Companion:
         if busy:
             self.question.cancel()
         return busy
+
+    def playing(self) -> tuple[int, str] | None:
+        """The process of the game and the area, while the player plays outside of a town and has asked for nothing."""
+        if self.question is not None and not self.question.done():
+            return None
+        area = self.journal.state.area_id
+        process, app = self.desktop.front_app()
+        return (process, area) if wild(area) and self.is_game(app) else None
+
+    async def end(self) -> None:
+        """Lets go of everything that is being done."""
+        tasks = [task for task in (self.question, self.looter.task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def write(self, text: str) -> None:
         """Words that the player has typed. Like a new question, they take the place of what is being done."""
@@ -380,12 +401,26 @@ class Companion:
             self.recent.append((now, Exchange(question.question, text)))
             return
         if self.settings.companion_control and looked is not None:
-            said = await self.arbitrage.answer(
-                question.question, process, self.begin_trade
-            )
+            # A plan that waits for a yes or a no comes first.
+            waits = max(self.arbitrage.attentive, self.trader.attentive)
+            stops = ONLY_STOP.fullmatch(question.question.strip())
+            if stops and self.looter.on and time.monotonic() > waits:
+                said = self.looter.stop()
+            else:
+                said = await self.arbitrage.answer(
+                    question.question, process, self.begin_trade
+                )
             if said is None:
                 self.arbitrage.attentive = 0.0
                 said = await self.stower.answer(
+                    question.question, process, self.begin_trade
+                )
+            if said is None:
+                said = await self.looter.answer(
+                    question.question, process, self.begin_trade
+                )
+            if said is None:
+                said = await self.mapper.answer(
                     question.question, process, self.begin_trade
                 )
             # A short answer such as "go on" is meant for what was talked about last.
@@ -457,15 +492,19 @@ class Companion:
         return [exchange for at, exchange in self.recent if now - at < RECENT_AGE]
 
     async def walk_to(self, goal: str) -> None:
-        """Walks to the stash and opens it, or to where Faustus can be seen, for those who did not find them nearby.
+        """Walks to the stash and opens it, or to where Faustus or the map device can be seen, for those who did not
+        find them nearby.
 
         Nothing can hang on the pointer. A click on the ground would drop it.
         """
         process = self.trader.hands.process
         looked = await self.look(process) if self.reads else None
         if looked is None:
-            stash = goal == landmarks.STASH
-            raise trade.Trouble(stow.NO_STASH if stash else trade.NOT_FOUND)
+            missing = {
+                landmarks.STASH: stow.NO_STASH,
+                landmarks.MAP_DEVICE: maps.NO_DEVICE,
+            }
+            raise trade.Trouble(missing.get(goal, trade.NOT_FOUND))
         player = Player(self, "", looked[2], process, note)
         try:
             await wander.Wanderer(player).reach(goal, force=True)
@@ -924,9 +963,7 @@ async def run(settings: Settings) -> None:
         finally:
             listener.stop()
             speaker.stop()
-            if companion.question is not None:
-                companion.question.cancel()
-                await asyncio.gather(companion.question, return_exceptions=True)
+            await companion.end()
             if captions is not None:
                 await asyncio.to_thread(captions.close)
             journal.close()

@@ -9,6 +9,7 @@ import re
 import sys
 from collections.abc import Iterator
 from datetime import datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -807,6 +808,25 @@ def test_nothing_beside_the_window_is_clicked(game: Game) -> None:
         with pytest.raises(trade.Trouble, match="不在游戏窗口里"):
             asyncio.run(hands.click(at))
     assert not game.events
+
+
+def test_a_glance_is_quick_and_not_kept(game: Game) -> None:
+    hands = trade.Hands(game, GAME[0])
+    image, frame = Image.new("RGB", (8, 6)), (1.0, 2.0, 800.0, 600.0)
+    seen = SimpleNamespace(image=image, pointer=(0.2, 0.3), frame=frame)
+    game.view = lambda process: seen
+    assert asyncio.run(hands.glance()) is image
+    assert (hands.pointer, hands.frame, hands.jpeg) == ((0.2, 0.3), frame, b"")
+
+    def black(process: int) -> None:
+        raise RuntimeError("截到的画面是全黑的")
+
+    game.view = black
+    with pytest.raises(trade.Away, match="截不到游戏画面"):
+        asyncio.run(hands.glance())
+    game.front = 77, "Safari"
+    with pytest.raises(trade.Away, match="游戏不在最前面了"):
+        asyncio.run(hands.glance())
 
 
 @pytest.mark.parametrize("pictures", range(1, 100, 7))

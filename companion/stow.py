@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import NamedTuple
 
-from companion import control, exchange, landmarks, ocr, scene, wishes
+from companion import cards, control, exchange, landmarks, ocr, scene, wishes
 from companion.desk import Desk
 from companion.exchange import Box, Point, alike, number, scan
 from companion.icons import Icons, Kind, Known, grouped
@@ -64,6 +64,8 @@ KEPT = ("Scroll of Wisdom", "Portal Scroll")
 # less like it could be the same one, misread.
 STACK, STACK_ALIKE, STACK_PERHAPS = "Stack Size", 0.8, 0.5
 AMOUNT = re.compile(r"(\d[\d.,]*)\s*/\s*\d")
+# What the icon of a map is called, whatever name of its own the map has.
+MAP = "Map (Tier {tier})"
 # Where a description stands: above the item if there is room, or else anywhere around it. In heights of the window.
 ABOVE, AROUND = (-0.45, -0.6, 0.45, 0.0), (-1.2, -1.0, 1.0, 1.0)
 
@@ -85,14 +87,15 @@ NOTHING_THERE = "浮士德那里没有换好的订单。"
 
 
 class Tip(NamedTuple):
-    """What the game says about the item below the pointer: its name, and how many of it are in the cell. What cannot
-    lie in a cell more than once has none of both."""
+    """What the game says about the item below the pointer: its name, and how many of it are in the cell. Of what cannot
+    lie in a cell more than once only maps have a name."""
 
     name: str
     count: int
+    stacks: bool = True
 
 
-NO_STACK = Tip("", 0)
+NO_STACK = Tip("", 0, stacks=False)
 
 
 def hear(text: str, brought: str = "") -> Wish | None:
@@ -150,10 +153,14 @@ def tip(image: Image.Image, at: Point, where: Box = ABOVE) -> Tip | None:
         if size and likely[line] >= STACK_ALIKE:
             if name := _heading(words, line):
                 return Tip(wishes.known(wishes.written(name)), number(size[1]) or 0)
+    if card := cards.among(words, image, x):
+        # It can say something about the size of the packs of monsters, which looks like that line.
+        return Tip(MAP.format(tier=card.tier), 0, stacks=False)
+    told = scene.description(words, high)
     if max(likely.values(), default=1) > STACK_PERHAPS or where != ABOVE:
         # Around an item there is a lot to read that does not belong to it.
         return None
-    return NO_STACK if scene.description(words, high) else None
+    return NO_STACK if told else None
 
 
 def _heading(words: Sequence[Word], line: Word) -> str:
@@ -292,25 +299,28 @@ class Stower:
         image: Image.Image,
         kinds: Sequence[Kind],
         known: Sequence[Known | None],
+        enough: Callable[[Sequence[Known | None]], bool] = lambda names: False,
     ) -> list[Known | None]:
-        """What the things in the inventory are. The pointer only goes to those that are not known. `image` shows them
-        without it."""
-        names, last = list(known), None
+        """What the things in the inventory are. The pointer only goes to those that are not known, until `enough` of
+        them are. `image` shows them without it."""
+        names, last, read = list(known), None, 0
         for place, kind in enumerate(kinds):
             if known[place]:
                 continue
+            if enough(names):
+                break
+            read += 1
             cell = kind.cells[0]
             last = found = await self.described(cell, last)
             if found == NO_STACK and await asyncio.to_thread(tip, image, cell):
                 # That stands there anyway, so it says nothing about the item.
                 continue
             if found:
-                names[place] = Known(found.name, stacks=found != NO_STACK)
+                names[place] = Known(found.name, found.stacks)
                 await asyncio.to_thread(self.icons.learn, kind.icon, names[place])
-        read = sum(one is None for one in known)
         self.note(
             f"背包里有：{[(n.name if n else '?', len(k.cells)) for n, k in zip(names, kinds)]}，"
-            f"认出 {len(kinds) - read} 种，新读了 {read} 种"
+            f"认出 {len(kinds) - known.count(None)} 种，新读了 {read} 种"
         )
         return names
 

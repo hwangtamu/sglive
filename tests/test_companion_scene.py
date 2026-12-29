@@ -209,6 +209,22 @@ def test_a_description_is_told_and_not_listed() -> None:
     )
 
 
+def test_the_halves_of_a_line_can_overlap() -> None:
+    """The boxes of two words can be read wider than the words are."""
+    for gap in (-14, 0, 14):
+        one, two = (word(text, 0, 0).right for text in ("MAP", "(TIER 6)"))
+        found = seen(
+            *BAG_WINDOW,
+            word("GRIM GRIND", 1900, 460),
+            word("MAP", 1900 - two - gap / 2, 500),
+            word("(TIER 6)", 1900 + one + gap / 2, 500),
+            word("MONSTER LEVEL: 73", 1900, 540),
+            word("MONSTER PACK SIZE: +23%", 1900, 580),
+        )
+        told = "GRIM GRIND", "MAP (TIER 6)", "MONSTER LEVEL: 73"
+        assert found.told[:3] == told, gap
+
+
 def test_drops_below_each_other_are_no_description() -> None:
     found = seen(
         word("CHAOS ORB", 1300, 500),

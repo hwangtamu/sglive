@@ -1,7 +1,8 @@
 """The nodes of the Atlas, and the small window of a node with the button that opens a map.
 
 There are about a hundred nodes, all alike, and a tier only shows when the pointer is on one. Those that the player has
-run before have a golden ring. The sign inside of it is white, yellow or red, for the tiers 1 to 5, 6 to 10 and 11 to 16.
+run before have a golden ring. The sign inside of it is white, yellow or red, for the tiers 1 to 5, 6 to 10 and 11 to
+16.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import io
 from collections.abc import Sequence
 from typing import NamedTuple
 
+from companion.exchange import ALIKE, alike, scan
 from companion.panels import HEIGHT, Point
 from PIL import Image
 
@@ -41,12 +43,35 @@ LEAST_CONTRAST = 0.3
 # The part of a map's width that is compared: the corners belong to the cell.
 MAP_SHARE = 0.88
 
+# The small window is also found by the word on its button. So far above that stand the name of the place and the square
+# for the map, and so far around them everything is that has to be read again to see what has become of it. In heights
+# of the window, as all that follows.
+ACTIVATE, NAME_ABOVE, SLOT_ABOVE = "ACTIVATE", 0.263, 0.154
+NAME_REACH, WINDOW = (0.1, 0.025), (-0.2, -0.31, 0.2, 0.05)
+# The Atlas is looked through from here to there.
+ATLAS_TOP, ATLAS_BOTTOM = 0.1, 0.85
+# Its title stands in the middle of the window, so far to both sides of that, and from here to there.
+TITLE, TITLE_REACH, TITLE_TOP, TITLE_BOTTOM = "ATLAS", 0.1, 0.03, 0.12
+# The button is dark red while it can be pressed, and grey otherwise. So many of its pixels are red then: 0.33 in the
+# real game, and 0.61 with the pointer on it.
+BUTTON_SIZE, LEAST_RED, RED_SHARE = (0.041, 0.015), 60, 0.1
+
 
 class Node(NamedTuple):
     # From 0 to 1 across the window and down it.
     at: Point
     # Of the sign in the ring. Empty for a node with something else in it.
     colour: str
+
+
+class Window(NamedTuple):
+    """The small window of a place on the Atlas."""
+
+    # What the place is called, where the map goes, the button, and whether that can be pressed.
+    name: str
+    slot: Point
+    button: Point
+    lit: bool
 
 
 def read(jpeg: bytes) -> list[Node] | None:
@@ -79,6 +104,58 @@ def read(jpeg: bytes) -> list[Node] | None:
         Node((x / width, y / HEIGHT), _colour(pixels, x, y, best * 0.42))
         for x, y in found
     ]
+
+
+def is_open(image: Image.Image) -> bool:
+    """Whether the Atlas is open, by its title."""
+    middle, high = image.width / 2, image.height
+    box = (
+        middle - TITLE_REACH * high,
+        TITLE_TOP * high,
+        middle + TITLE_REACH * high,
+        TITLE_BOTTOM * high,
+    )
+    return any(alike(word.text, TITLE) >= ALIKE for word in scan(image, box, high))
+
+
+def window(image: Image.Image, near: Window | None = None) -> Window | None:
+    """The small window of a place. None if it is not open. `near` is how it was a moment ago, and it is only looked for
+    there then."""
+    wide, high = image.size
+    box = 0, ATLAS_TOP * high, wide, ATLAS_BOTTOM * high
+    if near:
+        x, y = near.button[0] * wide, near.button[1] * high
+        left, top, right, bottom = (side * high for side in WINDOW)
+        box = x + left, y + top, x + right, y + bottom
+    words = scan(image, box, high)
+    found = max(words, key=lambda word: alike(word.text, ACTIVATE), default=None)
+    if found is None or alike(found.text, ACTIVATE) < ALIKE:
+        return None
+    x, y = found.centre
+    across, down = (reach * high for reach in NAME_REACH)
+    names = [
+        word
+        for word in words
+        if abs(word.centre[0] - x) < across
+        and abs(word.centre[1] - (y - NAME_ABOVE * high)) < down
+    ]
+    names.sort(key=lambda word: word.left)
+    return Window(
+        " ".join(word.text.strip() for word in names),
+        (x / wide, y / high - SLOT_ABOVE),
+        (x / wide, y / high),
+        _lit(image, x, y),
+    )
+
+
+def _lit(image: Image.Image, x: float, y: float) -> bool:
+    """Whether the button in the middle of this place can be pressed."""
+    import numpy as np
+
+    across, down = (half * image.height for half in BUTTON_SIZE)
+    box = [round(side) for side in (x - across, y - down, x + across, y + down)]
+    red, _, blue = np.moveaxis(np.asarray(image.crop(box), dtype=np.float32), 2, 0)
+    return float(((red > LEAST_RED) & (red > 2 * blue)).mean()) > RED_SHARE
 
 
 def _pixels(jpeg: bytes):

@@ -322,6 +322,17 @@ class Hands:
             lambda: Image.open(io.BytesIO(picture.jpeg)).convert("RGB")
         )
 
+    async def glance(self) -> Image.Image:
+        """The window as it is now, for whoever looks many times a second. It is not kept in `jpeg`."""
+        self.check()
+        try:
+            seen = await asyncio.to_thread(self.desktop.view, self.process)
+        except Exception as error:
+            # The game shows nothing while it loads.
+            raise Away("截不到游戏画面，我先停下来。") from error
+        self.frame, self.pointer = seen.frame, seen.pointer
+        return seen.image
+
     def on_screen(self, at: Point) -> Point:
         if not all(0 < share < 1 for share in at):
             raise Trouble("要点的地方不在游戏窗口里，我先停下来。")

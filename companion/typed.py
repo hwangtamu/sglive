@@ -181,9 +181,7 @@ async def run(settings: Settings, wishes: Sequence[str] = ()) -> None:
         finally:
             listener.stop()
             speaker.stop()
-            if companion.question is not None:
-                companion.question.cancel()
-                await asyncio.gather(companion.question, return_exceptions=True)
+            await companion.end()
             if overlay is not None:
                 await asyncio.to_thread(overlay.close)
             journal.close()

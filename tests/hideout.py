@@ -479,8 +479,7 @@ class Hideout:
                 pen.rectangle((x - 44, y - 12, x + 44, y + 12), "#584018")
                 write(x, y, name, 15, WHITE if name == self.page else GOLD)
             self.draw_column(pen, write)
-            for index, item in enumerate(self.pages[self.page]):
-                self.draw_item(pen, 45 + 47 * (index // 12), 190 + 47 * (index % 12))
+            self.draw_page(image, write)
             write(110, 839, "Highlight Items", 14)
             pen.rectangle(SEARCH, "#30302c")
             text = self.draft if self.focus == "search" else self.searched
@@ -512,15 +511,10 @@ class Hideout:
                 (640, 820, "DISMISS"),
             ):
                 write(x, y, text, 15)
+        self.draw_more(image, words, write)
         if self.bag_open:
             self.draw_bag(pen, write)
-        index = self.cell() if self.bag_open else None
-        if index in self.bag:
-            told = self.bag[index].told
-            x, y = min(self.pointer[0], WIDTH - 230), self.pointer[1] - 50
-            pen.rectangle((x - 225, y - 26 * len(told), x + 225, y + 14), "black", GOLD)
-            for line, text in enumerate(reversed(told)):
-                write(x, y - 26 * line, text, 17)
+        self.explain(image, words, write)
         pen.rectangle((0, 0, WIDTH, BAR), "#d8d8d8")
         write(WIDTH / 2, BAR / 2, "Path of Exile", 13, "#202020")
         if cursor:
@@ -529,6 +523,28 @@ class Hideout:
         output = io.BytesIO()
         image.save(output, "JPEG", quality=92)
         return output.getvalue(), words
+
+    def draw_page(self, image: Image.Image, write) -> None:
+        """What lies in the page of the stash that is open."""
+        pen = ImageDraw.Draw(image)
+        for index in range(len(self.pages[self.page])):
+            self.draw_item(pen, 45 + 47 * (index // 12), 190 + 47 * (index % 12))
+
+    def draw_more(self, image: Image.Image, words: list[Word], write) -> None:
+        """What else is open. `words` are those that were written so far."""
+
+    def explain(self, image: Image.Image, words: list[Word], write) -> None:
+        """What the game says about the item below the pointer."""
+        index = self.cell() if self.bag_open else None
+        if index not in self.bag:
+            return
+        told = self.bag[index].told
+        x, y = min(self.pointer[0], WIDTH - 230), self.pointer[1] - 50
+        ImageDraw.Draw(image).rectangle(
+            (x - 225, y - 26 * len(told), x + 225, y + 14), "black", GOLD
+        )
+        for line, text in enumerate(reversed(told)):
+            write(x, y - 26 * line, text, 17)
 
     def draw_column(self, pen: ImageDraw.ImageDraw, write) -> None:
         """A frame, a dark strip with an arrow beside the page that is open, and a row for each page with an icon."""

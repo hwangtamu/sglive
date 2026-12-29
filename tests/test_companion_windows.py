@@ -248,6 +248,8 @@ class World(SimpleNamespace):
             finally:
                 running.cancel()
                 await asyncio.gather(running, return_exceptions=True)
+            # Nothing goes on after the end.
+            assert asyncio.all_tasks() == {asyncio.current_task()}
 
         asyncio.run(run())
 
@@ -351,6 +353,20 @@ def test_a_tap_stops_what_is_being_done(world: World) -> None:
         assert not world.box.open and "停下来了" in world.box.shown[-1]
         await world.tap()
         assert world.box.open and not world.desk.done
+
+    world.play(evening)
+
+
+def test_picking_up_goes_on_until_the_end(world: World) -> None:
+    async def evening() -> None:
+        world.box.typed("自动拾取")
+        await world.until(
+            lambda: any("自动拾取开了" in text for text in world.box.shown), "the start"
+        )
+        # The player is at home.
+        assert "进了地图才开始捡" in "".join(world.box.shown)
+        await asyncio.sleep(0.2)
+        assert not world.desk.done and not world.asked
 
     world.play(evening)
 

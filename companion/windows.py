@@ -41,6 +41,11 @@ EXCLUSIVE_GAME, ALREADY_THERE = 3, 183
 SELECTS, WITH_MORE, CONSOLE_INPUT = 0x40, 0x80, -10
 RESTORE = 9
 ALT, KEY_IS_UP = 0x12, 0x2
+# The buttons of the mouse, and the keys that somebody who plays holds down: Shift, Ctrl, the space bar, the numbers and
+# the letters.
+PLAYED = 1, 2, 4, 5, 6, 0x10, 0x11, 0x20, *range(0x30, 0x3A), *range(0x41, 0x5B)
+# The number of the folder for documents, and how long its name can be.
+DOCUMENTS, LONGEST_PATH = 5, 260
 # The display and the computer stay awake, from now on until this is taken back.
 AWAKE, FROM_NOW_ON = 0x1 | 0x2, 0x80000000
 
@@ -137,6 +142,14 @@ class Picture(NamedTuple):
     frame: Frame
 
 
+class View(NamedTuple):
+    """The same for whoever only looks for something in it, and does not keep it."""
+
+    image: Image.Image
+    pointer: tuple[float, float]
+    frame: Frame
+
+
 def missing_permissions(key: Key) -> list[str]:
     """Windows asks for none."""
     return []
@@ -190,6 +203,20 @@ class KeyListener:
     def stop(self) -> None:
         self.stopped.set()
         self.thread.join(timeout=2)
+
+
+def pressing() -> bool:
+    """Whether the player holds a button of the mouse or a key of the game, or has pressed one since this was asked
+    last."""
+    # Windows forgets that a key was pressed when somebody asks for it, so all of them have to be asked.
+    return any([user32.GetAsyncKeyState(key) for key in PLAYED])
+
+
+def documents() -> Path:
+    """The folder for documents, which can be anywhere, such as in OneDrive."""
+    name = ctypes.create_unicode_buffer(LONGEST_PATH)
+    shell32.SHGetFolderPathW(None, DOCUMENTS, None, 0, name)
+    return Path(name.value)
 
 
 @contextlib.contextmanager
@@ -451,6 +478,14 @@ def capture(pid: int, cursor: bool = True) -> Picture:
     output = io.BytesIO()
     image.save(output, "JPEG", quality=JPEG_QUALITY)
     return Picture(output.getvalue(), pointer, frame)
+
+
+def view(pid: int) -> View:
+    """The app's window at full resolution, without the pointer. It takes a fraction of the time of `capture`. A black
+    one is not waited for."""
+    window, frame = largest_window(pid)
+    image = _thread.submit(_grab, window, frame, 0).result(timeout=CAPTURE_SECONDS)
+    return View(image, _pointer(frame), frame)
 
 
 def corner(pid: int, share: float) -> tuple[Image.Image, tuple[float, float]]:

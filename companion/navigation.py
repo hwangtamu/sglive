@@ -20,7 +20,7 @@ from PIL import Image
 from companion import control, landmarks, places, scene
 from companion.control import Action
 from companion.journal import TOWN
-from companion.landmarks import FAUSTUS, KNOWN, STASH
+from companion.landmarks import FAUSTUS, KNOWN, MAP_DEVICE, STASH
 from companion.ocr import letters
 from companion.panels import Point
 from companion.play import Player, Stopped
@@ -28,7 +28,9 @@ from companion.play import Player, Stopped
 # What the character can walk to by the names that the game writes over them.
 WAYPOINT = "waypoint"
 NAMES = scene.WORLD_NAMES | {"仓库": STASH, "waypoint": WAYPOINT}
-SPOKEN = {STASH: KNOWN[STASH][0], FAUSTUS: KNOWN[FAUSTUS][0], WAYPOINT: "传送点"}
+SPOKEN = {name: KNOWN[name][0] for name in (STASH, FAUSTUS, MAP_DEVICE)} | {
+    WAYPOINT: "传送点"
+}
 
 # Only direct requests can spend a scroll or move the character.
 SAYS_STASH = re.compile(r"仓库|储物箱|\bstash\b", re.IGNORECASE)

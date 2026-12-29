@@ -46,7 +46,7 @@ ORBS = {
     "Blacksmith's Whetstone": ("磨刀石", "磨刀石"),
     "Armourer's Scrap": ("护甲片", "护甲片"),
     "Glassblower's Bauble": ("玻璃弹珠", "玻璃弹珠"),
-    "Scroll of Wisdom": ("知识卷轴", "知识卷轴"),
+    "Scroll of Wisdom": ("知识卷轴", "知识卷轴|智慧卷轴|鉴定卷轴"),
     "Portal Scroll": ("传送卷轴", "传送卷轴"),
 }
 # Some of them also come in pieces, which are items of their own.

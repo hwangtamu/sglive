@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from companion import app, atlas, control, guide, landmarks, looks, panels
+from companion import app, atlas, control, guide, landmarks, looks, ocr, panels
 from companion.atlas import OTHER, RED, WHITE, YELLOW, Node
 from companion.landmarks import Landmark, Match, Point
 from companion.pictures import WHOLE_SIDE
@@ -214,6 +214,8 @@ def hideout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Hideout:
     monkeypatch.setattr(looks, "FOLDER", tmp_path / "looks")
     monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.0)
+    # With the small model that reads, the program does all of this by itself.
+    monkeypatch.setattr(ocr, "ready", lambda: False)
     return hideout
 
 

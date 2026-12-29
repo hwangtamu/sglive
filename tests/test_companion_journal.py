@@ -56,6 +56,19 @@ def test_portals_and_side_areas_belong_to_one_map(log: GameLog) -> None:
     ]
 
 
+def test_the_tier_of_the_last_map(log: GameLog) -> None:
+    log.hideout()
+    assert read(log).last_tier() == 0
+    log.enter("MapWorldsStrand", 5, 60, 73, name="Strand")
+    log.hideout(30)
+    assert read(log).last_tier() == 6
+    # A campaign area is no map, and what is above the maps says nothing about them.
+    log.enter("1_1_2", 6, 60, 2, name="The Coast")
+    assert read(log).last_tier() == 6
+    log.enter("MapWorldsSanctuary", 7, 60, 85, name="Sanctuary")
+    assert read(log).last_tier() == 0
+
+
 def test_a_portal_can_lead_back_into_the_side_area(log: GameLog) -> None:
     log.enter("MapWorldsDunes", 5, name="Dunes")
     log.enter("AbyssLeague2", 6, 60, name="Abyssal Depths")

@@ -90,8 +90,8 @@ REFUSALS = "Portals are disabled here", "You can't go to this area from here"
 MOST_WORDS = 6
 
 # A description has lines that are centred below each other so exactly, and so close. The two halves of a line can be
-# read as two, such as "MAP" and "(TIER 2)".
-SAME_CENTRE, NEXT_LINE, NEXT_WORD = 0.006, 0.05, 0.02
+# read as two, such as "MAP" and "(TIER 2)". The boxes around them can also overlap by so much.
+SAME_CENTRE, NEXT_LINE, NEXT_WORD, OVERLAP = 0.006, 0.05, 0.02, 0.015
 FEWEST_LINES = 3
 # At least one of its lines has a sign that no name has, or is as long as no name is.
 TELLING = re.compile(r"[:%+]|\d+\s*/\s*\d+|\bCLICK\b", re.IGNORECASE)
@@ -596,7 +596,7 @@ def _side_by_side(pieces: Sequence[_Piece]) -> Iterator[tuple[_Piece, _Piece]]:
             if piece.y - first.y > ROW / 2:
                 break
             one, two = sorted((first, piece), key=lambda piece: piece.left)
-            if 0 <= two.left - one.right < NEXT_WORD:
+            if -OVERLAP < two.left - one.right < NEXT_WORD:
                 yield one, two
 
 

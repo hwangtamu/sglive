@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import control, navigation, play
+from companion import control, navigation, ocr, play
 from companion.answer import Exchange
 from companion.app import Companion
 from companion.journal import Journal, Question
@@ -34,6 +34,12 @@ def game(drawn: Hideout, monkeypatch: pytest.MonkeyPatch) -> Hideout:
     """The stand-in, which tells itself what its pictures show."""
     eyes(drawn, monkeypatch)
     return drawn
+
+
+@pytest.fixture
+def by_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The program does not know how to pick something up without the model. With what reads for it, it does."""
+    monkeypatch.setattr(ocr, "ready", lambda: False)
 
 
 class Speaker:
@@ -243,6 +249,7 @@ def test_what_was_read_once_is_known_by_its_icon(game: Hideout) -> None:
     assert {cell for cell in visited if cell in game.bag} == {8, 10}
 
 
+@pytest.mark.usefixtures("by_model")
 def test_drops_are_picked_up_one_after_the_other(game: Hideout) -> None:
     """After the first one the character stands elsewhere, and all names have moved."""
     game.drops = {"DIVINE ORB": (300.0, -120.0), "CHAOS ORB": (-200.0, 150.0)}
@@ -257,6 +264,7 @@ def test_drops_are_picked_up_one_after_the_other(game: Hideout) -> None:
     assert "不见了 DIVINE ORB" in played.text(1) or "角色走动了" in played.text(1)
 
 
+@pytest.mark.usefixtures("by_model")
 def test_the_model_hears_that_a_drop_is_gone(game: Hideout) -> None:
     """Without that it does not know whether the click has only moved the character."""
     game.drops = {"DIVINE ORB": (300.0, -120.0), "RUSTED SWORD": (420.0, -200.0)}
@@ -424,6 +432,7 @@ def test_the_same_steps_are_not_repeated_for_ever(game: Hideout) -> None:
     assert game.done.count(kirac) in (3, 4)
 
 
+@pytest.mark.usefixtures("by_model")
 def test_many_drops_can_have_the_same_name(game: Hideout) -> None:
     def next_one(text: str) -> str:
         game.drops["CHAOS ORB"] = (game.place[0] + 80, game.place[1] - 60)
@@ -478,6 +487,7 @@ def test_a_wrong_number_is_noticed_by_the_name_behind_it(game: Hideout) -> None:
     assert game.done == ["STASH"]
 
 
+@pytest.mark.usefixtures("by_model")
 def test_what_is_gone_is_not_clicked(game: Hideout) -> None:
     """Somebody else was faster."""
     game.drops = {"DIVINE ORB": (300.0, -120.0)}

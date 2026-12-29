@@ -10,7 +10,7 @@ import asyncio
 import math
 import re
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from functools import partial
 
 from companion import control, exchange, landmarks, scene, trade, wishes
@@ -296,7 +296,11 @@ class Desk:
 
     async def open_stash(self) -> bool:
         """Walks to the stash and opens it, if it can be seen."""
-        async for at in self.stashes():
+
+        def named(image: Image.Image) -> Point | None:
+            return exchange.outside(image).stash
+
+        async for at in self.places(landmarks.STASH, named):
             await self.trader.hands.click(at)
             if await self.trader.until(exchange.stash_open, trade.WALK):
                 return True
@@ -310,41 +314,47 @@ class Desk:
         names = re.compile(TAB_NAMES.get(kind, CURRENCY_TABS), re.IGNORECASE)
         trader.show(f"先翻一下仓库的{kind or '通货'}页……")
         if await self.leave() and await self.reach_stash():
-            for _ in range(MOST_TABS):
-                image = await trader.hands.look()
-                found = [
-                    (tab, name[0])
-                    for tab in await asyncio.to_thread(tabs_of, image)
-                    if (name := names.search(tab.text))
-                    and not any(math.dist(tab.at, one.at) < SAME_CELL for one in seen)
-                ]
-                if not found:
-                    break
-                tab, name = found[0]
-                seen.append(tab)
-                await trader.hands.click(tab.within(name))
-                # The game explains the tab below the pointer, and that covers others.
-                trader.hands.move(trade.ASIDE)
+            while len(seen) < MOST_TABS and await self.turn_to(names, seen):
                 await asyncio.sleep(LOADS)
         self.note(f"仓库里翻过的页：{[tab.text for tab in seen]}")
         await trader.open()
         return [tab.text for tab in seen]
 
-    async def stashes(self) -> AsyncIterator[Point]:
-        """Where the stash is, found in one way after the other."""
+    async def turn_to(self, names: re.Pattern[str], seen: list[Thing]) -> bool:
+        """Opens the next tab of the open stash that has such a name, and adds it to those that were `seen`. False if
+        there is none left."""
+        hands = self.trader.hands
+        image = await hands.look()
+        found = [
+            (tab, name[0])
+            for tab in await asyncio.to_thread(tabs_of, image)
+            if (name := names.search(tab.text))
+            and not any(math.dist(tab.at, one.at) < SAME_CELL for one in seen)
+        ]
+        if not found:
+            return False
+        tab, name = found[0]
+        seen.append(tab)
+        await hands.click(tab.within(name))
+        # The game explains the tab below the pointer, and that covers others.
+        hands.move(trade.ASIDE)
+        return True
 
-        def named(image: Image.Image) -> Point | None:
-            return exchange.outside(image).stash
-
+    async def places(
+        self, name: str, named: Callable[[Image.Image], Point | None]
+    ) -> AsyncIterator[Point]:
+        """Where something in the hideout or in a town is, found in one way after the other: by the name that stands
+        over it, by that name while the key for all names is held, and by what the player has taught.
+        """
         trader = self.trader
         if trader.walk_to and trader.in_the_wild():
             return
         for look in (partial(trader.until, seconds=trade.NAMES_SHOWN), trader.labelled):
             if at := await look(named):
-                self.note(f"仓库的名字：{at}")
+                self.note(f"{landmarks.KNOWN[name][0]}的名字：{at}")
                 yield at
         for match in await asyncio.to_thread(landmarks.match_all, trader.hands.jpeg):
-            if match.landmark.name == landmarks.STASH:
+            if match.landmark.name == name:
                 yield match.at
 
     async def put_away(self) -> bool:

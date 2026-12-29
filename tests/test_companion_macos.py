@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import io
 import os
 import sys
 import threading
@@ -15,6 +16,7 @@ import companion
 import pytest
 from companion.keys import KEYS
 from gateway.config import Settings
+from PIL import Image
 
 GAME, OTHER = 501, 77
 # As IOKit's IOLLEvent.h and Quartz number them.
@@ -42,6 +44,8 @@ class FakeQuartz(types.ModuleType):
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode = "common", "default"
     kCGWindowListOptionOnScreenOnly, kCGWindowListExcludeDesktopElements = 1, 16
     kCGNullWindowID = 0
+    kCGEventSourceStateCombinedSessionState = "session"
+    kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter = 0, 1, 2
     kCGImageDestinationLossyCompressionQuality = "quality"
 
     def __init__(self) -> None:
@@ -52,6 +56,8 @@ class FakeQuartz(types.ModuleType):
         self.asked: list[str] = []
         self.windows: list[dict] = []
         self.pointer = (0.0, 0.0)
+        # What the player holds down: "button 0" or "key 13".
+        self.held: set[str] = set()
         self.stopped = threading.Event()
 
     def CGPreflightListenEventAccess(self) -> bool:
@@ -112,6 +118,14 @@ class FakeQuartz(types.ModuleType):
     def CGEventGetFlags(self, event) -> int:
         return event.flags
 
+    def CGEventSourceButtonState(self, state, button) -> bool:
+        assert state == "session"
+        return f"button {button}" in self.held
+
+    def CGEventSourceKeyState(self, state, key) -> bool:
+        assert state == "session"
+        return f"key {key}" in self.held
+
     def CGEventCreate(self, source):
         return Struct(location=self.pointer)
 
@@ -144,6 +158,7 @@ class FakeScreenCapture(types.ModuleType):
     def __init__(self) -> None:
         super().__init__("ScreenCaptureKit")
         self.windows: list[int] = []
+        self.image = b"jpeg"
         self.error: str | None = None
         self.shots: list[tuple[int, dict]] = []
         outer = self
@@ -187,7 +202,7 @@ class FakeScreenCapture(types.ModuleType):
                 content, config, done
             ) -> None:
                 outer.shots.append((content.window, dict(vars(config))))
-                image = None if outer.error else b"jpeg"
+                image = None if outer.error else outer.image
                 threading.Thread(target=done, args=(image, outer.error)).start()
 
         self.SCShareableContent, self.SCContentFilter = (
@@ -371,6 +386,41 @@ def test_a_picture_that_fails_says_why(mac: Struct, trouble: str) -> None:
         RuntimeError, match="declined" if trouble == "refused" else "找不到游戏窗口"
     ):
         mac.macos.capture(GAME)
+
+
+def test_a_view_is_a_picture_to_look_at(mac: Struct) -> None:
+    output = io.BytesIO()
+    Image.new("RGB", (8, 6), "white").save(output, "JPEG")
+    mac.capture.windows, mac.capture.image = [3], output.getvalue()
+    mac.quartz.windows = [window(GAME, 3, 100, 50, 400, 300)]
+    mac.quartz.pointer = (200, 125)
+    seen = mac.macos.view(GAME)
+    assert seen.image.size == (8, 6) and seen.image.getpixel((4, 3)) == (255,) * 3
+    assert seen.pointer == (0.25, 0.25) and seen.frame == (100, 50, 400, 300)
+    [(_, config)] = mac.capture.shots
+    assert not config["ShowsCursor"]
+
+
+@pytest.mark.parametrize(
+    "held, busy",
+    [
+        ("", False),
+        ("button 0", True),
+        ("button 1", True),
+        # W, 1, the space bar, Shift and Ctrl.
+        ("key 13", True),
+        ("key 18", True),
+        ("key 49", True),
+        ("key 56", True),
+        ("key 59", True),
+        # Option, which the companion can listen to, and the Caps Lock key that can stay on.
+        ("key 61", False),
+        ("key 57", False),
+    ],
+)
+def test_the_players_hands(mac: Struct, held: str, busy: bool) -> None:
+    mac.quartz.held = {held}
+    assert mac.macos.pressing() == busy
 
 
 def test_the_app_in_front_is_named(mac: Struct) -> None:

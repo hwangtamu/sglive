@@ -25,6 +25,9 @@ from PIL import Image
 
 CAPTURE_SECONDS = 3
 JPEG_QUALITY = 0.92
+# The keys that somebody who plays holds down: the letters, the numbers and the space bar have the first numbers, and
+# these are Shift and Ctrl.
+PLAYED = *range(50), 56, 60, 59, 62
 
 Frame = tuple[float, float, float, float]
 
@@ -34,6 +37,14 @@ class Picture(NamedTuple):
     # Where the pointer is in the window, from 0 to 1.
     pointer: tuple[float, float]
     # The window's left, top, width and height on the desktop.
+    frame: Frame
+
+
+class View(NamedTuple):
+    """The same for whoever only looks for something in it, and does not keep it."""
+
+    image: Image.Image
+    pointer: tuple[float, float]
     frame: Frame
 
 
@@ -136,6 +147,15 @@ class KeyListener:
         Q.CFMachPortInvalidate(self.tap)
         Q.CFRunLoopStop(self.loop)
         self.thread.join(timeout=2)
+
+
+def pressing() -> bool:
+    """Whether the player holds a button of the mouse or a key of the game."""
+    source = Q.kCGEventSourceStateCombinedSessionState
+    buttons = Q.kCGMouseButtonLeft, Q.kCGMouseButtonRight, Q.kCGMouseButtonCenter
+    return any(Q.CGEventSourceButtonState(source, button) for button in buttons) or any(
+        Q.CGEventSourceKeyState(source, key) for key in PLAYED
+    )
 
 
 @contextlib.contextmanager
@@ -241,6 +261,13 @@ def capture(pid: int, cursor: bool = True) -> Picture:
             raise RuntimeError("截图失败：不能编码")
         pointer = (x - left) / width, (y - top) / height
         return Picture(bytes(output), pointer, frame)
+
+
+def view(pid: int) -> View:
+    """The app's window at full resolution, without the pointer."""
+    picture = capture(pid, False)
+    with Image.open(io.BytesIO(picture.jpeg)) as image:
+        return View(image.convert("RGB"), picture.pointer, picture.frame)
 
 
 def corner(pid: int, share: float) -> tuple[Image.Image, tuple[float, float]]:
