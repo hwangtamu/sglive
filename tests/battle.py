@@ -13,11 +13,22 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 
 import numpy as np
+
 from companion import places
-from companion.clearing import ABOVE, OWN_BAR, SIGN_SIZES, SLOT_DOWN, SLOT_HALF, SLOTS
+from companion.chart import MIDDLE
+from companion.clearing import (
+    ABOVE,
+    BAG_SHIFT,
+    OWN_BAR,
+    SIGN_SIZES,
+    SLOT_DOWN,
+    SLOT_HALF,
+    SLOTS,
+)
+from companion.ocr import Word
 from PIL import Image, ImageDraw
-from tests.hideout import FRAME, HEIGHT, WIDTH
-from tests.wilds import UNIT, Land, Place, Wilds
+from tests.hideout import FRAME, HEIGHT, WIDTH, Item
+from tests.wilds import UNIT, Land, Place, Wilds, _crystals
 
 WIDE = WIDTH / HEIGHT
 RED, GREEN, SHIELD = (165, 32, 28), (70, 162, 87), (153, 205, 187)
@@ -35,6 +46,17 @@ class Monster(SimpleNamespace):
         self.__dict__.update(more)
 
 
+class Prisoner(SimpleNamespace):
+    """A monster that essences hold. It takes three clicks, and then it fights with those around it."""
+
+    def __init__(self, at: Place, *names: str, **more) -> None:
+        super().__init__(at=at, names=list(names), clicks=0, corrupted=False)
+        # What a remnant does: it adds these names, or it lets the monster out.
+        self.becomes: list[str] | None = None
+        self.life, self.bite = 1.0, 0.0
+        self.__dict__.update(more)
+
+
 class Battle(Wilds):
     def __init__(
         self, lands: Mapping[str, Land], area: str, *monsters: Monster
@@ -48,6 +70,14 @@ class Battle(Wilds):
         # Whether the right button is held, when it has hit at last, and the shield of the character.
         self.right, self.hit, self.shield, self.bitten = False, -math.inf, 1.0, 0.0
         self.lowest = 1.0
+        self.prisoners: list[Prisoner] = []
+        # Whether a remnant is on the pointer, and what has become of those that were used.
+        self.using, self.remnants_used = False, 0
+        # Whether something that the game says about what is below the pointer covers the small map, until the pointer
+        # is somewhere else, and how often Tab was pressed.
+        self.covered, self.tabs_pressed = False, 0
+        # How many more times nothing can be read of what the game says, after the first click on a monster.
+        self.unreadable = 0
         super().__init__(lands, area)
         self.follow(self.place)
         self.picture = np.random.default_rng(3).integers(0, 255, (12, 12, 3), np.uint8)
@@ -103,10 +133,57 @@ class Battle(Wilds):
         super().CGEventPost(tap, event)
         if event["kind"] == "RightMouseDown":
             self.right, self.goal, self.stopped = True, None, self.clock()
+        elif event["kind"] == "LeftMouseDown":
+            self.leading = self.leading and self.pointed_at() is None
         elif event["kind"] == "RightMouseUp" and self.right:
             self.right = False
             if self.stopped is not None:
                 self.ahead, self.stopped = self.stopped - time.perf_counter(), None
+
+    def pointed_at(self) -> Prisoner | None:
+        """The one below the pointer."""
+        for one in self.prisoners:
+            x, y = self.foot(one.at)
+            aside = (self.pointer[0] / WIDTH - x) * WIDE, self.pointer[1] / HEIGHT - y
+            if abs(aside[0]) < 0.05 and -0.15 < aside[1] < -0.03:
+                return one
+        return None
+
+    def click(self, ctrl: bool) -> None:
+        one = self.pointed_at()
+        if one is None:
+            super().click(ctrl)
+            return
+        if self.using:
+            self.using, one.corrupted = False, True
+            self.remnants_used += 1
+            if one.becomes is None:
+                self.let_out(one)
+            else:
+                one.names = one.becomes
+            return
+        self.goal, self.arrival = None, None
+        if self.off(one.at) > 0.25 * UNIT:
+            share = 1 - 0.15 * UNIT / self.off(one.at)
+            ends = zip(self.place, one.at, strict=True)
+            self.goal = tuple(a + (b - a) * share for a, b in ends)
+        one.clicks += 1
+        if one.clicks == 3:
+            self.let_out(one)
+
+    def let_out(self, one: Prisoner) -> None:
+        self.prisoners.remove(one)
+        self.monsters.append(Monster(one.at, life=one.life, bite=one.bite))
+
+    def use(self, index: int | None) -> None:
+        item = self.bag.get(index)
+        if item is None or item.name != "Remnant of Corruption":
+            super().use(index)
+            return
+        self.using = True
+        self.bag[index] = Item(item.name, item.count - 1)
+        if item.count == 1:
+            del self.bag[index]
 
     def press(self, key: str) -> None:
         if key == "w" and not self.focus:
@@ -117,6 +194,8 @@ class Battle(Wilds):
             self.linked = (
                 self.linked or self.mana and aside[0] < 0.05 and 0 < aside[1] < 0.2
             )
+        elif key == "tab":
+            self.tabs_pressed += 1
         elif key == "q" and not self.focus:
             self.jumps += 1
             across, down = self.pointed()
@@ -124,6 +203,49 @@ class Battle(Wilds):
         super().press(key)
 
     # ---- The picture
+
+    def foot(self, at: Place) -> Place:
+        """Where somebody stands in the window. An open inventory moves everything aside."""
+        way = tuple((a - b) / UNIT for a, b in zip(at, self.place, strict=True))
+        x, y = places.window(way, WIDE)
+        return x - BAG_SHIFT / WIDE * self.bag_open, y
+
+    def said(self) -> list[str]:
+        """What the game says about the monster below the pointer."""
+        one = self.pointed_at()
+        if one is None:
+            return []
+        return [
+            "BLOOD APE",
+            "Leeches Life",
+            *(name.upper() for name in one.names),
+            "THE MONSTER IS IMPRISONED BY POWERFUL ESSENCES.",
+        ]
+
+    def read(self, image: Image.Image) -> list[Word]:
+        if self.unreadable and any(one.clicks for one in self.prisoners):
+            self.unreadable -= 1
+            return []
+        return [Word(line, 0, 0, 1, 1) for line in self.said()]
+
+    def small_map(self) -> np.ndarray:
+        if self.covered:
+            aside = abs(self.pointer[0] / WIDTH - 0.5) + abs(
+                self.pointer[1] / HEIGHT - 0.5
+            )
+            self.covered = aside > 0.05
+        picture = super().small_map()
+        if self.covered:
+            picture[:] = 12
+        if self.bag_open or self.large_map or self.clock() < self.loaded:
+            return picture
+        for one in self.prisoners:
+            x, y = (
+                a - b + c for a, b, c in zip(one.at, self.place, MIDDLE, strict=True)
+            )
+            if 60 < x < 340 and 50 < y < 330:
+                _crystals(picture, round(x), round(y))
+        return picture
 
     def head(self, at: Place) -> Place:
         """Where the bar of somebody is in the window."""
@@ -147,6 +269,10 @@ class Battle(Wilds):
             if shield:
                 pen.rectangle((x, y, x + w * shield, y + 1), fill=SHIELD)
 
+        for one in self.prisoners:
+            x, y = self.foot(one.at)
+            x, y = x * WIDTH, y * HEIGHT
+            pen.rectangle((x - 30, y - 110, x + 30, y - 10), fill=(75, 86, 150))
         for one in self.monsters:
             bar(self.head(one.at), 0.0645, max(0.03, one.left), RED)
         if self.mercenary:

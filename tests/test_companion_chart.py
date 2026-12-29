@@ -13,6 +13,7 @@ np = pytest.importorskip("numpy")
 from companion import chart  # noqa: E402
 from companion.chart import (  # noqa: E402
     CELL,
+    ESSENCE,
     EXIT,
     HELD,
     MIDDLE,
@@ -23,7 +24,16 @@ from companion.chart import (  # noqa: E402
     Chart,
     Marks,
 )
-from tests.wilds import BORDER, HIDEOUT, RIM, WALL, Land, Wilds, _paint  # noqa: E402
+from tests.wilds import (
+    BORDER,
+    HIDEOUT,
+    RIM,
+    WALL,
+    Land,
+    Wilds,
+    _crystals,
+    _paint,
+)  # noqa: E402
 
 PLAN = """
 E.......   ....
@@ -247,7 +257,20 @@ def test_signs_are_known_by_their_colours(game: Wilds) -> None:
     assert near(marks.signs[WAYPOINT][0], truth("WAYPOINT")) < 3
     assert near(marks.signs[PORTAL][0], truth(HIDEOUT)) < 3
     assert near(marks.signs[EXIT][0], truth("LIONEYE'S WATCH")) < 3
-    assert [len(places) for places in marks.signs.values()] == [1, 1, 1]
+    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("ground", [(8.0, 12.0, 30.0), (60.0, 50.0, 40.0)])
+def test_the_sign_of_a_monster_that_essences_hold(game: Wilds, ground) -> None:
+    game.ground = ground
+    picture = chart.square(game.corner(0, 0.27)[0]).copy()
+    _crystals(picture, 160, 230)
+    _crystals(picture, round(MIDDLE[0]) - chart.HELD, 200)
+    marks = chart.read(picture)
+    assert near(marks.signs[ESSENCE][0], (160, 230)) < 2
+    # That one is farther away.
+    assert near(marks.far[ESSENCE][0], (MIDDLE[0] - chart.HELD, 200)) < 2
+    assert len(marks.signs[ESSENCE]) == len(marks.far[ESSENCE]) == 1
 
 
 def test_letters_that_shine_through_are_no_signs(game: Wilds) -> None:

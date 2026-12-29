@@ -12,6 +12,7 @@ numbers for as long as the chart is used.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import math
 from dataclasses import dataclass
@@ -71,11 +72,23 @@ LINED, SURELY_LINED = 400, 1000
 
 # The signs. An orange one has nearly no white in it. The ring of a waypoint is lilac and that of a portal light blue:
 # it has so much more green in it than red at least.
-EXIT, WAYPOINT, PORTAL = "exit", "waypoint", "portal"
+EXIT, WAYPOINT, PORTAL, ESSENCE = "exit", "waypoint", "portal", "essence"
 MOST_WHITE, GREENISH = 20, 22
 # Those of waypoints and portals are ovals, of about half this width and height. So light they are, so much lighter than
 # what is around them, and on so many sides of 24 at least.
 OVAL, OVAL_LIGHT, LIGHTER, SIDES = (9.0, 6.3), 105, 45, 20
+
+# A monster that essences hold has five cyan crystals for a sign. These are the upper and the lower end of each, in a
+# picture of this size, and how wide they are. So well it fits, and so much more green and blue than red there is in it.
+# On 900 pictures of the game nothing else came to more than 0.55.
+CRYSTALS = (
+    (5.5, 7.0, 3.3, 19.0),
+    (7.5, 11.0, 6.5, 17.0),
+    (10.2, 2.8, 10.0, 19.5),
+    (12.4, 11.5, 12.5, 15.0),
+    (14.0, 7.0, 17.1, 18.0),
+)
+CRYSTALS_SIZE, CRYSTAL, CRYSTALS_FIT, CYAN = (20, 22), 1.3, 0.57, 35
 
 # How far from where it should be the map can have moved since the last look, and how much of its lines has to be where
 # it was then, compared with how much it usually is. Only if that is not so close by, it is looked for farther away.
@@ -99,7 +112,7 @@ WELL_KNOWN = 1.4
 # would follow the last few looks, and each of these is off by a part of a pixel. After a round trip that was 12 pixels.
 SUREST = 3.0
 # An orange sign cannot be anything else. One in white has to be seen twice.
-FIRST = {EXIT: SURER, WAYPOINT: 0.35, PORTAL: 0.35}
+FIRST = {EXIT: SURER, WAYPOINT: 0.35, PORTAL: 0.35, ESSENCE: 0.35}
 # The world shines through the map and moves many times as fast. So a look tells something new after this many pixels.
 MOVED = 1.5
 # Two signs that are closer together than this are the same one, in UNITs. At the edge it is so many pixels. There a
@@ -259,6 +272,11 @@ def read(square: np.ndarray) -> Marks:
     x, y = map(round, MIDDLE)
     hidden[y - 8 : y + 9, x - 8 : x + 9] = 1
     hidden[outside] = 1
+    held = [at for at in _crystals(bluer) if not outside[round(at[1]), round(at[0])]]
+    for at in held:
+        (wide, high), (left, top) = CRYSTALS_SIZE, map(round, at)
+        across = slice(left - wide // 2, left + wide // 2 + 1)
+        hidden[top - high // 2 : top + high // 2 + 1, across] = 1
     lines, pieces = lines | pink, pieces | pink
     # Along a bridge the line is lilac and pink by turns. Each of these pieces is short, but not all of them together.
     bridge = _long(mark & (green > YELLOW * red), SHORTEST_BRIDGE)
@@ -300,11 +318,9 @@ def read(square: np.ndarray) -> Marks:
                 ring = np.median((green - red)[box][white[box]])
                 kind = PORTAL if ring > GREENISH else WAYPOINT
             if kind:
-                inside = (
-                    LEFT + EDGE < at[0] < RIGHT - EDGE
-                    and TOP + EDGE < at[1] < BOTTOM - EDGE
-                )
-                (signs if inside else far)[kind].append(at)
+                (signs if _inside(at) else far)[kind].append(at)
+    for at in held:
+        (signs if _inside(at) else far)[ESSENCE].append(at)
     near = cv2.dilate(walls | rim, around)
     # The frame, a name or a sign can leave such a short piece of a line that it does not count as one.
     faint = ridges & (near == 0) | (pieces & ~beside)
@@ -334,6 +350,7 @@ def picture(chart: Chart) -> Image.Image:
         EXIT: (255, 110, 0),
         WAYPOINT: (190, 190, 255),
         PORTAL: (90, 90, 255),
+        ESSENCE: (0, 230, 230),
     }.items():
         for sign in chart.hinted(kind):
             at = round(sign.at[0] - corner[0]), round(sign.at[1] - corner[1])
@@ -354,8 +371,47 @@ def picture(chart: Chart) -> Image.Image:
     return Image.fromarray(show)
 
 
+def _inside(at: Place) -> bool:
+    """Whether a sign stands where its thing is, and not at the edge."""
+    x, y = at
+    return LEFT + EDGE < x < RIGHT - EDGE and TOP + EDGE < y < BOTTOM - EDGE
+
+
+@functools.cache
+def _crystals_shape() -> np.ndarray:
+    import cv2
+
+    fine, (wide, high) = 8, CRYSTALS_SIZE
+    shape = np.zeros((high * fine, wide * fine), np.uint8)
+    for x, y, end, bottom in CRYSTALS:
+        ends = (round(x * fine), round(y * fine)), (
+            round(end * fine),
+            round(bottom * fine),
+        )
+        cv2.line(shape, *ends, 255, round(CRYSTAL * fine), cv2.LINE_AA)
+    small = cv2.resize(shape, CRYSTALS_SIZE, interpolation=cv2.INTER_AREA)
+    return small.astype(np.float32)
+
+
+def _crystals(bluer: np.ndarray) -> list[Place]:
+    """The middles of the signs of monsters that essences hold."""
+    import cv2
+
+    fits = cv2.matchTemplate(bluer, _crystals_shape(), cv2.TM_CCOEFF_NORMED)
+    (wide, high), found = CRYSTALS_SIZE, []
+    while True:
+        _, best, _, (x, y) = cv2.minMaxLoc(fits)
+        if not best >= CRYSTALS_FIT:
+            return found
+        fits[
+            max(0, y - high // 2) : y + high // 2, max(0, x - wide // 2) : x + wide // 2
+        ] = -1
+        if np.percentile(bluer[y : y + high, x : x + wide], 90) > CYAN:
+            found.append((x + wide / 2, y + high / 2))
+
+
 def _no_signs() -> dict[str, list]:
-    return {EXIT: [], WAYPOINT: [], PORTAL: []}
+    return {EXIT: [], WAYPOINT: [], PORTAL: [], ESSENCE: []}
 
 
 def _blobs(mask: np.ndarray, wide: tuple[int, int], high: tuple[int, int], least: int):

@@ -17,11 +17,14 @@ import re
 from collections.abc import Coroutine
 from typing import NamedTuple
 
-from companion import bars, control, loot, places
+
+from companion import bars, control, essences, loot, ocr, places, scene
 from companion.bars import Bar
-from companion.chart import UNIT, Goal, Place, Ways
+from companion.chart import ESSENCE, MIDDLE, UNIT, Goal, Place, Sign, Ways
+from companion.essences import REMNANT, Essence
 from companion.journal import MAP
-from companion.play import Stopped
+from companion.ocr import letters
+from companion.play import Action, Stopped
 from companion.trade import Hands, Trouble
 from companion.wander import (
     HIGHEST,
@@ -77,16 +80,50 @@ DASHES, FREE_AHEAD, COMPANY = 3.5, 0.29, 0.6
 # How often it is looked for things on the ground, how far away they may be, and how often the same thing is tried.
 LOOTS, LOOT_REACH, MOST_TRIES = 2.5, 0.8, 2
 
+# So close the character goes to a monster that essences hold, or rather to a place a little above it. What the game
+# says about it stands over its head, and from farther below a long list does not fit into the window. Six essences and
+# the purple one, which comes first, was cut off. If it does not get there for so long, it can be done from farther
+# away, and after that it gives up. Before it begins it waits until its shield is back, but no longer than this.
+HELD_ABOVE, BESIDE_HELD, HELD_REACH = 0.12, 0.22, 0.27
+HELD_LONG, HELD_FAR, HELD_WAY, RESTS = 10.0, 0.45, 45.0, 10.0
+# Where the monster is, seen from the middle of its sign on the ground, in heights of the window. What the game says
+# about it stands above it, no farther than so much to both sides.
+ON_HELD = (
+    (0, -0.06),
+    (0, 0),
+    (0, -0.12),
+    (0.05, -0.05),
+    (-0.05, -0.05),
+    (0, -0.18),
+    (0.1, -0.06),
+    (-0.1, -0.06),
+    (0, 0.05),
+)
+SAID_ASIDE = 0.45
+# The pale blue of those monsters, as hue, saturation and value, and how far around a place it is looked for.
+PALE, PALE_HALF = ((112, 70, 105), (125, 165, 255)), 0.02
+# The third click sets it free, but a click can miss. How long the game takes for one, and how long the fight with it
+# may show no change, for so long after that. Each essence makes it tougher.
+MOST_CLICKS, CLICKED, TOUGH, TOUGH_FOR = 10, 0.3, 20.0, 90.0
+# So far to the left the character stands while the inventory is open.
+BAG_SHIFT = 0.311
+# It takes at most so long until the character stands still.
+STANDS = 1.5
+
 LEFT_OVER = re.compile(r"(more than )?(\d+) monsters? remain", re.IGNORECASE)
 NOBODY = "没看到佣兵，W 没有人可以链接，我先停下来。"
 NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣兵在不在，处理好再叫我。"
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
-SET_OUT = "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金。先别动鼠标，轻按一下键我就停。"
+SET_OUT = (
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，精华怪也放出来打。{remnants}"
+    "先别动鼠标，轻按一下键我就停。"
+)
+USES_REMNANTS = "碰到带紫精华的，背包里有腐化宝珠（Remnant of Corruption）就用一颗。"
 NOT_HERE = "先进到地图里再说“清图”，我只在异界地图里打。"
 
 
-async def clear(guide: Wanderer) -> str:
+async def clear(guide: Wanderer, remnants: bool = True) -> str:
     """Clears the map that the character is in. Gives what the player is told then."""
     p = guide.p
     if not MAP.match(guide.area):
@@ -95,8 +132,8 @@ async def clear(guide: Wanderer) -> str:
     p.in_front()
     p.view = await p.look()
     await guide.clear()
-    p.companion.begin_trade(SET_OUT)
-    begin, work = clock(), Clearing(guide)
+    p.companion.begin_trade(SET_OUT.format(remnants=USES_REMNANTS * remnants))
+    begin, work = clock(), Clearing(guide, remnants=remnants)
     try:
         await work.go()
     except Explored:
@@ -104,7 +141,16 @@ async def clear(guide: Wanderer) -> str:
     p.changed = True
     minutes = max(1, round((clock() - begin) / 60))
     left = await work.remaining()
-    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{left}"
+    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.freed()}{left}"
+
+
+def is_remnant(name: str) -> bool:
+    return letters(name).startswith(letters(REMNANT))
+
+
+def over(sign: Sign) -> Place:
+    """The place that the character goes to, to free the monster with this sign."""
+    return sign.at[0], sign.at[1] - HELD_ABOVE * UNIT
 
 
 class Clearing(Walk):
@@ -112,7 +158,9 @@ class Clearing(Walk):
 
     longest = 2 * LONGEST
 
-    def __init__(self, guide: Wanderer, skills: Skills = Skills()) -> None:
+    def __init__(
+        self, guide: Wanderer, skills: Skills = Skills(), remnants: bool = True
+    ) -> None:
         # No sign on the small map ends this walk.
         super().__init__(guide, ())
         self.skills = skills
@@ -149,6 +197,21 @@ class Clearing(Walk):
         self.search: asyncio.Task[list[loot.Drop]] | None = None
         self.searched = 0.0
         self.tried: dict[str, int] = {}
+        # Whether a remnant may be used, how many were, and which monsters had purple essences when there was none.
+        self.remnants = remnants
+        self.used, self.missed = 0, 0
+        # The places of monsters that essences hold which are free by now or are left alone, and how many are free.
+        self.done_with: list[Place] = []
+        self.freed_ones = 0
+        # Which of them is next, since when the character is on its way there, and since when it waits beside it.
+        self.held: tuple[Place, float] | None = None
+        self.resting: float | None = None
+        self.not_found = 0
+        # Whether that one was clicked already, and the places of those that a remnant was used on. It works only once.
+        self.begun = False
+        self.changed: list[Place] = []
+        self.tough_until = 0.0
+        self.on_held = list(ON_HELD)
 
     # ---- What there is to do
 
@@ -169,6 +232,9 @@ class Clearing(Walk):
                 self.halt()
                 # What they have dropped lies there now.
                 self.searched = 0.0
+            return True
+        if held := self.beside_held():
+            await self.release(held)
             return True
         return await self.collect()
 
@@ -314,7 +380,8 @@ class Clearing(Walk):
         )
         if not (self.striking and same):
             self.state, self.last_change = state, now
-        return now - self.last_change > STUBBORN
+        most = TOUGH if now < self.tough_until else STUBBORN
+        return now - self.last_change > most
 
     def note_far(self) -> None:
         """Notes where the nearest monster is that is too far away to be hit."""
@@ -336,7 +403,269 @@ class Clearing(Walk):
             self.far_prey = None
         else:
             self.chasing = None
-        return super().choose(ways)
+        return self.to_held(ways) or super().choose(ways)
+
+    # ---- Monsters that essences hold
+
+    def all_held(self) -> list[Sign]:
+        """The signs of those that are still to be freed, the nearest first."""
+        signs = [
+            sign
+            for sign in self.chart.seen(ESSENCE)
+            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.done_with)
+        ]
+        return sorted(signs, key=lambda sign: math.dist(sign.at, self.chart.at))
+
+    def to_held(self, ways: Ways) -> Goal | None:
+        """The way to the nearest of them, if there is one."""
+        now = clock()
+        for sign in self.all_held():
+            goal = ways.to(over(sign), BESIDE_HELD)
+            if goal is None:
+                # Perhaps there is a way through where nobody has been.
+                continue
+            if not self.held or math.dist(self.held[0], sign.at) > BESIDE * UNIT:
+                self.held = sign.at, now
+                self.p.note("小地图上有精华怪，走过去")
+            elif now - self.held[1] > HELD_WAY:
+                self.leave_alone(sign, "走不到那只精华怪")
+                continue
+            return goal
+        return None
+
+    def beside_held(self) -> Sign | None:
+        here, long = self.chart.at, self.held and clock() - self.held[1] > HELD_LONG
+        for sign in self.all_held():
+            if math.dist(over(sign), here) < HELD_REACH * UNIT:
+                return sign
+            if long and math.dist(sign.at, here) < HELD_FAR * UNIT:
+                return sign
+        return None
+
+    def leave_alone(self, sign: Sign, why: str) -> None:
+        self.p.note(f"{why}，先不管它")
+        self.done_with.append(sign.at)
+        self.held, self.resting = None, None
+        self.not_found, self.begun = 0, False
+
+    async def release(self, sign: Sign) -> None:
+        """Reads what essences the monster has, uses a remnant on it if they are worth it, and sets it free."""
+        p, now = self.p, clock()
+        self.halt()
+        own, self.resting = self.seen.own, self.resting or now
+        weak = own and self.health(own) < STRONG
+        if (weak or self.unlinked) and now - self.resting < RESTS:
+            # Such a monster is stronger than any other here.
+            return
+        p.companion.show("精华怪……")
+        self.shown = ""
+        await self.stand()
+        if (found := await self.find_held(sign)) is None:
+            await self.look_after(sign)
+            return
+        at, names = found
+        p.note(
+            "精华怪：" + ("、".join(one.spoken for one in names) or "没读出是什么精华")
+        )
+        new = all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.changed)
+        if self.remnants and new and essences.worth_a_remnant(names):
+            await self.corrupt(sign, names)
+            await self.stand()
+            if (found := await self.find_held(sign)) is None:
+                await self.look_after(sign)
+                return
+        for _ in range(MOST_CLICKS):
+            at = found[0]
+            p.in_front()
+            self.pointed = at
+            await control.click_at(*p.on_screen(at))
+            self.begun, self.tough_until = True, clock() + TOUGH_FOR
+            await asyncio.sleep(CLICKED)
+            # The first click lets the character walk to it.
+            await self.stand()
+            if not await self.glance() or self.low > 1 or self.prey():
+                break
+            if (found := await self.find_held(sign)) is None:
+                break
+        else:
+            self.leave_alone(sign, "点了好几下，精华怪还没出来")
+            return
+        await self.look_after(sign)
+
+    async def look_after(self, sign: Sign) -> None:
+        """The monster is not found any more, or others came. Only its sign on the small map tells whether it is free.
+        If it is not, the next try begins when those around it are dead, but there are not many.
+        """
+        if await self.uncover() and not self.on_map(sign):
+            if self.begun:
+                self.set_free(sign)
+            else:
+                self.leave_alone(sign, "精华怪的图标不见了")
+            return
+        self.not_found += 1
+        if self.not_found > MOST_TRIES:
+            self.leave_alone(sign, "没找到精华怪在哪")
+
+    def on_map(self, sign: Sign) -> bool:
+        """Whether the last look at the small map shows this sign."""
+        (x, y), (left, top) = self.chart.at, MIDDLE
+        return any(
+            math.dist((x + a - left, y + b - top), sign.at) < BESIDE * UNIT
+            for a, b in self.marks.signs[ESSENCE]
+        )
+
+    def set_free(self, sign: Sign) -> None:
+        self.p.note("精华怪放出来了")
+        self.done_with.append(sign.at)
+        self.held, self.resting = None, None
+        self.not_found, self.begun = 0, False
+        self.freed_ones += 1
+        # Nothing has changed so far, because there was no fight.
+        self.last_change = clock()
+        self.tough_until = clock() + TOUGH_FOR
+
+    async def stand(self) -> None:
+        """Waits until the character stands still, so that it is clear where everything is."""
+        until = clock() + STANDS
+        while clock() < until:
+            before = self.chart.at
+            await asyncio.sleep(TICK)
+            await self.look()
+            if math.dist(before, self.chart.at) < 1:
+                break
+
+    async def find_held(
+        self, sign: Sign, shift: float = 0.0
+    ) -> tuple[scene.Point, list[Essence]] | None:
+        """Where in the window the monster with this sign is, and its essences, once the game has said so. None if there
+        is none that is held. The character can stand so much to the side."""
+        p = self.p
+        width, height = p.view.size
+        wide = width / height
+        way = tuple((a - b) / UNIT for a, b in zip(sign.at, self.chart.at, strict=True))
+        x, y = places.window(way, wide)
+        x -= shift / wide
+        spots = {aside: (x + aside[0] / wide, y + aside[1]) for aside in self.on_held}
+        image = await self.picture()
+        if image is None:
+            return None
+        pale = await asyncio.to_thread(self.pale, image, list(spots.values()))
+        # Where it was found last comes first, then where the most of its colour is.
+        first, *rest = spots
+        unnamed = None
+        rest.sort(key=lambda aside: -pale[aside])
+        for aside in (first, *rest):
+            at = spots[aside]
+            if not (0.02 < at[0] < 0.98 and 0.02 < at[1] < LOWEST):
+                continue
+            p.in_front()
+            self.pointed = at
+            control.move_pointer(*p.on_screen(at))
+            await asyncio.sleep(control.HOVER_S)
+            if (image := await self.picture()) is None:
+                return None
+            lines = await asyncio.to_thread(self.said_above, image, at)
+            if (names := essences.told(lines)) is not None:
+                if not names:
+                    # Perhaps it is one of those around it.
+                    unnamed = unnamed or (at, names)
+                    continue
+                self.on_held.remove(aside)
+                self.on_held.insert(0, aside)
+                return at, names
+        return unnamed
+
+    async def picture(self) -> Image.Image | None:
+        p = self.p
+        try:
+            return (await asyncio.to_thread(p.desktop.view, p.process)).image
+        except Exception as error:
+            p.note(f"截图出错：{error!r}")
+            return None
+
+    @staticmethod
+    def pale(
+        image: Image.Image, spots: list[scene.Point]
+    ) -> dict[tuple[float, float], float]:
+        """How much of the colour of these monsters is around each place."""
+        import cv2
+        import numpy as np
+
+        width, height = image.size
+        half, shares = round(PALE_HALF * height), {}
+        for aside, (x, y) in zip(ON_HELD, spots, strict=True):
+            left, top = round(x * width) - half, round(y * height) - half
+            part = image.convert("RGB").crop(
+                (left, top, left + 2 * half, top + 2 * half)
+            )
+            hues = cv2.cvtColor(np.asarray(part), cv2.COLOR_RGB2HSV)
+            shares[aside] = float((cv2.inRange(hues, *PALE) > 0).mean())
+        return shares
+
+    @staticmethod
+    def said_above(image: Image.Image, at: scene.Point) -> list[str]:
+        """The lines of what the game says about the monster at a place."""
+        width, height = image.size
+        x, y, aside = at[0] * width, at[1] * height, SAID_ASIDE * height
+        box = (
+            max(0, x - aside),
+            0,
+            min(width, x + aside),
+            min(height, y + 0.06 * height),
+        )
+        return [word.text for word in ocr.read(image.crop(tuple(map(round, box))))]
+
+    async def corrupt(self, sign: Sign, names: list[Essence]) -> None:
+        """Uses a remnant on the monster, if there is one in the inventory. That is open for as long."""
+        p, guide = self.p, self.guide
+        p.view = await p.look()
+        p.in_front()
+        await p.press("i")
+        if letters(guide.seen.right) != "inventory":
+            p.note("没能打开背包找腐化宝珠")
+            return
+        try:
+            cell = await guide.lies_at(is_remnant, guide.area)
+            if cell is None:
+                p.note("背包里没有腐化宝珠")
+                self.remnants, self.missed = False, self.missed + 1
+                return
+            # Nothing may be on the pointer before it is clear where the monster is by now.
+            found = await self.find_held(sign, BAG_SHIFT)
+            if found is None:
+                p.note("开着背包没找到那只精华怪，宝珠先不用")
+                return
+            p.in_front()
+            await p.press_button(Action("rclick", "", f"rclick {REMNANT}"), cell.at)
+            await asyncio.sleep(control.HOVER_S)
+            p.in_front()
+            await control.click_at(*p.on_screen(found[0]))
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            self.changed.append(sign.at)
+            self.begun, self.tough_until = True, clock() + TOUGH_FOR
+            after = await self.find_held(sign, BAG_SHIFT)
+            if after and after[1] == names:
+                p.note("用了腐化宝珠，但精华没有变，可能没点中")
+                return
+            self.used += 1
+            now = "、".join(one.spoken for one in after[1]) if after else "怪不在原处了"
+            p.note(f"用了一颗腐化宝珠：{now}")
+        finally:
+            p.in_front()
+            p.view = await p.look()
+            if letters(guide.seen.right) == "inventory":
+                await p.press("i")
+
+    def freed(self) -> str:
+        """What the player is told about these monsters at the end."""
+        said = f"放出来 {self.freed_ones} 只精华怪。" if self.freed_ones else ""
+        if self.used:
+            said += f"用了 {self.used} 颗腐化宝珠。"
+        if self.missed:
+            said += "碰到了带紫精华的，但背包里没有腐化宝珠。"
+        return said + (
+            f"还有 {left} 只精华怪走不到。" if (left := len(self.all_held())) else ""
+        )
 
     # ---- The link
 

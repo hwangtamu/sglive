@@ -549,38 +549,45 @@ class Navigator:
         await p.press("i")
         if letters(self.seen.right) != "inventory":
             raise Stopped("没能打开背包检查回城卷轴。")
+        cell = await self.lies_at(is_scroll, origin)
+        p.in_front()
+        if cell is None:
+            await p.press("i")
+            raise NoPortal("没看到回城传送门，也没在背包里认出回城卷轴。")
+        p.note("使用一张回城卷轴")
+        self.refused = scene.refusals(p.view.words)
+        await p.press_button(Action("rclick", "", "rclick Portal Scroll"), cell.at)
+        p.in_front()
+        await p.press("i")
+
+    async def lies_at(
+        self, wanted: Callable[[str], bool], origin: str
+    ) -> scene.Thing | None:
+        """The cell of the open inventory with something that has such a name, once the game has said so. The pointer is
+        on it then."""
+        p = self.p
         before, told = p.view, self.seen.told
-        # Most things are known by their icons. If one of them is a scroll it comes first, and what is something else is
-        # not looked at.
+        # Most things are known by their icons. If one of them is what is wanted it comes first, and what is something
+        # else is not looked at.
         known = await asyncio.to_thread(p.lying, self.seen)
         cells = [
             thing
             for thing in self.seen.things
             if thing.part == scene.BAG
-            and (thing.text not in known or is_scroll(known[thing.text]))
+            and (thing.text not in known or wanted(known[thing.text]))
         ]
         for cell in sorted(cells, key=lambda cell: cell.text not in known):
             told = await self.told_about(cell, origin, told)
-            if is_scroll(scene.item_name(told)) != (cell.text in known):
+            if wanted(scene.item_name(told)) != (cell.text in known):
                 # What was said about the last cell can linger, so it is read once more in isolation.
                 p.in_front()
                 await p.park()
                 told = () if self.seen.told else await self.told_about(cell, origin)
             if name := scene.item_name(told):
                 await asyncio.to_thread(p.remember, before, cell, name)
-            if not is_scroll(name):
-                continue
-            p.in_front()
-            p.note("使用一张回城卷轴")
-            self.refused = scene.refusals(p.view.words)
-            await p.press_button(Action("rclick", "", "rclick Portal Scroll"), cell.at)
-            break
-        else:
-            p.in_front()
-            await p.press("i")
-            raise NoPortal("没看到回城传送门，也没在背包里认出回城卷轴。")
-        p.in_front()
-        await p.press("i")
+            if wanted(name):
+                return cell
+        return None
 
     async def told_about(
         self, cell: scene.Thing, origin: str, last: tuple[str, ...] = ()

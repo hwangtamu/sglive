@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 import cv2
 import numpy as np
 from companion import places
+from companion.chart import CRYSTALS
 from PIL import Image
 from tests.hideout import BAR, HEIGHT, LEFT_ALT, WIDTH, Hideout, Item
 
@@ -419,6 +420,16 @@ def _ring(picture: np.ndarray, x: int, y: int) -> None:
 def _door_of_light(picture: np.ndarray, x: int, y: int) -> None:
     cv2.ellipse(picture, (x, y), (7, 8), 0, 0, 360, (40, 90, 220), -1, cv2.LINE_AA)
     cv2.ellipse(picture, (x, y), (7, 8), 0, 0, 360, (190, 225, 245), 2, cv2.LINE_AA)
+
+
+def _crystals(picture: np.ndarray, x: int, y: int) -> None:
+    """The sign of a monster that essences hold."""
+    for left, top, right, bottom in CRYSTALS:
+        ends = (x + round(left) - 10, y + round(top) - 11), (
+            x + round(right) - 10,
+            y + round(bottom) - 11,
+        )
+        cv2.line(picture, *ends, (80, 156, 185), 1, cv2.LINE_AA)
 
 
 def _arrow(picture: np.ndarray, x: int, y: int, angle: float) -> None:

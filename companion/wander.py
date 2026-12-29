@@ -185,6 +185,13 @@ FIGHTS = re.compile(
     r"(?:please )?(?:clear|farm)(?: (?:the|this|my))? map[.!]?|kill (?:the )?monsters[.!]?",
     re.IGNORECASE,
 )
+SPARED = re.compile(
+    r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:再)?用(?:精华|腐化)*(?:宝珠|残余|残片|遗骸)(?:了|吧)?[。.!！]?$|"
+    r" (?:but )?(?:without|do ?n[o']t use)(?: the| any)? remnants?(?: of corruption)?[.!]?$",
+    re.IGNORECASE,
+)
+# Where the character stands in the window.
+CHARACTER = 0.5, 0.5
 TOWN_NAMES = {
     "城",
     "城镇",
@@ -621,9 +628,23 @@ class Walk:
         if self.weak > 1:
             raise Stopped("血量掉得厉害，我先停手，你来处理。安全了再叫我继续。")
 
+    async def uncover(self) -> bool:
+        """Takes the pointer to the character. What the game says about a monster that essences hold is so large that it
+        can cover the small map, for as long as the pointer is on that monster. Whether the small map is there then.
+        """
+        self.halt()
+        self.p.in_front()
+        self.pointed = CHARACTER
+        control.move_pointer(*self.p.on_screen(CHARACTER))
+        await asyncio.sleep(LABEL_DELAY)
+        return await self.look()
+
     async def find_map(self) -> None:
         """The small map cannot be seen, or a window is open. Finds out why, and gets the map back."""
         p, guide, until = self.p, self.guide, clock() + LOADING
+        if self.hidden and await self.uncover():
+            self.hidden = 0
+            return
         while True:
             await self.read_now()
             self.check_area()
@@ -1038,11 +1059,13 @@ class Wanderer(Navigator):
             self.p.note(f"没能存下拼好的地图：{error}")
 
     async def answer(self, words: str) -> str | None:
-        if FIGHTS.fullmatch(re.sub(r"[\s,，]+", " ", words.strip())):
+        # "清图，别用宝珠" keeps the remnants of corruption.
+        plain, kept = SPARED.subn("", re.sub(r"[\s,，]+", " ", words.strip()))
+        if FIGHTS.fullmatch(plain):
             # That module is made of this one.
             from companion import clearing
 
-            return await clearing.clear(self)
+            return await clearing.clear(self, remnants=not kept)
         if wish := wished(words, self.area):
             return await self.fulfil(wish)
         return await super().answer(words)

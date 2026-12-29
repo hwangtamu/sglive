@@ -8,11 +8,20 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from companion import bars, clearing, loot, wander  # noqa: E402
+
+from companion import bars, clearing, essences, loot, wander  # noqa: E402
 from companion.loot import Drop  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
-from tests.battle import GREEN, LOST, RED, SHIELD, Battle, Monster  # noqa: E402
-from tests.hideout import eyes, plugged_in  # noqa: E402
+from tests.battle import (
+    GREEN,
+    LOST,
+    RED,
+    SHIELD,
+    Battle,
+    Monster,
+    Prisoner,
+)  # noqa: E402
+from tests.hideout import Item, eyes, plugged_in  # noqa: E402
 from tests.test_companion_play import Played, request  # noqa: E402
 from tests.wilds import CELL, Land  # noqa: E402
 
@@ -58,6 +67,7 @@ def field(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Battle:
     monkeypatch.setattr(clearing, "ARRIVES", 0.5)
     monkeypatch.setattr(clearing, "ALONE", 3.0)
     eyes(game, monkeypatch)
+    monkeypatch.setattr(clearing.ocr, "read", game.read)
     return game
 
 
@@ -105,6 +115,111 @@ def test_outside_of_a_map_nobody_fights(field: Battle) -> None:
     field.loaded = 0.0
     assert clear(field).said.endswith(clearing.NOT_HERE)
     assert not field.links and not field.done
+
+
+# ---- Monsters that essences hold
+
+
+def held(game: Battle, x: float, y: float, *names: str, **more) -> Prisoner:
+    first = game.land.spots["S"]
+    one = Prisoner((first[0] + x * CELL, first[1] + y * CELL), *names, **more)
+    game.prisoners.append(one)
+    return one
+
+
+def test_a_monster_that_essences_hold_is_freed_and_killed(field: Battle) -> None:
+    held(field, 3, 1, "Shrieking Essence of Woe", "Wailing Essence of Contempt")
+    field.bag = {3: Item("Remnant of Corruption", 2)}
+    played = clear(field)
+    assert not field.prisoners and not field.monsters and field.killed == 1
+    assert "放出来 1 只精华怪" in played.said
+    # These are not worth a remnant.
+    assert field.bag[3].count == 2 and not field.remnants_used
+    assert not field.bag_open and not played.asked
+
+
+@pytest.mark.parametrize("becomes", [None, ["Shrieking Essence of Hysteria"]])
+def test_a_remnant_is_used_on_purple_ones(field: Battle, becomes) -> None:
+    held(field, 3, 1, "Shrieking Essence of Misery", becomes=becomes)
+    field.bag = {1: Item("Chaos Orb", 4), 3: Item("Remnant of Corruption", 2)}
+    played = clear(field)
+    assert field.remnants_used == 1 and field.bag[3].count == 1
+    assert not field.prisoners and field.killed == 1 and not field.bag_open
+    assert "用了 1 颗腐化宝珠" in played.said
+
+
+def test_without_a_remnant_it_is_freed_as_it_is(field: Battle) -> None:
+    held(field, 3, 1, "Shrieking Essence of Misery")
+    field.bag = {1: Item("Chaos Orb", 4)}
+    played = clear(field)
+    assert field.killed == 1 and "背包里没有腐化宝珠" in played.said
+    assert not field.bag_open and field.bag[1].count == 4
+
+
+def test_essences_hold_it_until_its_sign_is_gone(field: Battle) -> None:
+    held(field, 3, 1, "Wailing Essence of Fear")
+    # That is one time at each place where the monster can be.
+    field.unreadable = len(clearing.ON_HELD)
+    played = clear(field)
+    assert not field.unreadable and not field.prisoners and field.killed == 1
+    assert "放出来 1 只精华怪" in played.said
+
+
+def test_what_the_game_says_about_them_can_cover_the_small_map(field: Battle) -> None:
+    field.then[25] = lambda: setattr(field, "covered", True)
+    assert "能走到的地方都走过了" in clear(field).said
+    assert not field.covered and not field.tabs_pressed
+
+
+def test_the_player_can_keep_the_remnants(field: Battle) -> None:
+    held(field, 3, 1, "Shrieking Essence of Misery")
+    field.bag = {3: Item("Remnant of Corruption", 2)}
+    played = clear(field, "清图，别用宝珠")
+    assert field.killed == 1 and not field.remnants_used
+    assert "就用一颗" not in played.said
+
+
+def test_the_monsters_around_it_come_first(field: Battle) -> None:
+    held(field, 3, 1, "Wailing Essence of Fear")
+    at(field, 3.4, 1.2, life=1.5)
+    left = []
+    field.let_out, out = lambda one: (left.append(len(field.monsters)), out(one)), (
+        field.let_out
+    )
+    clear(field)
+    assert left == [0] and field.killed == 2
+
+
+@pytest.mark.parametrize(
+    "lines, found, worth",
+    [
+        (
+            [
+                "NOBLE DEAD",
+                "SHRIEKING ESSENCE OF MISERY",
+                "WAILINGESSENCEOFSORROW",
+                "THE MONSTER IS IMPRISONED BY POWERFUL ESS",
+            ],
+            [("Shrieking", "Misery"), ("Wailing", "Sorrow")],
+            True,
+        ),
+        (
+            ["DEAFENING ESSENCE OF 5CORN", "ESSENCE OF HORROR", "IS IMPRISONED BY"],
+            [("Deafening", "Scorn"), ("", "Horror")],
+            False,
+        ),
+        (
+            ["SCREAMING ESSENCE OF SPITE", "MONSTER IS IMPRISONED"],
+            [("Screaming", "Spite")],
+            False,
+        ),
+        # This one lies on the ground.
+        (["SHRIEKING ESSENCE OF MISERY"], None, False),
+    ],
+)
+def test_what_the_game_says_about_them(lines, found, worth) -> None:
+    assert essences.told(lines) == found
+    assert essences.worth_a_remnant(essences.told(lines) or []) == worth
 
 
 # ---- The link
