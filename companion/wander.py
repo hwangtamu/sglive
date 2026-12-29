@@ -177,6 +177,17 @@ THERE = re.compile(
     re.IGNORECASE,
 )
 # How the large model can write a town.
+# The program does not fight, and the model must not try: it clicks on portals instead, and there are only six.
+FIGHTS = re.compile(
+    rf"{POLITE}(?: ?(?:打|杀|清|刷|击杀|攻击|消灭)(?:掉|完|光|一?下)*(?:所有|全部|这些|附近的?)*"
+    r"(?:小?怪物?|图|地图|boss|首领))+"
+    r"(?:去|吧|呗|了|一下|完)*[。.!！]?|"
+    r"(?:please )?(?:clear|farm)(?: (?:the|this|my))? map[.!]?|kill (?:the )?monsters[.!]?",
+    re.IGNORECASE,
+)
+NO_FIGHTS = (
+    "打怪清图我还不会，所以没有动。你来打；说“边打边捡”，我就在旁边捡通货和暗金。"
+)
 TOWN_NAMES = {
     "城",
     "城镇",
@@ -1013,6 +1024,8 @@ class Wanderer(Navigator):
             self.p.note(f"没能存下拼好的地图：{error}")
 
     async def answer(self, words: str) -> str | None:
+        if FIGHTS.fullmatch(re.sub(r"[\s,，]+", " ", words.strip())):
+            return NO_FIGHTS
         if wish := wished(words, self.area):
             return await self.fulfil(wish)
         return await super().answer(words)

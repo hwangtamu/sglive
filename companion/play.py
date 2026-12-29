@@ -124,6 +124,7 @@ MORE_NUMBERS = re.compile(r"(?<=\d)\s*[,，、和]\s*(?=\d)")
 PLACE = re.compile(r"[(（]\s*-?\d+\s*[,，]\s*-?\d+\s*[)）]")
 QUOTED = re.compile(r"[\"“「『]([^\"”」』]+)[\"”」』]")
 AROUND_NAMES = " \t\"'“”「」『』:：,，()（）"
+ENGLISH_WAYS = {"left": "左", "right": "右", "up": "上", "down": "下", "-": "", " ": ""}
 # These cannot be taken back. The player has to do them.
 RISKY = re.compile(
     r"destroy|delete|reclaim|log ?out|exit to|quit|abandon|disband|dismiss|kick|^/(?:leave|exit|reset)",
@@ -871,8 +872,12 @@ class Player:
         If something stands there, a place beside it or at another distance will do. With `avoid_targets` it does not
         walk if there is none. A `long` step goes as far as the window shows ground.
         """
+        # A small model writes "walk right", also after it was told the Chinese words.
+        said = args.lower()
+        for english, chinese in ENGLISH_WAYS.items():
+            said = said.replace(english, chinese)
         way = max(
-            (way for way in DIRECTIONS if way in args or way[::-1] in args),
+            (way for way in DIRECTIONS if way in said or way[::-1] in said),
             key=len,
             default="",
         )

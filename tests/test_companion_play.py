@@ -514,6 +514,20 @@ def test_a_place_far_away_is_reached_on_foot(game: Hideout) -> None:
     assert game.done[0] == "ground"
 
 
+def test_a_small_model_names_the_direction_in_english(game: Hideout) -> None:
+    request(game, "往右上走两步", "# 走\nwalk up right\nwalk right", "done 到了。")
+    assert game.done == ["ground", "ground"]
+
+
+@pytest.mark.parametrize(
+    "words", ["打怪清图", "打怪，清图", "帮我清一下图", "clear the map"]
+)
+def test_the_program_does_not_fight(game: Hideout, words: str) -> None:
+    # The model would click on a portal instead.
+    assert not request(game, words).asked
+    assert not game.done
+
+
 def test_names_that_are_not_shown_come_up_with_alt(game: Hideout) -> None:
     game.names_shown = False
     played = request(
