@@ -1125,11 +1125,7 @@ class Wanderer(Navigator):
             def through() -> bool:
                 return self.area != origin
 
-            if await self.arrive(through, THROUGH) or (
-                # It takes longer to load.
-                through()
-                and await self.arrive(through)
-            ):
+            if await self.arrive(through, THROUGH):
                 p.changed = True
                 if self.area != area.id and p.whereabouts() != area.name:
                     raise Stopped(f"那个出口通到 {p.whereabouts()}，不是 {area.name}。")

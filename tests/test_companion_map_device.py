@@ -212,6 +212,7 @@ def hideout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Hideout:
     monkeypatch.setitem(sys.modules, "Quartz", hideout)
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr(looks, "FOLDER", tmp_path / "looks")
+    monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.0)
     return hideout
 

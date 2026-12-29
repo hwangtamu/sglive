@@ -141,6 +141,9 @@ def understood(text: str, **options) -> dict | None:
         ("打开浮士德的交易所", {"what": "open"}),
         ("去浮士德那里", {"what": "open"}),
         ("收一下浮士德那里换好的", {"what": "collect"}),
+        ("收取混沌石", {"what": "collect"}),
+        ("去收货", {"what": "collect"}),
+        ("交易行里有成交的，去领一下", {"what": "collect"}),
         ("帮我把换好的混沌石拿出来", {"what": "collect"}),
         ("去浮士德那里把换到的神圣石拿回来", {"what": "collect"}),
         ("把浮士德那里的混沌石取出来", {"what": "collect"}),
@@ -182,6 +185,10 @@ def test_requests(text: str, wish: dict) -> None:
         "精华别卖",
         "裂隙圣甲虫别卖",
         "先别换成混沌石",
+        "混沌石收取了吗",
+        "怎么收货",
+        "领取任务奖励",
+        "收取仓库里的混沌石",
     ],
 )
 @pytest.mark.parametrize("open_already", [False, True])

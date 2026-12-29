@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import navigation, play
+from companion import control, navigation, play
 from companion.answer import Exchange
 from companion.app import Companion
 from companion.journal import Journal, Question
@@ -198,6 +198,49 @@ def test_a_cell_is_read_before_it_is_moved(game: Hideout) -> None:
     assert "1行1列 是 CHAOS ORB ×13（通货，混沌石）" in played.text(1)
     # What was read stays known for as long as the cell looks the same.
     assert "1行1列 CHAOS ORB ×13" in played.text(2)
+
+
+def test_what_was_read_once_is_known_by_its_icon(game: Hideout) -> None:
+    game.stash_open = game.bag_open = True
+    game.bag = {0: Item("Chaos Orb", 13), 1: Item("Divine Orb", 2)}
+    game.bag[2] = Item("Woe Song", lines=("RARITY: RARE", "ITEM LEVEL: 84"))
+
+    def read(text: str) -> str:
+        return f"read {number(text, '1行1列')}-{number(text, '5行1列')}"
+
+    game.bag |= {3: Item("Map (Tier 16)", lines=("MAP TIER: 16",)), 4: game.bag[0]}
+    played = request(game, "把背包里值钱的挑出来存仓库", read, "done 看过了。")
+    assert "是什么要用 read 读" in played.text(0) and "Chaos Orb" not in played.text(0)
+
+    # On another evening they lie in other cells, and there are not as many of them.
+    game.bag = {
+        5: Item("Chaos Orb", 4),
+        7: Item("Divine Orb"),
+        8: Item("Woe Song", lines=("RARITY: RARE", "ITEM LEVEL: 84")),
+        9: Item("Map (Tier 16)", lines=("MAP TIER: 16",)),
+        10: Item("Vaal Orb", 6),
+    }
+    visited = []
+    move = control.move_pointer
+
+    def moved(x: float, y: float) -> None:
+        move(x, y)
+        visited.append(game.cell())
+
+    def every(text: str) -> str:
+        assert "1行2列 Chaos Orb（通货，混沌石）" in text
+        assert "3行2列 Divine Orb（通货，神圣石）" in text
+        assert "5行2列 Map (Tier 16)" in text and "Woe Song" not in text
+        assert "没写名字的要用 read 读" in text
+        return f"read {number(text, '1行2列')}-{number(text, '5行2列')}"
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(control, "move_pointer", moved)
+        played = request(game, "把背包里值钱的挑出来存仓库", every, "done 看过了。")
+    told = played.text(1)
+    assert "1行2列 是 Chaos Orb（通货，混沌石）" in told
+    assert "4行2列 是 WOE SONG" in told and "1行3列 是 VAAL ORB ×6" in told
+    assert {cell for cell in visited if cell in game.bag} == {8, 10}
 
 
 def test_drops_are_picked_up_one_after_the_other(game: Hideout) -> None:
@@ -631,8 +674,8 @@ def field(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
     def enter(ctrl):
         if game.target() == "COASTAL HIDEOUT":
             game.done.append("portal")
-            game.things = {"STASH": (-1040, -120), "GUILD STASH": (120, -80)}
-            game.journal.state.area_id = "HideoutCoastal"
+            things = {"STASH": (-1040, -120), "GUILD STASH": (120, -80)}
+            game.travel("HideoutCoastal", things)
         else:
             click(ctrl)
 
@@ -726,7 +769,7 @@ def test_detour_after_a_blocked_click(game: Hideout) -> None:
 
 def test_stop_if_the_portal_never_loads(game: Hideout, monkeypatch) -> None:
     game.things = {"LIONEYE'S WATCH": (100, -80)}
-    monkeypatch.setattr(navigation, "LOAD_WAIT", 0.1)
+    monkeypatch.setattr(navigation, "LEAVE_WAIT", 0.1)
     played = request(game, "打开仓库", area="1_1_2")
     assert "还没确认" in played.said and not game.held
     assert game.done == ["LIONEYE'S WATCH"]
@@ -761,7 +804,7 @@ def test_only_explicit_personal_stash_requests_navigate(wish) -> None:
 
 def test_coast_to_town_to_hideout_in_one_request(game: Hideout, monkeypatch) -> None:
     field(game, monkeypatch)
-    post, press = game.CGEventPost, game.press
+    post = game.CGEventPost
 
     def event(tap, message):
         post(tap, message)
@@ -771,20 +814,13 @@ def test_coast_to_town_to_hideout_in_one_request(game: Hideout, monkeypatch) -> 
     def enter(ctrl):
         if game.target() == "LIONEYE'S WATCH":
             game.done.append("portal")
-            game.things = {"WICKERMAN": (100, -200)}
-            game.journal.state.area_id = "1_1_town"
+            game.travel("1_1_town", {"WICKERMAN": (100, -200)})
         else:
             Hideout.click(game, ctrl)
 
-    def key(name):
-        press(name)
-        if game.sent and game.journal.state.area_id == "1_1_town":
-            game.journal.state.area_id = "HideoutShapersRealm"
-            game.things = {"STASH": (-250, -80)}
-
     monkeypatch.setattr(game, "CGEventPost", event)
     monkeypatch.setattr(game, "click", enter)
-    monkeypatch.setattr(game, "press", key)
+    game.home = lambda: game.travel("HideoutShapersRealm", {"STASH": (-250, -80)})
     played = request(game, "打开仓库", area="1_1_2")
     assert game.sent == ["/hideout"] and game.done == ["portal", "STASH"], played.said
     assert game.stash_open and not game.held and not played.asked

@@ -7,6 +7,7 @@ companion keeps how one of them looks under results/companion/looks, and knows i
 from __future__ import annotations
 
 import io
+from collections.abc import Iterable
 from pathlib import Path
 
 from companion.panels import KIND_NAMES, Panels, Point
@@ -103,7 +104,13 @@ class Looks:
 
 def item(jpeg: bytes, at: Point, found: Panels) -> Image.Image:
     """The picture of a cell in the inventory."""
-    return _cut(_open(jpeg), at, found.bag_cell, CELL)
+    return cells(jpeg, [at], found)[0]
+
+
+def cells(jpeg: bytes, spots: Iterable[Point], found: Panels) -> list[Image.Image]:
+    """The pictures of some cells in the inventory."""
+    image = _open(jpeg)
+    return [_cut(image, at, found.bag_cell, CELL) for at in spots]
 
 
 def same(look: Image.Image, other: Image.Image) -> bool:
@@ -119,7 +126,8 @@ def _open(jpeg: bytes) -> Image.Image:
 
 
 def _cut(image: Image.Image, at: Point, cell: Point, pixels: int) -> Image.Image:
-    """The part of a picture around the middle of a cell, whose width and height are given as shares of the picture's."""
+    """The part of a picture around the middle of a cell, whose width and height are given as shares of the
+    picture's."""
     x, y = at[0] * image.width, at[1] * image.height
     half = cell[1] * image.height * pixels / CELL / 2
     # The part may not reach beyond the picture.

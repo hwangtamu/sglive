@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from companion import areas, control, landmarks, looks, panels, places, scene
+from companion import areas, control, icons, landmarks, looks, panels, places, scene
 from companion.answer import Exchange, uses_pixels
 from companion.control import Action
 from companion.guide import PLAY_MAPS, PLAY_PROMPT
@@ -438,21 +438,30 @@ class Player:
             # The map was used up.
             self.companion.moved = None
         seen = scene.arrange(view.words, view.size, found, matches, view.column)
-        self.view = view._replace(scene=scene.with_items(seen, self.lying(seen)))
+        lying = await asyncio.to_thread(self.lying, seen)
+        self.view = view._replace(scene=scene.with_items(seen, lying))
         self.note(f"清单：{scene.summary(self.view.scene)}")
 
     def lying(self, seen: Scene) -> dict[str, str]:
-        """What lies in the cells of the inventory that still look as they did when they were read."""
-        known = {}
-        for thing in seen.things:
-            if thing.part == BAG and thing.text in self.items:
-                name, look = self.items[thing.text]
-                if looks.same(look, self.cell(thing, seen)):
-                    known[thing.text] = name
-        return known
-
-    def cell(self, thing: Thing, seen: Scene) -> Image.Image:
-        return looks.item(self.view.picture.jpeg, thing.at, seen.found)
+        """What lies in the cells of the inventory: in those that still look as they did when they were read, and in
+        those with an icon that was read before, whenever that was."""
+        cells = [thing for thing in seen.things if thing.part == BAG]
+        if not cells:
+            return {}
+        jpeg, spots = self.view.picture.jpeg, [thing.at for thing in cells]
+        now = dict(zip((c.text for c in cells), looks.cells(jpeg, spots, seen.found)))
+        known = {
+            cell: name
+            for cell, (name, look) in self.items.items()
+            if cell in now and looks.same(look, now[cell])
+        }
+        fresh = {thing.at: thing.text for thing in cells if thing.text not in known}
+        for icon, spots in icons.grouped(_open(jpeg), list(fresh), seen.found.bag_cell):
+            found = self.companion.icons.find(icon)
+            for cell in map(fresh.__getitem__, spots):
+                known[cell] = found.name if found else ""
+                self.items[cell] = known[cell], now[cell]
+        return {cell: name for cell, name in known.items() if name}
 
     async def settle(
         self,
@@ -782,30 +791,21 @@ class Player:
         progress.clicked(at, control.moves_items((*action.modifiers, *self.held)))
 
     async def read(self, aims: Sequence[Aim]) -> str:
-        """Puts the pointer on one cell after the other, and reads what the game says about it."""
-        told, before, last = [], self.view, ()
+        """Puts the pointer on one cell after the other, and reads what the game says about it. If many are asked for,
+        those that the list has a name for are left out."""
+        told, before, last = [], self.view, self.view.scene.told
         for aim in aims:
             thing = aim.thing
             if thing is None or thing.part not in (BAG, MAPS):
                 raise ValueError("read 只能用在格子上，例如 read #41-#46")
+            if thing.item and len(aims) > FEW_ITEMS:
+                told.append(f"{thing.text} 是 {thing.item}{scene.meaning(thing.item)}")
+                continue
             self.in_front()
-            look = looks.item(before.picture.jpeg, thing.at, before.scene.found)
-            (x, y), begin = self.on_screen(thing.at), time.perf_counter()
-            for tries in itertools.count():
-                # The game can miss a single jump of the pointer.
-                control.move_pointer(x + tries % 2, y)
-                await asyncio.sleep(LOOK_FOR_IT)
-                self.view = await self.look()
-                lines = self.view.scene.told
-                if not lines:
-                    # What it said about the last cell is gone, so the next one can be told the same.
-                    last = ()
-                late = tries and time.perf_counter() - begin > DESCRIBED
-                if lines != last or late:
-                    break
-            last, name = lines, scene.item_name(lines)
+            last = lines = await self.told_about(thing.at, last)
+            name = scene.item_name(lines)
             if name and thing.part == BAG:
-                self.items[thing.text] = name, look
+                await asyncio.to_thread(self.remember, before, thing, name)
             said = f"{name}{scene.meaning(name)}"
             if said == name and len(aims) <= FEW_ITEMS:
                 # The rules do not know it, so the model gets all that can be read.
@@ -813,6 +813,34 @@ class Player:
             told.append(f"{thing.text} 是 {said or '没读出来'}")
         await self.park()
         return "read 读到：" + "，".join(told)
+
+    async def told_about(self, at: Point, last: Sequence[str] = ()) -> tuple[str, ...]:
+        """Puts the pointer on a cell, and gives what the game says about the item in it. `last` is what it has said
+        before, which can still stand there."""
+        (x, y), begin = self.on_screen(at), time.perf_counter()
+        for tries in itertools.count():
+            # The game can miss a single jump of the pointer.
+            control.move_pointer(x + tries % 2, y)
+            await asyncio.sleep(LOOK_FOR_IT)
+            self.view = await self.look()
+            lines = self.view.scene.told
+            if not lines:
+                # What it said before is gone, so the next item can be told the same.
+                last = ()
+            if lines != last or tries and time.perf_counter() - begin > DESCRIBED:
+                break
+        return lines
+
+    def remember(self, before: View, cell: Thing, name: str) -> None:
+        """Keeps what lies in a cell of the inventory, and what everything with this icon is, beyond this one
+        request."""
+        jpeg, found = before.picture.jpeg, before.scene.found
+        self.items[cell.text] = name, looks.item(jpeg, cell.at, found)
+        if known := scene.by_icon(name):
+            for kind in icons.grouped(_open(jpeg), [cell.at], found.bag_cell):
+                self.companion.icons.learn(kind.icon, known)
+            # Other cells can hold the same.
+            self.items = {cell: one for cell, one in self.items.items() if one[0]}
 
     async def drag(self, args: str, listed: Scene) -> tuple[str, list[str]]:
         # "#3 到 #8" is no range here.

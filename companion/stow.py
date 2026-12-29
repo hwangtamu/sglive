@@ -1,7 +1,8 @@
-"""Puts things from the inventory back into the stash.
+"""Puts things from the inventory back into the stash, also those that still lie at Faustus.
 
 Many small icons look alike, and a model that looks at the whole window cannot tell which cell holds what. The program
-moves the pointer over one item of each kind instead, and reads its name in the description that the game shows then.
+knows them again by their icons. If one was never seen before, it moves the pointer over it and reads its name in the
+description that the game shows then.
 """
 
 from __future__ import annotations
@@ -9,21 +10,23 @@ from __future__ import annotations
 import asyncio
 import io
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import NamedTuple
 
-from companion import control, exchange, landmarks, ocr, wishes
+from companion import control, exchange, landmarks, ocr, scene, wishes
 from companion.desk import Desk
 from companion.exchange import Box, Point, alike, number, scan
+from companion.icons import Icons, Kind, Known, grouped
 from companion.ocr import Word, same
-from companion.trade import UNREADABLE, Trader, Trouble
+from companion.trade import UNREADABLE, WAITING, Trader, Trouble
 from companion.wishes import Wish
 from PIL import Image
 
 # How long the whole takes at most.
 MOST_SECONDS = 180
-# How often a click is tried that did not move anything, and how often a description is looked for.
-TRIES = 2
+# How often a click is tried that did not move anything, and how often a description is looked for. If the stash takes
+# none of so many kinds, it takes nothing.
+TRIES, MOST_REFUSED = 2, 3
 
 # What is said to the stash, besides its name.
 PUT = "放|存|收|丢|扔|塞|移|搬|转|挪|送"
@@ -35,9 +38,11 @@ STORES = re.compile(
 )
 # These ask for something else, or for the opposite. The first ones are only polite.
 POLITE = "能不能|可不可以|能否"
-ELSE = f"{wishes.INTO}|{wishes.ADVICE}|卖|[了过]吗|没有|没$|哪|多少|别(?!的)|不"
+ELSE = f"{wishes.INTO}|{wishes.ADVICE}|卖|{wishes.ASKED}|哪|多少|别(?!的)|不"
 # How the items have come into the inventory, which says nothing about them.
-BROUGHT = "(?:换|买|收|赚|拿|捡|打|剩)(?:来|到|回来?|出来?|下)的?|别的"
+BROUGHT = (
+    "(?:刚刚?|刚才)?(?:换|买|收|赚|拿|捡|打|剩|得)(?:来|到|回来?|出来?|下)的?|别的"
+)
 STORES_EN = (
     re.compile(
         r"(?:put|move|return|store|stash|deposit|dump|drop|throw|place|send|bring|transfer)\s+(?:back\s+)?"
@@ -47,21 +52,18 @@ STORES_EN = (
     re.compile(r"(?:stash|store|deposit)\s+(?P<items>.+)$", re.IGNORECASE),
 )
 THEM = r"^(?:it|them|this|that|these|those)$"
+BOTH_EN = re.compile(
+    r"(?P<first>.+?)[\s,]+(?:and|then)(?:\s+then)?\s+(?P<then>.+)$", re.IGNORECASE
+)
 # Without one of these, and if no item is named, only what was exchanged last is meant.
 EVERYTHING = "所有|全部|全都|东西|通货|每"
 # These stay if the player only speaks of all that is there.
 KEPT = ("Scroll of Wisdom", "Portal Scroll")
 
-# The part of a cell that shows its item without the number, in shares of the cell and from its middle, and the size it is
-# compared in. One of two is moved by so many pixels, because the cells are not on whole ones.
-ART, SIDE, MOVED = (-0.3, -0.22, 0.46, 0.46), 24, 2
-# Two icons that differ by no more than this on the average, of 255 levels, show the same.
-SAME_ICON = 10
-
-# The line below the name in the description of what can lie in a cell more than once, and what is in it.
-STACK, STACK_ALIKE = "Stack Size", 0.8
+# The line below the name in the description of what can lie in a cell more than once, and what is in it. A line that is
+# less like it could be the same one, misread.
+STACK, STACK_ALIKE, STACK_PERHAPS = "Stack Size", 0.8, 0.5
 AMOUNT = re.compile(r"(\d[\d.,]*)\s*/\s*\d")
-SMALL_WORDS = {"of", "the", "and", "to", "in", "a"}
 # Where a description stands: above the item if there is room, or else anywhere around it. In heights of the window.
 ABOVE, AROUND = (-0.45, -0.6, 0.45, 0.0), (-1.2, -1.0, 1.0, 1.0)
 
@@ -72,34 +74,46 @@ NO_STASH = (
 IN_THE_WAY = "交易所的窗口关不掉，我先停下来。"
 NO_BAG = "看不到背包，我先停下来。"
 FULL = "{name}放不进仓库，现在开着的这一页可能满了，或者不收它。换到放得下的那一页，再说一次。"
-LEFT = "还有 {cells} 格没放进去，仓库可能满了。"
+LEFT = "还有 {cells} 格没放进去：{names}。现在开着的这一页可能满了，或者不收。"
 NONE = "背包里没看到{what}。"
 UNKNOWN = "有 {cells} 格东西我看不出是什么。"
+ONCE_MORE = "我是凭图标认的，要是其实有，再说一遍，我就逐格重新读。"
 TOO_BIG = "我只能整格地放，照你说的数量，没有哪一格放得进去，所以没动。"
 TOO_LONG = "时间太久了，我先停下来。"
+COLLECTED = "从浮士德那里收了 {orders} 单。"
+NOTHING_THERE = "浮士德那里没有换好的订单。"
 
 
 class Tip(NamedTuple):
-    """What the game says about the item below the pointer: its name, and how many of it are in the cell."""
+    """What the game says about the item below the pointer: its name, and how many of it are in the cell. What cannot
+    lie in a cell more than once has none of both."""
 
     name: str
     count: int
 
 
+NO_STACK = Tip("", 0)
+
+
 def hear(text: str, brought: str = "") -> Wish | None:
-    """What is to be put into the stash. None if the words are about something else, or not all of them are known.
+    """What is to be put into the stash. None if the words are about something else, or not all of them are known. The
+    wish is to "collect" it first if it still lies at Faustus.
 
     `brought` is what the last orders have brought.
     """
-    plain = re.sub(POLITE, " ", _english(text))
+    collects, plain = wishes.collected(re.sub(POLITE, " ", _english(text)))
     found = STORES.search(plain)
     if not found or re.search(ELSE, plain[: found.start()] + plain[found.end() :]):
         return None
     rest = f"{plain[: found.start()]} {found['items'] or ''} {plain[found.end() :]}"
     wish = wishes.about(re.sub(BROUGHT, " ", rest))
-    if wish.rest:
+    if wish.rest or wish.valuable and not wish.kinds:
+        # Only the model has an idea of what is worth something.
         return None
-    if wishes.names_nothing(wish) and brought and not re.search(EVERYTHING, rest):
+    if collects:
+        # Nobody knows yet what that will be.
+        wish = wish._replace(what="collect")
+    elif wishes.names_nothing(wish) and brought and not re.search(EVERYTHING, rest):
         wish = wish._replace(items=(brought,))
     return wish._replace(text=text)
 
@@ -107,33 +121,39 @@ def hear(text: str, brought: str = "") -> Wish | None:
 def _english(text: str) -> str:
     """An English request in the words of a Chinese one."""
     plain = wishes.asked_for(text)
+    first, then = "", plain
+    if both := BOTH_EN.match(plain):
+        # "Collect my chaos orbs and put them into the stash."
+        if wishes.COLLECT_EN.match(both["first"]):
+            first, then = both["first"], both["then"]
     for pattern in STORES_EN:
-        if found := pattern.match(plain):
+        if found := pattern.match(then):
             # "Put them back into the stash" does not say what.
             named = re.sub(THEM, "", found["items"], flags=re.IGNORECASE).strip()
-            return f"把{wishes.translated(named) if named else ''}放回仓库"
+            named = wishes.translated(named) if named else ""
+            if first:
+                items, _ = wishes.find(wishes.translated(first))
+                named = f"收取的{named or '和'.join(items)}"
+            return f"把{named}放回仓库"
     return text
 
 
 def tip(image: Image.Image, at: Point, where: Box = ABOVE) -> Tip | None:
-    """The description of the item at a point, if there can be several of it in one cell. None if there is none."""
+    """The description of the item at a point. None if there is none, or if it was not read well enough."""
     x, y, high = at[0] * image.width, at[1] * image.height, image.height
     left, top, right, bottom = (side * high for side in where)
     words = scan(image, (x + left, y + top, x + right, y + bottom), high)
+    likely = {}
     for line in words:
+        likely[line] = alike(re.sub(r"[\d.,/]", "", line.text), STACK)
         size = AMOUNT.search(line.text)
-        if size and alike(re.sub(r"[\d.,/]", "", line.text), STACK) >= STACK_ALIKE:
+        if size and likely[line] >= STACK_ALIKE:
             if name := _heading(words, line):
-                return Tip(wishes.known(_written(name)), number(size[1]) or 0)
-    return None
-
-
-def _written(name: str) -> str:
-    """A name as it is written everywhere else. The descriptions have it in capitals."""
-    return " ".join(
-        word if word in SMALL_WORDS else word.capitalize()
-        for word in name.lower().split()
-    )
+                return Tip(wishes.known(wishes.written(name)), number(size[1]) or 0)
+    if max(likely.values(), default=1) > STACK_PERHAPS or where != ABOVE:
+        # Around an item there is a lot to read that does not belong to it.
+        return None
+    return NO_STACK if scene.description(words, high) else None
 
 
 def _heading(words: Sequence[Word], line: Word) -> str:
@@ -150,39 +170,6 @@ def _heading(words: Sequence[Word], line: Word) -> str:
     return max(above, key=lambda word: word.bottom - word.top).text if above else ""
 
 
-def grouped(
-    image: Image.Image, cells: Sequence[Point], size: Point
-) -> list[list[Point]]:
-    """The cells of the inventory, those that show the same together. The kind with the most of them comes first."""
-    import numpy as np
-
-    wide, tall = size[0] * image.width, size[1] * image.height
-    left, top, right, bottom = ART
-    whole = SIDE + 2 * MOVED
-    kinds: list[tuple[np.ndarray, list[Point]]] = []
-
-    def differs(one: np.ndarray, other: np.ndarray) -> float:
-        inner = one[MOVED : MOVED + SIDE, MOVED : MOVED + SIDE]
-        steps = range(2 * MOVED + 1)
-        return min(
-            float(np.abs(inner - other[down : down + SIDE, over : over + SIDE]).mean())
-            for down in steps
-            for over in steps
-        )
-
-    for cell in cells:
-        x, y = cell[0] * image.width, cell[1] * image.height
-        box = x + left * wide, y + top * tall, x + right * wide, y + bottom * tall
-        part = image.crop(tuple(map(round, box))).resize((whole, whole))
-        icon = np.asarray(part.convert("RGB"), dtype=float)
-        near = min(kinds, key=lambda kind: differs(icon, kind[0]), default=None)
-        if near and differs(icon, near[0]) <= SAME_ICON:
-            near[1].append(cell)
-        else:
-            kinds.append((icon, [cell]))
-    return sorted((group for _, group in kinds), key=len, reverse=True)
-
-
 class Stower:
     """Understands what is to be put away, and does it."""
 
@@ -191,10 +178,13 @@ class Stower:
         trader: Trader,
         show: Callable[[str], None],
         note: Callable[[str], None],
+        icons: Icons,
     ) -> None:
-        self.trader, self.show, self.note = trader, show, note
+        self.trader, self.show, self.note, self.icons = trader, show, note, icons
         # Where the last description stood, and whether one was seen at all.
         self.where, self.seen = ABOVE, False
+        # What was not found the last time among things that were known by their icons.
+        self.missed: Wish | None = None
 
     async def answer(
         self, words: str, process: int, begin: Callable[[], None]
@@ -211,13 +201,23 @@ class Stower:
             return UNREADABLE
         self.trader.attach(process)
         begin()
+        said = ""
         try:
             async with asyncio.timeout(MOST_SECONDS):
-                return await self.store(wish)
+                if wish.what == "collect":
+                    said = await self.collect()
+                return said + await self.store(wish)
         except (Trouble, TimeoutError) as trouble:
-            said = str(trouble) if isinstance(trouble, Trouble) else TOO_LONG
+            said += str(trouble) if isinstance(trouble, Trouble) else TOO_LONG
             self.note(f"放回仓库停下来了：{said} 最后的画面：{self.trader.keep()}")
             return said
+
+    async def collect(self) -> str:
+        """Takes what the orders have brought from Faustus. Gives a report."""
+        self.show("先去浮士德那里收货……")
+        orders, waiting = await self.trader.take_finished()
+        said = COLLECTED.format(orders=orders) if orders else NOTHING_THERE
+        return said + (WAITING.format(orders=waiting) if waiting else "")
 
     async def store(self, wish: Wish) -> str:
         """Puts away what is meant. Gives a report."""
@@ -232,33 +232,42 @@ class Stower:
             bag = await trader.bag() or bag
         # The picture that the cells were found in.
         image = Image.open(io.BytesIO(trader.hands.jpeg)).convert("RGB")
-        groups = await asyncio.to_thread(grouped, image, bag.bag, bag.bag_cell)
+        kinds = await asyncio.to_thread(grouped, image, bag.bag, bag.bag_cell)
         self.show("看看背包里有什么……")
-        seen: list[tuple[str, list[Point]]] = []
-        for group in groups:
-            found = await self.described(group[0])
-            seen.append((found.name if found else "", group))
-        self.note(f"背包里有：{[(name, len(group)) for name, group in seen]}")
-        chosen: dict[str, list[Point]] = {}
-        for name, group in seen:
-            if name and _meant(wish, name):
-                chosen.setdefault(name, []).extend(group)
+        known: list[Known | None] = [None] * len(kinds)
+        what = wish._replace(what="", text="")
+        if what != self.missed:
+            icons = [kind.icon for kind in kinds]
+            known = await asyncio.to_thread(lambda: list(map(self.icons.find, icons)))
+        self.missed = None
+        names = await self.names(image, kinds, known)
+        chosen = _chosen(wish, kinds, names)
         if not chosen:
-            unknown = sum(len(group) for name, group in seen if not name)
-            return NONE.format(what=_called(wish)) + (
-                UNKNOWN.format(cells=unknown) if unknown else ""
-            )
-        done, left = [], 0
-        for name, cells in chosen.items():
-            self.show(f"放回仓库：{wishes.spoken(name)}")
-            moved, rest = await self.move(name, await self.part(wish, cells))
-            left += rest
-            if moved:
-                done.append(f"{moved} 格{wishes.spoken(name)}")
-        if not done:
+            said = NONE.format(what=_called(wish))
+            if unknown := sum(len(k.cells) for k, n in zip(kinds, names) if not n):
+                said += UNKNOWN.format(cells=unknown)
+            if any(known):
+                # A name can have been misread when the icon was seen for the first time.
+                self.missed = what
+                said += ONCE_MORE
+            return said
+        lots = {name: await self.part(wish, cells) for name, cells in chosen.items()}
+        lots = {name: cells for name, cells in lots.items() if cells}
+        if not lots:
             return TOO_BIG
+        self.show(f"放回仓库：{'、'.join(map(wishes.spoken, lots))}")
+        full = await self.move(lots)
+        left = {name: sum(at in full for at in cells) for name, cells in lots.items()}
+        done = [
+            f"{len(cells) - left[name]} 格{wishes.spoken(name)}"
+            for name, cells in lots.items()
+            if len(cells) > left[name]
+        ]
         text = f"放回仓库了：{'、'.join(done)}。"
-        return text + (LEFT.format(cells=left) if left else "")
+        if full:
+            stay = "、".join(wishes.spoken(name) for name in lots if left[name])
+            text += LEFT.format(cells=len(full), names=stay)
+        return text
 
     async def reach(self) -> None:
         """Opens the stash, whatever is open now."""
@@ -278,10 +287,39 @@ class Stower:
                 raise Trouble(NO_STASH)
             await trader.walk_to(landmarks.STASH)
 
-    async def described(self, cell: Point) -> Tip | None:
-        """What the game says about the item in a cell."""
-        self.trader.hands.move(cell)
+    async def names(
+        self,
+        image: Image.Image,
+        kinds: Sequence[Kind],
+        known: Sequence[Known | None],
+    ) -> list[Known | None]:
+        """What the things in the inventory are. The pointer only goes to those that are not known. `image` shows them
+        without it."""
+        names, last = list(known), None
+        for place, kind in enumerate(kinds):
+            if known[place]:
+                continue
+            cell = kind.cells[0]
+            last = found = await self.described(cell, last)
+            if found == NO_STACK and await asyncio.to_thread(tip, image, cell):
+                # That stands there anyway, so it says nothing about the item.
+                continue
+            if found:
+                names[place] = Known(found.name, stacks=found != NO_STACK)
+                await asyncio.to_thread(self.icons.learn, kind.icon, names[place])
+        read = sum(one is None for one in known)
+        self.note(
+            f"背包里有：{[(n.name if n else '?', len(k.cells)) for n, k in zip(names, kinds)]}，"
+            f"认出 {len(kinds) - read} 种，新读了 {read} 种"
+        )
+        return names
+
+    async def described(self, cell: Point, last: Tip | None = None) -> Tip | None:
+        """What the game says about the item in a cell. `last` is what it has said about the one before."""
+        said = None
         for tries in range(TRIES):
+            # The game can miss a single jump of the pointer.
+            self.trader.hands.move(cell, tries)
             await asyncio.sleep(control.SETTLE_SECONDS)
             image = await self.trader.hands.look()
             places = [self.where]
@@ -290,9 +328,14 @@ class Stower:
                 places.append(AROUND)
             for where in places:
                 if found := await asyncio.to_thread(tip, image, cell, where):
-                    self.where, self.seen = where, True
-                    return found
-        return None
+                    said = found
+                    if found != NO_STACK:
+                        self.where, self.seen = where, True
+                        break
+            if said and said not in (last, NO_STACK):
+                break
+            # It could still be about the last one, and the line that is missing was perhaps only misread.
+        return said
 
     async def part(self, wish: Wish, cells: Sequence[Point]) -> Sequence[Point]:
         """Those of the cells that are to be put away, if the player has said how many pieces. Stacks stay whole."""
@@ -309,27 +352,42 @@ class Stower:
                 most -= count
         return part
 
-    async def move(self, name: str, cells: Sequence[Point]) -> tuple[int, int]:
-        """Moves the items in some cells into the stash. Gives how many cells are empty now, and how many are not."""
-        trader = self.trader
-        if not cells:
-            return 0, 0
+    async def move(self, lots: Mapping[str, Sequence[Point]]) -> set[Point]:
+        """Moves the items in some cells into the stash. Gives the cells that are still full then."""
+        # The first click shows whether the stash takes anything. After that they follow each other quickly.
+        refused: set[Point] = set()
+        for tries, (name, cells) in enumerate(lots.items(), 1):
+            if not await self.click([cells[0]]):
+                break
+            refused.update(cells)
+            if tries == min(len(lots), MOST_REFUSED):
+                raise Trouble(FULL.format(name=wishes.spoken(next(iter(lots)))))
+        rest = [at for cells in lots.values() for at in cells if at not in refused]
+        return refused | await self.click([at for at in rest if at != cells[0]])
+
+    async def click(self, cells: Sequence[Point]) -> set[Point]:
+        """Moves what is in these cells. Gives those that nothing has moved from."""
+        hands, full = self.trader.hands, list(cells)
         for _ in range(TRIES):
-            await trader.hands.click(cells[0], "ctrl")
-            bag = await trader.bag()
+            if not full:
+                break
+            await hands.click_each(full, "ctrl")
+            bag = await self.trader.bag()
             if bag is None:
                 raise Trouble(NO_BAG)
-            if bag.item(cells[0]) is None:
-                break
-        else:
-            raise Trouble(FULL.format(name=wishes.spoken(name)))
-        for cell in cells[1:]:
-            await trader.hands.click(cell, "ctrl")
-        bag = await trader.bag()
-        if bag is None:
-            raise Trouble(NO_BAG)
-        left = sum(1 for cell in cells if bag.item(cell))
-        return len(cells) - left, left
+            full = [at for at in full if bag.item(at)]
+        return set(full)
+
+
+def _chosen(
+    wish: Wish, kinds: Sequence[Kind], names: Sequence[Known | None]
+) -> dict[str, list[Point]]:
+    """The cells that are to be put away, by the names of what is in them."""
+    chosen: dict[str, list[Point]] = {}
+    for kind, known in zip(kinds, names, strict=True):
+        if known and known.stacks and _meant(wish, known.name):
+            chosen.setdefault(known.name, []).extend(kind.cells)
+    return chosen
 
 
 def _meant(wish: Wish, name: str) -> bool:

@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import math
 from types import SimpleNamespace
 
 import pytest
-from companion import exchange, navigation, ocr, places, play, scene, trade
+from companion import (
+    control,
+    exchange,
+    navigation,
+    ocr,
+    places,
+    play,
+    scene,
+    trade,
+)
+from companion.icons import Icons, Known
 from companion.landmarks import FAUSTUS, STASH
 from companion.ocr import Word
 from tests.hideout import GAME, Hideout, Item
@@ -164,11 +175,8 @@ def at_the_mine(game: Hideout) -> None:
     game.refusals["/hideout"] = "You can't go to this area from here."
     game.bag = {0: Item("Portal Scroll", 30)}
 
-    def home() -> None:
-        game.journal.state.area_id, game.place = HOME, (0.0, 0.0)
-        game.things = {"STASH": (-1040.0, -120.0), "MAP DEVICE": (330.0, 120.0)}
-
-    game.home = home
+    things = {"STASH": (-1040.0, -120.0), "MAP DEVICE": (330.0, 120.0)}
+    game.home = lambda: game.travel(HOME, things)
 
 
 @pytest.mark.parametrize("names_shown", [True, False])
@@ -301,11 +309,11 @@ def test_an_exchange_begins_with_the_way_to_faustus(
     game: Hideout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at_the_mine(game)
-    home, faustus = game.home, (1500.0, 300.0)
+    faustus = 1500.0, 300.0
 
-    def with_faustus() -> None:
-        home()
-        game.things["FAUSTUS"] = game.people["Faustus"] = faustus
+    def home() -> None:
+        game.people["Faustus"] = faustus
+        game.travel(HOME, {"FAUSTUS": faustus, "MAP DEVICE": (330.0, 120.0)})
 
     async def shut(trader) -> bool:
         return False
@@ -318,7 +326,7 @@ def test_an_exchange_begins_with_the_way_to_faustus(
         x, y = names.get("FAUSTUS", (0, 0))
         return exchange.Outside((x / 1728, y / 1000) if x else None, None, None)
 
-    game.home = with_faustus
+    game.home = home
     monkeypatch.setattr(ocr, "ready", lambda: True)
     monkeypatch.setattr(exchange, "outside", outside)
     monkeypatch.setattr(trade.Trader, "is_open", shut)
@@ -353,6 +361,99 @@ def test_a_place_that_lets_nobody_out(
     assert sum(e["kind"] == "RightMouseUp" for e in game.events) == 1
     # Monsters can be around, so nobody walks about.
     assert not game.done and not played.asked
+
+
+@pytest.mark.parametrize("trouble", ["", "lost", "opens", "another language"])
+def test_a_portal_leads_to_a_town_and_the_command_home(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch, trouble: str
+) -> None:
+    """In the real game the command was typed while the old area was still to be seen."""
+    game.things = {"ROCK": (-200.0, -200.0)}
+    game.bag = {0: Item("Portal Scroll", 30)}
+    post, click, tries = game.CGEventPost, game.click, []
+
+    def event(tap, message) -> None:
+        post(tap, message)
+        if message["kind"] == "RightMouseUp":
+            game.things = {"THE FOREST ENCAMPMENT": (100.0, -80.0)}
+
+    def through(ctrl: bool) -> None:
+        if game.target() == "THE FOREST ENCAMPMENT":
+            game.travel("1_2_town", {"SILK": (100.0, -200.0)})
+        else:
+            click(ctrl)
+
+    def home() -> None:
+        tries.append(game.journal.state.area_id)
+        if trouble == "opens" and len(tries) == 1:
+            # The letters were taken for keys.
+            game.bag_open = True
+        elif trouble != "lost" or len(tries) == 2:
+            game.travel(HOME, {"MAP DEVICE": (330.0, 120.0)})
+
+    monkeypatch.setattr(game, "CGEventPost", event)
+    monkeypatch.setattr(game, "click", through)
+    monkeypatch.setattr(navigation, "SURELY", 0.6)
+    game.home, game.english = home, trouble != "another language"
+    played = request(game, "回藏身处", area="1_2_3")
+    assert played.said == "到藏身处了。" and not played.asked
+    assert tries == ["1_2_town"] * (2 if trouble in ("lost", "opens") else 1)
+    assert not game.bag_open and not game.held
+
+
+def test_the_scroll_is_known_by_its_icon(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visited, move = [], control.move_pointer
+
+    def moved(x: float, y: float) -> None:
+        move(x, y)
+        visited.append(game.cell())
+
+    def used(tap, message) -> None:
+        post(tap, message)
+        if message["kind"] == "RightMouseUp":
+            game.used.append(game.cell())
+
+    def go_back(bag: dict[int, Item], said: str, *cells: int) -> None:
+        """The cells are those that the pointer has rested on, and the last one is what was used."""
+        game.things, game.bag, game.used = {"ROCK": (-200.0, -200.0)}, bag, []
+        visited.clear()
+        played = request(game, "回藏身处", area="1_2_3")
+        assert said in played.said and not game.bag_open
+        seen = [cell for cell, _ in itertools.groupby(visited) if cell in bag]
+        assert [cell for cell, _ in itertools.groupby(seen)] == [*cells], visited
+
+    post = game.CGEventPost
+    monkeypatch.setattr(game, "CGEventPost", used)
+    monkeypatch.setattr(control, "move_pointer", moved)
+    monkeypatch.setattr(navigation, "PORTAL_WAIT", 0.1)
+    portal, orbs = Item("Portal Scroll", 24), Item("Chaos Orb", 7)
+    wisdom, ring = Item("Scroll of Wisdom", 9), Item(
+        "Woe Band", lines=("RARITY: RARE",)
+    )
+    no_portal, no_scroll = "不再使用卷轴", "没在背包里认出回城卷轴"
+    go_back({0: orbs, 1: wisdom, 2: portal}, no_portal, 0, 1, 2)
+    assert game.used == [2]
+    # They lie elsewhere on the next day, and there are not as many of them. Most of them are known now.
+    fewer = Item("Portal Scroll", 3)
+    go_back({0: ring, 1: Item("Chaos Orb", 2), 5: wisdom, 7: fewer}, no_portal, 7)
+    assert game.used == [7]
+    go_back({0: ring, 1: orbs, 5: wisdom}, no_scroll, 0)
+    go_back({1: orbs, 5: wisdom}, no_scroll)
+    assert not game.used
+
+
+def test_a_wrong_memory_of_the_scroll_does_no_harm(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    learned = []
+    monkeypatch.setattr(Icons, "find", lambda icons, icon: Known("Portal Scroll"))
+    monkeypatch.setattr(Icons, "learn", lambda icons, *what: learned.append(what[1]))
+    game.things, game.bag = {"ROCK": (-200.0, -200.0)}, {0: Item("Chaos Orb", 7)}
+    played = request(game, "回藏身处", area="1_2_3")
+    assert "没在背包里认出回城卷轴" in played.said and learned == [Known("Chaos Orb")]
+    assert not any(event["kind"] == "RightMouseUp" for event in game.events)
 
 
 def test_a_town_that_does_not_know_the_command(game: Hideout) -> None:

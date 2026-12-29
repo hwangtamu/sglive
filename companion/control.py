@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import re
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from companion.guide import MAP_GUIDE, STASH_GUIDE
@@ -428,6 +428,17 @@ async def click_at(
                 await asyncio.sleep(HOLD_S)
             finally:
                 _mouse("Up", x, y, right, count, held | flags)
+
+
+async def click_each(
+    points: Iterable[tuple[float, float]], modifiers: Sequence[str], check: Callable[[], None]
+) -> None:
+    """Clicks on one point after the other. The modifiers stay down all the while. `check` is called before each click,
+    and can end it with an error."""
+    async with _holding(modifiers) as held:
+        for x, y in points:
+            check()
+            await click_at(x, y, flags=held)
 
 
 async def hold_button(x: float, y: float) -> None:

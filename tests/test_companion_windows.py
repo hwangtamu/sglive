@@ -284,6 +284,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[World]:
     monkeypatch.setattr(ocr, "ready", lambda: True)
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr(looks, "FOLDER", tmp_path / "looks")
+    monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     monkeypatch.setattr(play, "ROUNDS", tmp_path / "rounds.jsonl")
     monkeypatch.setattr(play, "PATIENCE", 0.5)
     monkeypatch.setattr(app, "INJECT_FILE", tmp_path / "input.txt")

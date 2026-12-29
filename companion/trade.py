@@ -3,8 +3,8 @@
 The program does every step itself and looks whether it has worked before it takes the next one. A model is only asked
 which items are meant when no rule understands the player's words, and it answers with numbers from a list.
 
-How many pieces the player has is found out by typing: the game writes an amount in red if it is more than that. And what
-they bring is the amount that the game itself fills in on the other side.
+How many pieces the player has is found out by typing: the game writes an amount in red if it is more than that. And
+what they bring is the amount that the game itself fills in on the other side.
 """
 
 from __future__ import annotations
@@ -63,8 +63,8 @@ GAP = 0.02
 TRIES = 2
 # From the name over the head of Faustus to the body, in heights of the window.
 BODY = 0.07
-# Opens the inventory, unless the player has chosen another key. The pointer explains nothing between the exchange or the
-# stash on the left and the inventory on the right.
+# Opens the inventory, unless the player has chosen another key. The pointer explains nothing between the exchange or
+# the stash on the left and the inventory on the right.
 INVENTORY_KEY, ASIDE = "i", (0.56, 0.5)
 
 # An order is never placed for less than this share of what a good part of the pieces brings, because only a few players
@@ -96,6 +96,7 @@ START = "好，先别动鼠标，轻按一下键我就停。"
 CONFIRM = "说“下单”我就换，说“算了”就不换。"
 AGAIN = "处理好以后说“继续换”，我接着换。"
 STASH_IT = "说“放回仓库”我就去放。"
+WAITING = "还有 {orders} 单挂着等人买。"
 CARRIED = "鼠标上拿着东西，我放不进背包。先把它放下，再说一次。"
 SLOW = "搜索框里打不进字，我是一页页翻着找的。把输入法切到英文会快很多。"
 STALE = "报价过了十分钟，我重新问了一遍。"
@@ -215,7 +216,8 @@ class Plan:
         return wish._replace(items=tuple(items))
 
     def changed_by(self, wish: Wish | None, words: str) -> bool:
-        """Whether the words change this plan and are no request of their own. `wish` is what they would ask for then."""
+        """Whether the words change this plan and are no request of their own. `wish` is what they would ask for
+        then."""
         amends = wishes.amends(words)
         if wish is None:
             return amends or wishes.limits(words)
@@ -334,9 +336,15 @@ class Hands:
             *self.on_screen(at), right=right, double=double, modifiers=modifiers
         )
 
-    def move(self, at: Point) -> None:
+    async def click_each(self, spots: Sequence[Point], *modifiers: str) -> None:
+        """Clicks on one place after the other, with the modifiers down all the while."""
+        await control.click_each(map(self.on_screen, spots), modifiers, self.check)
+
+    def move(self, at: Point, aside: int = 0) -> None:
+        """Moves the pointer to a place, or so many points beside it."""
         self.check()
-        control.move_pointer(*self.on_screen(at))
+        x, y = self.on_screen(at)
+        control.move_pointer(x + aside, y)
 
     async def press(self, key: str) -> None:
         self.check()
@@ -378,6 +386,8 @@ class Trader:
         self.wish: Wish | None = None
         # What the last orders have brought, and whether the player knows that it can be put away with a word.
         self.got, self.offered_to_stash = "", False
+        # Whether the character is where neither Faustus nor the stash can be.
+        self.in_the_wild: Callable[[], bool] = lambda: False
         # Until when a mere "yes" is meant for the exchange. No longer once something else was talked about.
         self.attentive = 0.0
         # Whether the plan is the last thing that was said about the exchange, so that a yes is meant for it.
@@ -639,7 +649,8 @@ class Trader:
 
         Each is looked for when it is its turn, because the character can have walked since the last one.
         """
-        for step in ("look", "uncover", "walk"):
+        away = self.walk_to is not None and self.in_the_wild()
+        for step in ("walk",) if away else ("look", "uncover", "walk"):
             if step == "uncover":
                 # Windows such as the stash can hide Faustus.
                 await self.hands.press("space")
@@ -866,8 +877,8 @@ class Trader:
         return False
 
     async def unsearch(self, kept: int = 0) -> bool:
-        """Clears the search field. The caret stays in it. False if it does not get there, because then every letter would
-        be a key of the game, and some of them open other windows.
+        """Clears the search field. The caret stays in it. False if it does not get there, because then every letter
+        would be a key of the game, and some of them open other windows.
 
         An input method can have kept so many letters, which it would put into the next field.
         """
@@ -1129,7 +1140,8 @@ class Trader:
         return part
 
     async def offered(self, pieces: int) -> int | None:
-        """How many of the wanted item the game fills in for so many pieces. None if the ratio does not agree with it."""
+        """How many of the wanted item the game fills in for so many pieces. None if the ratio does not agree with
+        it."""
 
         def priced(found: Exchange) -> bool:
             give, get = found.amounts[HAVE].number, found.amounts[WANT].number
@@ -1158,8 +1170,8 @@ class Trader:
     async def quote(
         self, name: str, get: str, wish: Wish, enough: int = 0
     ) -> Lot | str:
-        """What can be had for the pieces of an item, or for so many of them that they bring `enough`. If there is no lot
-        to make of it, "none", "unwanted", "cheap" or "unclear"."""
+        """What can be had for the pieces of an item, or for so many of them that they bring `enough`. If there is no
+        lot to make of it, "none", "unwanted", "cheap" or "unclear"."""
         await self.pair(get, name)
         await self.clear()
         pieces = await self.pieces(name, wish)
@@ -1556,19 +1568,24 @@ class Trader:
 
     async def fetch(self) -> str:
         """Collects what is finished, because the player has asked for it."""
-        await self.open()
-        before = len(await self.rows())
-        rows = await self.collect()
-        taken, waiting = before - len(rows), _listed(rows)
-        if taken:
-            # Nobody has read what it is.
-            self.got = ""
+        taken, waiting = await self.take_finished()
         text = (
             f"收了 {taken} 单，东西在背包里。{self.stash_it()}"
             if taken
             else "现在没有换好的订单。"
         )
-        return text + (f"还有 {waiting} 单挂着等人买。" if waiting else "")
+        return text + (WAITING.format(orders=waiting) if waiting else "")
+
+    async def take_finished(self) -> tuple[int, int]:
+        """Collects what is finished. Gives how many orders that were, and how many still wait for a buyer."""
+        await self.open()
+        before = len(await self.rows())
+        rows = await self.collect()
+        taken = before - len(rows)
+        if taken:
+            # Nobody has read what it is.
+            self.got = ""
+        return taken, _listed(rows)
 
 
 def going_rate(offers: Sequence[Offer], pieces: int) -> float | None:

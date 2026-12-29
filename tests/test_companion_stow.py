@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import re
 import sys
 from pathlib import Path
 
 import pytest
-from companion import broker, exchange, landmarks, panels, stow, trade
+from companion import broker, exchange, icons, landmarks, panels, stow, trade
+from companion.icons import Icons, Known
 from companion.stow import Tip, hear
 from companion.wishes import Essences
 from gateway.config import Settings
@@ -23,10 +23,30 @@ from test_companion_trade import (  # noqa: F401
     game,
     quick,
 )
-from tests.faustus import CHAOS, DIVINE, FRAME, GAME, Game, cell, draw, jpeg
+from tests.faustus import (
+    CHAOS,
+    DIVINE,
+    FRAME,
+    GAME,
+    Game,
+    Listing,
+    cell,
+    cut_out,
+    draw,
+    jpeg,
+)
+
+pytest.importorskip("cv2")
 
 SCROLLS, PORTAL, BOOTS = ("Scroll of Wisdom", 30), ("Portal Scroll", 14), ("Boots", 1)
 BACK = "把混沌石放回仓库。"
+
+
+@pytest.fixture(autouse=True)
+def folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Where the icons are kept."""
+    monkeypatch.setattr(icons, "FOLDER", tmp_path / "icons")
+    return tmp_path / "icons"
 
 
 @pytest.fixture
@@ -55,7 +75,10 @@ class Porter(Player):
 
     def __init__(self, game: Game) -> None:  # noqa: F811
         super().__init__(game)
-        self.stower = stow.Stower(self.trader, self.shown.append, self.log.append)
+        # It knows the icons that somebody else has seen.
+        self.stower = stow.Stower(
+            self.trader, self.shown.append, self.log.append, Icons()
+        )
 
     def says(self, words: str) -> str | None:
         return asyncio.run(self.stower.answer(words, GAME[0], self.begin))
@@ -93,6 +116,32 @@ def test_what_is_to_be_put_away(words: str, meant: dict) -> None:
 
 
 @pytest.mark.parametrize(
+    "words, items",
+    [
+        # The first two are from a real evening.
+        ("收取混沌石，并放回仓库", (CHAOS,)),
+        ("交易行里得到的混沌石也放回仓库", (CHAOS,)),
+        ("把浮士德那里换好的混沌石放回仓库", (CHAOS,)),
+        ("去浮士德那里把混沌石收回来，放进仓库", (CHAOS,)),
+        ("领一下成交的订单，把神圣石存进仓库", (DIVINE,)),
+        ("收一下浮士德那里换好的，然后放回仓库", ()),
+        ("收货，然后都放回仓库", ()),
+        ("Collect my chaos orbs from Faustus and stash them", (CHAOS,)),
+        ("collect the orders, then put the divine orbs into my stash", (DIVINE,)),
+        ("Collect everything from the exchange and put it into the stash", ()),
+    ],
+)
+def test_it_has_to_be_collected_first(words: str, items: tuple[str, ...]) -> None:
+    wish = hear(words, HATRED)
+    assert wish.what == "collect" and wish.items == items and not wish.kinds
+
+
+@pytest.mark.parametrize("words", ["把刚换来的混沌石放回仓库", "把混沌石收进仓库"])
+def test_it_is_already_in_the_inventory(words: str) -> None:
+    assert hear(words).what != "collect" and hear(words).items == (CHAOS,)
+
+
+@pytest.mark.parametrize(
     "words",
     [
         "混沌石放回仓库了吗",
@@ -103,6 +152,7 @@ def test_what_is_to_be_put_away(words: str, meant: dict) -> None:
         "从仓库里拿一张T16地图",
         "把存在仓库里的混沌石换成神圣石",
         "怎么把东西放进仓库",
+        "把值钱的放回仓库",
         "仓库",
         "Open the stash.",
         "Put this map into the stash",
@@ -176,6 +226,124 @@ def test_what_the_last_orders_have_brought_is_put_back(bag: Game) -> None:
 
 
 @pytest.mark.parametrize("shown", ["world", "exchange", "stash"])
+def test_it_is_collected_and_put_away(bag: Game, shown: str) -> None:
+    if shown == "stash":
+        bag.stash_open = bag.inventory = True
+    else:
+        bag.shown = shown
+    done = Listing(CHAOS, HATRED, 25, 0, 25, give=10)
+    bag.orders = [done, Listing(DIVINE, HATRED, 1, 80)]
+    said = Porter(bag).says("收取混沌石，并放回仓库")
+    assert (
+        said == "从浮士德那里收了 1 单。还有 1 单挂着等人买。放回仓库了：5 格混沌石。"
+    )
+    assert bag.stored == {CHAOS: 53 + 25} and len(bag.orders) == 1
+    # What was brought before is put away even if there is nothing to be collected.
+    bag.filled[0] = CHAOS, 5
+    said = Porter(bag).says("交易行里得到的混沌石也放回仓库")
+    assert said.startswith("浮士德那里没有换好的订单。") and "1 格混沌石" in said
+
+
+def test_what_was_collected_is_told_if_the_stash_is_full(bag: Game) -> None:
+    bag.orders = [Listing(CHAOS, HATRED, 25, 0, 25, give=10)]
+    bag.stash_takes = False
+    said = Porter(bag).says("收取混沌石，并放回仓库")
+    assert said == "从浮士德那里收了 1 单。" + stow.FULL.format(name="混沌石")
+
+
+@pytest.fixture
+def looked(bag: Game, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: F811
+    """What the pointer was put on to read about it."""
+    looked: list[str] = []
+
+    def tip(*args) -> Tip | None:
+        if bag.seen.tip:
+            looked.append(bag.seen.tip[1])
+        return bag.tip_read(*args)
+
+    monkeypatch.setattr(stow, "tip", tip)
+    return looked
+
+
+def test_everything_is_read_only_once(
+    bag: Game, looked: list[str], folder: Path  # noqa: F811
+) -> None:
+    assert Porter(bag).says(BACK) == "放回仓库了：3 格混沌石。"
+    # Everything is read, whether it is wanted or not, and the boots are what needs a second look.
+    names = CHAOS, HATRED, DIVINE, SCROLLS[0], PORTAL[0]
+    assert sorted(set(looked)) == sorted((*names, BOOTS[0]))
+    assert [name for name in looked if name != BOOTS[0]] == list(names)
+    files = {f"{name}.png" for name in (*names, "unnamed")}
+    assert {path.name for path in folder.iterdir()} == files
+
+    looked.clear()
+    bag.filled |= {0: (CHAOS, 3), 7: (DIVINE, 9), 9: (CHAOS, 20), 21: BOOTS}
+    porter = Porter(bag)
+    said = porter.says("把东西都放回仓库")
+    assert said == "放回仓库了：2 格憎恨之破空精华、2 格神圣石、2 格混沌石。"
+    assert not looked and "认出 6 种，新读了 0 种" in "".join(porter.log)
+    # One thing that is new is the only one that is read.
+    bag.filled[30] = WOE, 4
+    assert Porter(bag).says("放回仓库") == "放回仓库了：1 格悲痛之破空精华。"
+    assert looked == [WOE]
+
+
+def test_what_was_read_wrongly_can_be_read_again(bag: Game, looked: list[str]) -> None:
+    kept = Icons()
+    kept.learn(cut_out(CHAOS), Known("Orb of Alchemy"))
+    kept.learn(cut_out(HATRED), Known("", stacks=False))
+    porter = Porter(bag)
+    wrong = "背包里没看到混沌石。" + stow.ONCE_MORE
+    assert porter.says(BACK) == wrong and CHAOS not in looked
+    # Another request changes nothing.
+    assert porter.says("把神圣石放回仓库") == "放回仓库了：1 格神圣石。"
+    assert porter.says(BACK) == wrong and CHAOS not in looked
+    assert porter.says(BACK) == "放回仓库了：3 格混沌石。"
+    # The essences have been read again as well.
+    looked.clear()
+    assert porter.says("把精华放回仓库") == "放回仓库了：2 格憎恨之破空精华。"
+    assert not looked
+
+
+def test_a_description_that_stands_there_anyway(
+    bag: Game, monkeypatch: pytest.MonkeyPatch, folder: Path  # noqa: F811
+) -> None:
+    # Something behind the inventory looks like the description of a thing that nobody can have twice.
+    monkeypatch.setattr(stow, "tip", lambda *args: bag.tip_read(*args) or stow.NO_STACK)
+    bag.filled = {0: BOOTS, 1: (CHAOS, 20)}
+    assert Porter(bag).says("放回仓库") == "放回仓库了：1 格混沌石。"
+    assert [path.name for path in folder.iterdir()] == ["Chaos Orb.png"]
+
+
+def test_everything_moves_in_one_go(bag: Game) -> None:
+    bag.filled = dict.fromkeys(range(40), (CHAOS, 20))
+    bag.filled |= dict.fromkeys(range(40, 50), (DIVINE, 1))
+    Porter(bag).says("把神圣石放回仓库")
+    looks = bag.captures
+    assert Porter(bag).says("放回仓库") == "放回仓库了：40 格混沌石。"
+    # A picture after every click would take a minute.
+    assert bag.captures - looks < 10 and not bag.held
+    assert bag.stored == {CHAOS: 800, DIVINE: 10}
+
+
+def test_a_kind_that_the_stash_does_not_take(
+    bag: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The page for essences takes nothing else, and then not all of them have room.
+    click = bag.click_cell
+
+    def some(index: int, right: bool, ctrl: bool) -> None:
+        if bag.filled.get(index, ("",))[0] == HATRED and index != 4:
+            click(index, right, ctrl)
+
+    monkeypatch.setattr(bag, "click_cell", some)
+    assert Porter(bag).says("放回仓库") == "放回仓库了：1 格憎恨之破空精华。" + (
+        stow.LEFT.format(cells=5, names="混沌石、憎恨之破空精华、神圣石")
+    )
+    assert bag.stored == {HATRED: 9}
+
+
+@pytest.mark.parametrize("shown", ["world", "exchange", "stash"])
 def test_what_hangs_on_the_pointer_is_not_lost(bag: Game, shown: str) -> None:
     # The list did not open in the real game, because a stack hung on the pointer.
     if shown == "stash":
@@ -209,9 +377,15 @@ def test_a_page_that_does_not_take_it(bag: Game) -> None:
     assert bag.filled == before and any("最后的画面" in line for line in porter.log)
 
 
-def test_what_is_not_there_and_what_nobody_knows(bag: Game) -> None:
+def test_what_is_not_there_and_what_nobody_knows(
+    bag: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
     said = Porter(bag).says("把崇高石放回仓库")
-    assert said == "背包里没看到崇高石。有 1 格东西我看不出是什么。"
+    assert said == "背包里没看到崇高石。"
+    monkeypatch.setattr(stow, "tip", lambda *_: None)
+    bag.filled[11] = "Mirror of Kalandra", 1
+    said = Porter(bag).says("把崇高石放回仓库")
+    assert said == f"背包里没看到崇高石。有 1 格东西我看不出是什么。{stow.ONCE_MORE}"
     assert not bag.stored
 
 
@@ -290,19 +464,15 @@ def test_the_same_icons_are_found_together() -> None:
     image = draw(game.snapshot())
     bag = panels.read(jpeg(image), FRAME[3], trade.ASIDE)  # noqa: F811
     assert len(bag.bag) == 20 and len(bag.bag_free) == 40
-    groups = stow.grouped(image, bag.bag, bag.bag_cell)
+    kinds = icons.grouped(image, bag.bag, bag.bag_cell)
     names = [
-        {
-            game.filled[place][0]
-            for place in game.filled
-            for at in group
-            if near(place, at)
-        }
-        for group in groups
+        {game.filled[p][0] for p in game.filled for at in kind.cells if near(p, at)}
+        for kind in kinds
     ]
-    # Not one group has two kinds in it. That a kind is in two groups only costs one more look.
-    assert set(map(len, names)) == {1} and len(groups) <= 7
-    assert [len(group) for group in groups] == sorted(map(len, groups), reverse=True)
+    # Every kind is found once, whatever number stands on it.
+    assert set(map(len, names)) == {1} and len(kinds) == 5
+    sizes = [len(kind.cells) for kind in kinds]
+    assert sizes == sorted(sizes, reverse=True) and sum(sizes) == 20
 
 
 def test_a_free_cell_for_what_hangs_on_the_pointer() -> None:
@@ -337,7 +507,7 @@ def test_descriptions_are_read(
         game = packed(**{f"at{place}": thing, "at30": (WOE, 3)})  # noqa: F811
         game.pointer = game.seen_from_the_middle(cell(place))
         image = draw(game.snapshot())
-        expected = None if thing is BOOTS else Tip(*thing)
+        expected = stow.NO_STACK if thing is BOOTS else Tip(*thing)
         assert stow.tip(image, cell(place)) == expected, place
         # Nothing is said about an empty cell.
         game.pointer = game.seen_from_the_middle(cell(place + 1 if place < 59 else 1))

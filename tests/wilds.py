@@ -157,8 +157,8 @@ class Wilds(Hideout):
     def tell(self) -> None:
         """Writes into the log of the game where the character is."""
         if self.log:
-            state = self.log.state
-            state.area_id, state.area_name = self.area, self.land.name
+            state, there = self.log.state, self.clock() >= self.loaded
+            state.area_id, state.area_name = self.area, self.land.name * there
             state.since = str(len(self.entered))
 
     def enter(self, area: str, at: str = "S") -> None:
@@ -180,6 +180,7 @@ class Wilds(Hideout):
     def advance(self) -> None:
         now = self.clock()
         gone, self.now = now - self.now, now
+        self.tell()
         if self.leading and self.talk:
             pass
         elif self.leading:

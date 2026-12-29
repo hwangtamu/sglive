@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import io
 import math
+import random
 import sys
 import time
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from typing import NamedTuple
 import pytest
 from companion import control, navigation, places, play, scene, wander
 from companion.control import KEY_CODES
+from companion.journal import readable
 from companion.ocr import Word
 from companion.tabs import Tab
 from PIL import Image, ImageDraw, ImageFont
@@ -116,7 +118,10 @@ class Hideout:
         # Whether the map of the world is open, since when the pointer rests, and what happens when the character has
         # travelled home.
         self.world_open, self.rests = False, 0.0
-        self.home: Callable[[], None] = lambda: None
+        self.home: Callable[[], None] = lambda: setattr(self, "place", (0.0, 0.0))
+        # What can be seen while another area loads: the old one, or nothing. The first takes so many seconds, and then
+        # the second does.
+        self.loading, self.lingers, self.english = "", 0.15, True
         # What the game refuses here, and says so in the chat.
         self.refusals: dict[str, str] = {}
         # Where typed letters go, and what was typed into the search field and sent to the chat.
@@ -174,8 +179,25 @@ class Hideout:
             self.later.remove((due, action))
             action()
 
-    def soon(self, action: Callable[[], None]) -> None:
-        self.later.append((time.perf_counter() + self.delay, action))
+    def soon(self, action: Callable[[], None], seconds: float | None = None) -> None:
+        wait = self.delay if seconds is None else seconds
+        self.later.append((time.perf_counter() + wait, action))
+
+    def travel(self, area: str, things: dict[str, tuple[float, float]]) -> None:
+        """Brings the character into another area. The log of the game names that at once, but at first the old one is
+        still to be seen, and then nothing. Only when the character is there the log says so.
+        """
+        state = self.journal.state
+        state.area_id, state.area_name, self.loading = area, "", "old"
+
+        def arrive() -> None:
+            self.things, self.place, self.goal = things, (0.0, 0.0), None
+            # A game in another language says it in words that nobody here knows.
+            state.area_name = readable(area) if self.english else ""
+            self.loading = ""
+
+        self.soon(lambda: setattr(self, "loading", "dark"), self.lingers)
+        self.soon(arrive, 2 * self.lingers)
 
     def walk(
         self, to: tuple[float, float], near: float, arrival: Callable[[], None] | None
@@ -235,13 +257,16 @@ class Hideout:
     # ---- Input
 
     def press(self, key: str) -> None:
+        if self.loading:
+            # The letters that come after it are keys then.
+            return
         if key in ("enter", "return"):
             if self.focus == "chat":
                 self.sent.append(self.draft)
                 if refused := self.refusals.get(self.draft):
                     self.chat.append(refused)
                 elif self.draft == "/hideout":
-                    self.soon(lambda: setattr(self, "place", (0.0, 0.0)))
+                    self.home()
                 self.focus = ""
             else:
                 self.focus = "chat"
@@ -255,6 +280,8 @@ class Hideout:
             self.talk, self.hired = (), ""
 
     def click(self, ctrl: bool) -> None:
+        if self.loading:
+            return
         if self.deaf:
             self.deaf -= 1
             return
@@ -401,6 +428,10 @@ class Hideout:
     def draw(self, cursor: bool) -> tuple[bytes, list[Word]]:
         image = Image.new("RGB", (WIDTH, HEIGHT), (38, 36, 32))
         pen, words = ImageDraw.Draw(image), []
+        if self.loading == "dark":
+            output = io.BytesIO()
+            image.save(output, "JPEG", quality=92)
+            return output.getvalue(), words
 
         def write(x, y, text, size=17, ink=WHITE, anchor="mm") -> None:
             box = pen.textbbox((x, y), text, font(size), anchor)
@@ -535,9 +566,8 @@ class Hideout:
 
     def draw_item(self, pen, x: float, y: float, name: str = "") -> None:
         """An icon. Another item has another colour."""
-        ink = [(60, 150, 90), (170, 90, 60), (80, 100, 190), (180, 170, 70)][
-            sum(map(ord, name)) % 4
-        ]
+        dice = random.Random(name)
+        ink = tuple(dice.randrange(60, 200) for _ in range(3))
         pen.rectangle((x - 17, y - 17, x + 17, y + 17), ink)
         pen.polygon(((x, y - 17), (x + 17, y), (x - 8, y + 17)), "wheat")
 
@@ -548,6 +578,7 @@ def plugged_in(game, monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setitem(sys.modules, "Quartz", game)
     monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
+    monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     monkeypatch.setattr("companion.places.FILE", tmp_path / "places.json")
     monkeypatch.setattr(play, "ROUNDS", tmp_path / "rounds.jsonl")
     monkeypatch.setattr(wander, "PICTURE", tmp_path / "chart.png")
@@ -568,7 +599,9 @@ def plugged_in(game, monkeypatch: pytest.MonkeyPatch, tmp_path):
         "STEP_DELAY": 0.12,
         "EXPLAINED": 0.3,
         "PORTAL_WAIT": 0.5,
-        "LOAD_WAIT": 2.0,
+        "COMMAND_WAIT": 0.8,
+        "LEAVE_WAIT": 2.0,
+        "LOAD_WAIT": 3.0,
     }.items():
         for module in (navigation, wander):
             if hasattr(module, name):

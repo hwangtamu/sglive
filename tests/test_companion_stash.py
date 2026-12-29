@@ -219,6 +219,7 @@ def tab(monkeypatch: pytest.MonkeyPatch, tmp_path) -> MapTab:
     monkeypatch.setitem(sys.modules, "Quartz", tab)
     monkeypatch.setattr("companion.landmarks.FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr("companion.looks.FOLDER", tmp_path / "looks")
+    monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0.0)
     return tab
 

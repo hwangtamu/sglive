@@ -18,6 +18,7 @@ from typing import NamedTuple
 
 from companion import ocr, panels, tabs, wishes
 from companion.exchange import alike
+from companion.icons import Known
 from companion.landmarks import FAUSTUS, GUILD_STASH, MAP_DEVICE, STASH, Match, named
 from companion.ocr import Word, letters
 from companion.panels import Panels, Point
@@ -30,8 +31,8 @@ Box = tuple[float, float, float, float]
 READ_HEIGHT = 1080
 
 # The parts of the screen: a window on the left, the icons for each kind of map in the map tab of the stash and the maps
-# of the chosen one, the tabs of the stash, what is between the windows, what the player has taught and the game writes no
-# name over, a window on the right, and the cells of the inventory. They are listed in this order.
+# of the chosen one, the tabs of the stash, what is between the windows, what the player has taught and the game writes
+# no name over, a window on the right, and the cells of the inventory. They are listed in this order.
 LEFT, KINDS, MAPS, TABS = "left", "kinds", "maps", "tabs"
 MIDDLE, TAUGHT, RIGHT, BAG = "middle", "taught", "right", "bag"
 ORDER = LEFT, KINDS, MAPS, TABS, MIDDLE, TAUGHT, RIGHT, BAG
@@ -98,6 +99,8 @@ LONGEST_NAME = 38
 MOST_TOLD, LONGEST_TOLD = 16, 600
 # How many pieces lie in a cell.
 STACK = re.compile(r"stack size\W*([\d.,]+)", re.IGNORECASE)
+# A map is called by its tier. A rare one has a name of its own before that.
+MAP_TIER = re.compile(r"\bMAP\W+TIER\W*(\d{1,2})\b", re.IGNORECASE)
 # How many there are of something, before its name on the ground and behind it in the list.
 COUNTED = re.compile(r"^\s*[\d.,]+\s*[x×]\s*|\s*×\s*[\d.,]+\s*$", re.IGNORECASE)
 # Somebody who talks offers at least so many things to choose from.
@@ -306,12 +309,7 @@ def arrange(
     """
     width, height = size
     wide = width / height
-    pieces = [
-        _Piece(word.text.strip(), *(side / height for side in word[1:]))
-        for word in words
-        if word.text.strip()
-    ]
-    told, pieces = _description(pieces)
+    told, pieces = _description(_pieces(words, height))
     has_bag = any(found.bag_cell)
     title = _title(pieces, wide - TITLE_AT[0])
     right = title and alike(title.text, "INVENTORY") >= ALIKE or has_bag
@@ -408,6 +406,19 @@ def arrange(
         tuple(_directions(around, edge)),
         found,
     )
+
+
+def description(words: Sequence[Word], height: float) -> tuple[str, ...]:
+    """The lines of an item's description among some words. `height` is how high the window is."""
+    return _description(_pieces(words, height))[0]
+
+
+def _pieces(words: Sequence[Word], height: float) -> list[_Piece]:
+    return [
+        _Piece(word.text.strip(), *(side / height for side in word[1:]))
+        for word in words
+        if word.text.strip()
+    ]
 
 
 def _rows(
@@ -707,8 +718,12 @@ def describe(scene: Scene, size: tuple[int, int]) -> str:
             for number, thing in enumerate(scene.things, 1)
             if thing.part == part
         ]
-        if part == BAG and not any(thing.item for thing in scene.things):
-            name += "，是什么要用 read 读"
+        if part == BAG:
+            named = [bool(thing.item) for thing in scene.things if thing.part == BAG]
+            if not any(named):
+                name += "，是什么要用 read 读"
+            elif not all(named):
+                name += "，没写名字的要用 read 读"
         if found:
             lines.append(f"{name}：" + "；".join(found))
     if scene.right and not scene.found.bag:
@@ -815,8 +830,8 @@ def covered(scene: Scene) -> bool:
 
 
 def titled(scene: Scene) -> bool:
-    """Whether a window with a title is open. A conversation has none, and it cannot be told from the names of people who
-    stand together, or from what the game says about a monster."""
+    """Whether a window with a title is open. A conversation has none, and it cannot be told from the names of people
+    who stand together, or from what the game says about a monster."""
     return bool(scene.left or scene.wide or scene.right)
 
 
@@ -930,6 +945,17 @@ def meaning(name: str) -> str:
         return f"（通货，{wishes.spoken(name)}）"
     kind = next((kind for kind in wishes.KINDS if wishes.belongs(name, kind)), "")
     return f"（{kind}）" if kind else ""
+
+
+def by_icon(name: str) -> Known | None:
+    """What everything with the same icon is, from the name of one of them. None if that cannot be said: the names of
+    two rings are different."""
+    plain = COUNTED.sub("", name).strip()
+    if tier := MAP_TIER.search(plain):
+        return Known(f"Map (Tier {int(tier[1])})", stacks=False)
+    if plain != name.strip() or meaning(plain):
+        return Known(wishes.known(wishes.written(plain)))
+    return None
 
 
 def with_items(scene: Scene, items: Mapping[str, str]) -> Scene:

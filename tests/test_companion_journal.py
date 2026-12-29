@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from companion import journal as journal_module
-from companion.journal import Journal, News, readable, tier
+from companion.journal import Journal, News, readable, tier, wild
 from companion.log import find_log, log_of
 from tests.poe_log import GameLog
 
@@ -29,6 +29,12 @@ def read(log: GameLog, *characters: str) -> Journal:
 def rows(journal: Journal, columns: str, table: str = "runs") -> list[tuple]:
     query = f"SELECT {columns} FROM {table} ORDER BY id"
     return [tuple(row) for row in journal.db.execute(query)]
+
+
+def test_where_nobody_trades() -> None:
+    towns = "HideoutCoastal", "1_2_town", "2_11_endgame_town", "HeistHub", "Delve_Main"
+    assert not any(map(wild, ("", *towns)))
+    assert all(map(wild, ("1_2_6_1", "MapWorldsFields", "MapSideArea1_3")))
 
 
 def test_portals_and_side_areas_belong_to_one_map(log: GameLog) -> None:

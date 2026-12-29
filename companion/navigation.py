@@ -69,7 +69,13 @@ HOME = re.compile(
     r"(?:please )?(?:go|return|travel|(?:take|bring) me)(?: back)?(?: to)?(?: my| the)? (?:home|hideout))[。.!！]?",
     re.IGNORECASE,
 )
-PORTAL_WAIT, LOAD_WAIT = 4.0, 15.0
+# How long the game has to open a portal, to take a command, to leave an area, and to load the next one.
+PORTAL_WAIT, COMMAND_WAIT, LEAVE_WAIT, LOAD_WAIT = 4.0, 6.0, 15.0, 45.0
+# So long after it has begun to load an area it surely shows it, if its log does not say so. That is the case if the
+# game speaks another language.
+SURELY = 8.0
+# So often a command is typed. The game can miss it.
+MOST_TYPED = 2
 # How long names take to appear, and how long after a step a window can still open. A window takes a while to go away.
 # If it is there after so many more looks, the key is pressed once more. So often it is pressed and looked in all.
 LABEL_DELAY, STEP_DELAY = 0.25, 0.55
@@ -99,6 +105,10 @@ def requested(text: str) -> bool:
     return bool(
         SAYS_STASH.search(text) and GO.search(text) and not EXCLUDE.search(text)
     )
+
+
+def is_scroll(name: str) -> bool:
+    return letters(name).startswith("portalscroll")
 
 
 def find(goal: str, seen: scene.Scene) -> scene.Thing | None:
@@ -390,20 +400,25 @@ class Navigator:
         p = self.p
         if not TOWN.match(self.area):
             return False
-        if scene.titled(self.seen) or self.seen.found.bag is not None:
-            raise Stopped("还有窗口开着，没法回藏身处。")
-        p.note("从城镇回藏身处：/hideout")
-        p.in_front()
-        await p.press("enter")
-        p.in_front()
-        await p.write("/hideout")
-        p.in_front()
-        self.refused = scene.refusals(p.view.words)
-        await p.press("enter")
-        if await self.arrive(lambda: self.at_home):
-            return True
-        if self.refusal():
-            return False
+        for _ in range(MOST_TYPED):
+            if scene.titled(self.seen) or self.seen.found.bag is not None:
+                raise Stopped("还有窗口开着，没法回藏身处。")
+            p.note("从城镇回藏身处：/hideout")
+            p.in_front()
+            await p.press("enter")
+            p.in_front()
+            await p.write("/hideout")
+            p.in_front()
+            self.refused = scene.refusals(p.view.words)
+            await p.press("enter")
+            if await self.arrive(lambda: self.at_home, COMMAND_WAIT):
+                return True
+            if self.refusal():
+                return False
+            if self.at_home:
+                break
+            # What was typed can have opened windows instead.
+            await self.clear()
         raise Stopped("没能确认进入藏身处，已停止。")
 
     async def by_scroll(self) -> None:
@@ -499,15 +514,23 @@ class Navigator:
         self, there: Callable[[], bool], seconds: float | None = None
     ) -> bool:
         """Waits until the log says that the character is there and the game shows it. False if it does not let the
-        character go, or takes too long."""
-        p, until = self.p, time.monotonic() + (seconds or LOAD_WAIT)
+        character go, or takes too long. `seconds` is how long it has to begin."""
+        p, begun, loads = self.p, time.monotonic(), 0.0
+        until = begun + (seconds or LEAVE_WAIT)
         while time.monotonic() < until:
             await asyncio.sleep(LABEL_DELAY)
             p.in_front()
+            now = time.monotonic()
+            if there() and not loads:
+                loads, until = now, now + LOAD_WAIT
+            # The log names the next area at once, but the old one is still to be seen for a while, where nothing can be
+            # done any more. Only when the character is there it says that it has entered.
+            entered = self.p.companion.journal.state.area_name or now - loads > SURELY
+            arrived = there() and entered
             p.view = await p.look()
-            if there() and ready(self.seen):
+            if arrived and ready(self.seen):
                 return True
-            if self.refusal():
+            if not there() and self.refusal():
                 return False
         return False
 
@@ -516,7 +539,7 @@ class Navigator:
         return next(iter(scene.refusals(self.p.view.words) - self.refused), "")
 
     async def use_scroll(self, origin: str) -> None:
-        """Only right-click a cell whose current tooltip identifies a Portal Scroll."""
+        """Only right-clicks a cell of which the game says that a Portal Scroll lies there."""
         p = self.p
         p.in_front()
         if self.area != origin or scene.titled(self.seen):
@@ -524,13 +547,26 @@ class Navigator:
         await p.press("i")
         if letters(self.seen.right) != "inventory":
             raise Stopped("没能打开背包检查回城卷轴。")
-        for cell in self.seen.things:
-            if cell.part != scene.BAG or not await self.scroll_at(cell, origin):
-                continue
-            # A tooltip can linger from the preceding cell. Verify it in isolation.
-            p.in_front()
-            await p.park()
-            if self.seen.told or not await self.scroll_at(cell, origin):
+        before, told = p.view, self.seen.told
+        # Most things are known by their icons. If one of them is a scroll it comes first, and what is something else is
+        # not looked at.
+        known = await asyncio.to_thread(p.lying, self.seen)
+        cells = [
+            thing
+            for thing in self.seen.things
+            if thing.part == scene.BAG
+            and (thing.text not in known or is_scroll(known[thing.text]))
+        ]
+        for cell in sorted(cells, key=lambda cell: cell.text not in known):
+            told = await self.told_about(cell, origin, told)
+            if is_scroll(scene.item_name(told)) != (cell.text in known):
+                # What was said about the last cell can linger, so it is read once more in isolation.
+                p.in_front()
+                await p.park()
+                told = () if self.seen.told else await self.told_about(cell, origin)
+            if name := scene.item_name(told):
+                await asyncio.to_thread(p.remember, before, cell, name)
+            if not is_scroll(name):
                 continue
             p.in_front()
             p.note("使用一张回城卷轴")
@@ -544,19 +580,15 @@ class Navigator:
         p.in_front()
         await p.press("i")
 
-    async def scroll_at(self, cell: scene.Thing, origin: str) -> bool:
-        p = self.p
-        p.in_front()
-        control.move_pointer(*p.on_screen(cell.at))
-        until = time.monotonic() + EXPLAINED
-        while True:
-            await asyncio.sleep(LABEL_DELAY)
-            p.view = await p.look()
-            if self.area != origin or letters(self.seen.right) != "inventory":
-                raise Stopped("区域或背包变了，已停止回城。")
-            if self.seen.told or time.monotonic() > until:
-                break
-        return bool(self.seen.told and letters(self.seen.told[0]) == "portalscroll")
+    async def told_about(
+        self, cell: scene.Thing, origin: str, last: tuple[str, ...] = ()
+    ) -> tuple[str, ...]:
+        """What the game says about the item in a cell of the inventory."""
+        self.p.in_front()
+        told = await self.p.told_about(cell.at, last)
+        if self.area != origin or letters(self.seen.right) != "inventory":
+            raise Stopped("区域或背包变了，已停止回城。")
+        return told
 
     # ---- The way to the goal
 

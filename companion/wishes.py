@@ -144,7 +144,7 @@ NUMBER = r"(\d+|[零一二两三四五六七八九十百千万]+)"
 COUNTED = r"\s*(?:个|颗|块|枚|只|瓶|张|份)?"
 
 # Where it is done, and what is done there.
-PLACE = "浮士德|福士德|佛士德|弗士德|浮世德|福斯特|faustus|交易所|通货交易|通货兑换|currency exchange"
+PLACE = "浮士德|福士德|佛士德|弗士德|浮世德|福斯特|faustus|交易所|交易行|通货交易|通货兑换|currency exchange"
 TURN = "兑换|兑|换|卖|出售|出掉|处理掉?|清理?掉"
 # What comes after the first of these is what the player wants. After the second it is only if it is an item.
 INTO = "(?:兑换|兑|换|卖|变|转)(?:成|为|作)"
@@ -168,6 +168,16 @@ COLLECT = re.compile(
     f"(?:收(?!购)|领).{{0,12}}(?:{DONE})|(?:{DONE}).{{0,12}}(?:收(?!购)|领)",
     re.IGNORECASE,
 )
+# What the orders have brought lies there until somebody takes it. The first of these words mean nothing else. The
+# others do only if the place is named too, or if an order is: where it is, what has come of it, and how somebody gets
+# it.
+TAKES = "收取|领取|收下|收货|领货|取货|提货"
+THERE = f"(?:去|到|在|从|找)?(?:{PLACE})(?:那里|那儿|那边|里面?|处|手[里上])?的?"
+ORDERED = "[换卖买]好|成交|订单|挂单"
+GAINED = f"(?:有|待|已经?)*(?:{ORDERED}|完成|得到|给|[换买卖赚][到来])了?的?"
+# Somebody who asks whether it is done does not want it to be done.
+ASKED = "[了过]吗|没有|没$"
+GETS = "(?:收(?!购)|领|取|拿)(?:一?下|回来?|过来|出来?|了|走|完|好)*(?!(?:进|到|入|回|在)*仓库)"
 FETCH = re.compile(
     f"[拿取](?:一?下|回|走|出|了|完).{{0,12}}(?:{DONE})|(?:{DONE}).{{0,12}}(?:取|拿)",
     re.IGNORECASE,
@@ -236,12 +246,14 @@ FILLERS = (
         "你|我|想要?|需要|(?<!不)要|开始|批量|全部|全都|全|所有|都|一共|统统|一起|分别|一下|一些|现在|仓库里?|背?包里?|身上|手里|手上|这些|那些|"
         "剩下|其他|其余|特别|非常|比较|很|"
         "(?:拿|取|找|翻)出来?|从|把|将|用|拿|去|掉|光|的|之|和|跟|与|以及|还有|但是?|不过|其中|里面|通货|物品|东西|每种|每样|每个|每|种|能|可以|按|市价|行情价|一?点儿?|"
-        "怎么样|再说|还是|就行|就好|也|只|才|还|再|就|先|顺便|另外|然后|那|吧|啊|呢|(?<!除)了|吗|嘛|哦|呀|啦|哈"
+        "怎么样|再说|还是|就行|就好|也|只|才|还|再|就|先|顺便|另外|然后|并且?|那|吧|啊|呢|(?<!除)了|吗|嘛|哦|呀|啦|哈"
     )
     .replace("PLACE", PLACE)
     .replace("TURN", TURN)
 )
 SPACE = r"[\s,，。.!！?？、“”\"'：:；;]+"
+# Words in the names of items that are not written with a capital letter.
+SMALL_WORDS = {"of", "the", "and", "to", "in", "a"}
 
 
 def _word(pattern: str) -> str:
@@ -738,10 +750,26 @@ def _hear(text: str, open_already: bool = False) -> Wish | None:
     )
 
 
+def collected(text: str) -> tuple[bool, str]:
+    """Whether the words are about something that still lies at Faustus, and what else they say."""
+    rest, takes = re.subn(TAKES, " ", text)
+    there = re.search(THERE, rest, re.IGNORECASE)
+    gets = re.search(GETS, rest)
+    brought = gets or re.search(GAINED, rest) or there and there[0].endswith("的")
+    if not (takes or there and brought or gets and re.search(ORDERED, rest)):
+        return False, text
+    for words in (THERE, GAINED, GETS):
+        rest = re.sub(words, " ", rest, flags=re.IGNORECASE)
+    return True, rest
+
+
 def _collects(text: str) -> bool:
     """Whether the player wants what the orders have brought."""
     if COLLECT.search(text):
         return True
+    if re.search(TAKES, text) and not re.search(f"{ADVICE}|{ASKED}|仓库", text):
+        if not about(collected(text)[1]).rest:
+            return True
     rest = re.sub(PLACE, " ", text, flags=re.IGNORECASE)
     gives = re.search(f"(?:{TURN})(?!好|到|完|成的|来的|的)", rest)
     return bool(FETCH.search(text)) and not gives
@@ -834,6 +862,14 @@ def about(text: str) -> Wish:
 def known(name: str) -> str:
     """The right spelling of an item's English name that was read, if it is one of those above."""
     return next((one for one in ITEMS if ocr.same(one, name)), name)
+
+
+def written(name: str) -> str:
+    """A name as it is written everywhere else. The descriptions of the game have it in capitals."""
+    return " ".join(
+        word if word in SMALL_WORDS else word.capitalize()
+        for word in name.lower().split()
+    )
 
 
 def find(text: str) -> tuple[list[str], str]:

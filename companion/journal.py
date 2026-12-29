@@ -137,6 +137,13 @@ def kind_of(area: Entered) -> str | None:
     return "other"
 
 
+def wild(area_id: str) -> bool:
+    """Whether an area is a map, or a part of the campaign outside of its towns. Nobody trades there, and nothing can be
+    stored."""
+    campaign = CAMPAIGN.match(area_id) and not TOWN.match(area_id)
+    return area_id.startswith("Map") or bool(campaign)
+
+
 def readable(area_id: str) -> str:
     """A name for an area the game has not named: MapWorldsCoralRuins is Coral Ruins."""
     words = re.findall(

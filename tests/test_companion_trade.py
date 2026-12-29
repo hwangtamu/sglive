@@ -20,10 +20,12 @@ from companion import (
     landmarks,
     ocr,
     panels,
+    stow,
     trade,
 )
 from companion.app import Companion
 from companion.exchange import Choices, Entry
+from companion.icons import Icons
 from companion.journal import Journal
 from companion.trade import Trader
 from companion.wishes import spoken
@@ -53,6 +55,7 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
     monkeypatch.setattr(ocr, "ready", lambda: True)
     monkeypatch.setattr(landmarks, "FOLDER", tmp_path / "landmarks")
     monkeypatch.setattr(trade, "FOLDER", tmp_path / "exchange")
+    monkeypatch.setattr("companion.icons.FOLDER", tmp_path / "icons")
     readers = {"offers": game.offered, "orders": game.ordered, "typed": game.written}
     readers |= {"covered": game.covers, "stash_open": game.chest_open}
     readers["has_caret"] = game.has_caret
@@ -312,6 +315,39 @@ def test_faustus_is_looked_for_if_he_is_not_in_view(
     assert "3 种一共 17 个" in player.says(SELL)
     assert looked_for == [landmarks.FAUSTUS]
     assert [filled for filled in game.filled.values()] == ([carried] if carried else [])
+
+
+@pytest.mark.parametrize("words", ["去浮士德那里", "把混沌石放回仓库"])
+def test_in_the_wild_nobody_looks_around_for_them(
+    game: Game, monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    pytest.importorskip("cv2")
+    monkeypatch.setattr(landmarks, "match_all", lambda jpeg: [])
+    monkeypatch.setattr(stow, "tip", game.tip_read)
+    monkeypatch.setattr(stow, "grouped", game.grouped)
+    game.filled = {0: (CHAOS, 20)}
+    looks = []
+    for wild in (True, False):
+        game.shown, game.stash_open, game.inventory = "world", False, False
+        player, before = Player(game), game.captures
+        found = out_of_sight(
+            game, player, monkeypatch, landmarks.FAUSTUS, landmarks.STASH
+        )
+        walk_to, player.trader.in_the_wild = player.trader.walk_to, lambda: wild
+
+        async def walk(goal: str) -> None:
+            looks.append(game.captures - before)
+            await walk_to(goal)
+
+        player.trader.walk_to = walk
+        stower = stow.Stower(player.trader, print, print, Icons())
+        for answer in (stower.answer, player.trader.answer):
+            if said := asyncio.run(answer(words, GAME[0], player.begin)):
+                break
+        assert len(found) == 1 and ("打开了" in said or "放回仓库了" in said)
+        game.filled = {0: (CHAOS, 20)}
+    # In the wild it only looks whether a window is open and whether something hangs on the pointer.
+    assert looks[0] <= 6 and looks[1] - looks[0] >= 4
 
 
 def test_the_player_hears_why_faustus_was_not_found(

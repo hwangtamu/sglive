@@ -15,8 +15,9 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
-from companion import exchange, scene, stow, wishes
+from companion import exchange, icons, scene, stow, wishes
 from companion.control import KEY_CODES
 from companion.ocr import same
 from companion.panels import BAG, Panels
@@ -42,6 +43,9 @@ from companion.exchange import (
 from companion.stow import Tip
 from PIL import Image, ImageDraw, ImageFont
 from tests.bazaar import Bazaar, Stand
+
+if TYPE_CHECKING:
+    import numpy as np
 
 GAME = (501, "Path of Exile com.GGG.PathOfExile")
 # A window on a Mac with a title bar that is 28 high.
@@ -245,7 +249,8 @@ class Game:
         self.pass_time(LOOK_SECONDS)
         self.searched |= {self.word} - {""}
         self.seen = self.blur(self.snapshot())
-        picture = jpeg(draw(self.seen)) if self.drawn else BLANK
+        plain = BLANK if self.seen.tip is None else BRIGHT
+        picture = jpeg(draw(self.seen)) if self.drawn else plain
         return SimpleNamespace(jpeg=picture, pointer=(0.5, 0.5), frame=FRAME)
 
     @contextlib.contextmanager
@@ -1008,22 +1013,27 @@ class Game:
         rows = self.tab_rows() if self.seen.stash_open else ()
         return [scene.Thing(self.smudged(name), row, scene.TABS) for name, row in rows]
 
-    def tip_read(self, image: Image.Image, at: Point, where: Box) -> Tip | None:
-        """companion.stow, for the last picture."""
-        if self.seen.tip is None or where != self.tips_stand:
+    def tip_read(
+        self, image: Image.Image, at: Point, where: Box = stow.ABOVE
+    ) -> Tip | None:
+        """companion.stow, for the last picture, or for an earlier one where nothing was explained."""
+        dark = image.getpixel((0, 0)) == (0, 0, 0)
+        if dark or self.seen.tip is None or where != self.tips_stand:
             return None
         _, name, number = self.seen.tip
-        # What is worn has no number.
-        return None if name in WORN else Tip(wishes.known(self.smudged(name)), number)
+        if name in WORN:
+            return stow.NO_STACK if where == stow.ABOVE else None
+        return Tip(wishes.known(self.smudged(name)), number)
 
     def grouped(
         self, image: Image.Image, cells: Sequence[Point], size: Point
-    ) -> list[list[Point]]:
+    ) -> list[icons.Kind]:
+        """companion.icons, for the last picture."""
         kinds: dict[str, list[Point]] = {}
         for at in cells:
             index = next(i for i in self.seen.items if math.dist(cell(i), at) < 0.01)
             kinds.setdefault(self.seen.items[index][0], []).append(at)
-        return list(kinds.values())
+        return [icons.Kind(cut_out(item), spots) for item, spots in kinds.items()]
 
     def outside(self, image: Image.Image) -> Outside:
         person = FAUSTUS[0], FAUSTUS[1] - 0.07 * HEIGHT / FRAME[3]
@@ -1068,7 +1078,10 @@ def jpeg(image: Image.Image) -> bytes:
 
 
 # A picture that nobody looks at. It is small, because it is taken very often.
-BLANK = jpeg(Image.new("RGB", (int(FRAME[2] / SMALLER), int(FRAME[3] / SMALLER))))
+BLANK, BRIGHT = (
+    jpeg(Image.new("RGB", (int(FRAME[2] / SMALLER), int(FRAME[3] / SMALLER)), ink))
+    for ink in ("black", "white")
+)
 
 GOLD, TAN, GREY, WHITE, RED = "#c8a45c", "#a38d6d", "#6f6f6f", "#f2f2f2", "#d2281e"
 PANEL, FIELD, SLOT = "#120e0a", "#060505", "#2b2118"
@@ -1235,6 +1248,17 @@ def icon(item: str, size: float) -> Image.Image:
         pen.ellipse((x, y, x + 40 + wide / 2, y + 40 + high / 2), ink, "black")
     side = round(0.9 * size * HEIGHT)
     return image.resize((side, side), Image.Resampling.LANCZOS, image.getbbox())
+
+
+def cut_out(item: str) -> np.ndarray:
+    """The icon of an item as the companion cuts it out of a picture."""
+    import numpy as np
+
+    side = icons.CELL + 2 * icons.RIM
+    image = Image.new("RGB", (side, side), PANEL)
+    drawn = icon(item, icons.CELL / HEIGHT)
+    image.paste(drawn, ((side - drawn.width) // 2, (side - drawn.height) // 2), drawn)
+    return np.asarray(image, dtype=np.float32)
 
 
 def paste(image: Image.Image, item: str, spot: Point, size: float = CELL_PITCH) -> None:

@@ -39,7 +39,8 @@ from companion.answer import (
     with_facts,
 )
 from companion.captions import Captions
-from companion.journal import Journal, Question
+from companion.icons import Icons
+from companion.journal import Journal, Question, wild
 from companion.keys import KEYS
 from companion.log import find_log, log_of
 from companion.looks import Looks
@@ -137,8 +138,11 @@ class Companion:
         self.trader = trade.Trader(
             desktop, self.consult, speaker.show, note, self.walk_to
         )
+        self.trader.in_the_wild = lambda: wild(journal.state.area_id)
         self.arbitrage = arbitrage.Arbitrage(self.trader, speaker.show, note)
-        self.stower = stow.Stower(self.trader, speaker.show, note)
+        # What lies in the inventory, as the icons tell.
+        self.icons = Icons()
+        self.stower = stow.Stower(self.trader, speaker.show, note, self.icons)
         # Where the stash and Faustus are, as the small map tells.
         self.places = places.Places()
         # The chart of the last walk through unknown land, and in which area that was.

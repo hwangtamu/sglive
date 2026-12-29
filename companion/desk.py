@@ -337,6 +337,8 @@ class Desk:
             return exchange.outside(image).stash
 
         trader = self.trader
+        if trader.walk_to and trader.in_the_wild():
+            return
         for look in (partial(trader.until, seconds=trade.NAMES_SHOWN), trader.labelled):
             if at := await look(named):
                 self.note(f"仓库的名字：{at}")
