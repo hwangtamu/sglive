@@ -50,12 +50,24 @@ STRAIGHT = 2.2
 FAINT = 3
 # Shorter ones are parts of a picture.
 SHORTEST, SHORTEST_RIM = 9, 12
-# The thick one ends at walls. So close to it no wall can be told from its light borders, and so far from its end the
-# wall is at most.
-BORDERS, ENDS = 4, 10
+# The thick one ends at walls. So close to it no wall can be told from its light borders, so much of it tells where its
+# ends are, and so far from an end the wall is at most.
+BORDERS, ENDS, JOINS = 4, 10, 16
 # A door, a bridge or a slope is a mark of amber or yellow, of so many pixels across at least. Where a line goes over
 # it, that is pink. This is how much green and blue there is in both, as shares of the red.
 MARK, AMBER, PINK = 3, ((0.5, 0.9), (0, 0.35)), ((0.68, 0.92), (0.55, 0.88))
+# A bridge has more green in it than a door, and it is longer.
+YELLOW, SHORTEST_BRIDGE = 0.73, 12
+# The thick line is grey there, no farther than so many pixels from the mark: that is how dark it is at most, how much
+# lighter than what is beside it at least, and how much more red or blue than anything else there may be in it. So many
+# pixels of that count if it is so long, and if the line goes on in its own colour. That can be a spot beside the mark.
+# So much more blue and green than red it has, and it is so large at least.
+OVER_MARK, GREY, TINTED = 8, (90, 25), (4, 20)
+GREYS, SHORTEST_GREY, BLUER, SPOT = 8, 8, 30, 3
+
+# Of so many pixels of wall the small map has more nearly always, and a picture of the world seldom. And so many are
+# hardly ever there without a map.
+LINED, SURELY_LINED = 400, 1000
 
 # The signs. An orange one has nearly no white in it. The ring of a waypoint is lilac and that of a portal light blue:
 # it has so much more green in it than red at least.
@@ -193,14 +205,19 @@ def square(corner: Image.Image) -> np.ndarray:
     )
 
 
-def shown(square: np.ndarray) -> bool:
-    """Whether the small map is there, with the sign of the character in its middle."""
+def shown(square: np.ndarray, marks: Marks | None = None) -> bool:
+    """Whether the small map is there, with the sign of the character in its middle.
+
+    A name can cover most of that sign. If there are enough of the lines of a map, what is left of the sign will do.
+    """
     x, y = map(round, MIDDLE)
     red, green, blue = (
         square[y - 9 : y + 10, x - 9 : x + 10, n].astype(np.int16) for n in range(3)
     )
-    orange = (red > 120) & (red - blue > 45) & (red - green > 18)
-    return int(orange[3:-3, 3:-3].sum()) >= 14 and int(orange.sum()) < 170
+    # The bridge that the character can be on is yellow, that is, it has more green.
+    orange = (red > 120) & (red - blue > 45) & (red - green > 45)
+    least = 4 if marks is not None and int(marks.walls.sum()) > LINED else 14
+    return int(orange[3:-3, 3:-3].sum()) >= least and int(orange.sum()) < 170
 
 
 def read(square: np.ndarray) -> Marks:
@@ -212,9 +229,10 @@ def read(square: np.ndarray) -> Marks:
 
     colours = square.astype(np.float32)
     red, green, blue = (colours[..., n] for n in range(3))
-    lines, pieces = _lines(blue - np.maximum(red, green), THIN, LILAC, SHORTEST)
-    rim, _ = _lines(np.minimum(green, blue) - red, THICK, BLUE, SHORTEST_RIM)
     light = np.minimum(np.minimum(red, green), blue)
+    bluer = np.minimum(green, blue) - red
+    lines, pieces = _lines(blue - np.maximum(red, green), THIN, LILAC, SHORTEST)
+    rim, blues = _lines(bluer, THICK, BLUE, SHORTEST_RIM)
 
     outside = np.ones((SIDE, SIDE), bool)
     outside[TOP:BOTTOM, LEFT:RIGHT] = False
@@ -231,18 +249,34 @@ def read(square: np.ndarray) -> Marks:
     at_mark = cv2.dilate(mark, around) > 0
     ridges = _ridge(light, THIN)[0] > FAINT
     pink = coloured(PINK) & at_mark & ridges
+    # Between a mark and the grey of the ground there is such a colour too. But a line is lighter than both its sides.
+    close, line = np.ones((3, 3), np.uint8), np.where(pink | pieces, light, 0)
+    pink &= cv2.dilate(line, close) >= cv2.dilate(light, close)
     # Signs of these colours are brighter.
     golden = (red - blue > 80) & (red > 150) & ~(at_mark & (red < 200))
-    hidden |= cv2.dilate(golden.astype(np.uint8), np.ones((7, 7), np.uint8))
+    golden = cv2.dilate(golden.astype(np.uint8), np.ones((7, 7), np.uint8))
+    hidden |= golden
     x, y = map(round, MIDDLE)
     hidden[y - 8 : y + 9, x - 8 : x + 9] = 1
     hidden[outside] = 1
     lines, pieces = lines | pink, pieces | pink
+    # Along a bridge the line is lilac and pink by turns. Each of these pieces is short, but not all of them together.
+    bridge = _long(mark & (green > YELLOW * red), SHORTEST_BRIDGE)
+    along = (cv2.dilate(bridge, around) > 0) & pieces & (hidden == 0)
+    along = along.astype(np.uint8)
+    along &= _long(cv2.dilate(along, close), SHORTEST + 2)
     lines[hidden > 0] = rim[hidden > 0] = False
     rim = _long(rim.astype(np.uint8), SHORTEST_RIM)
+    if (mark & ~golden).any():
+        size = (2 * OVER_MARK + 1,) * 2
+        near = cv2.dilate(mark & ~golden, np.ones(size, np.uint8)) & (hidden == 0)
+        grey = (light > GREY[0]) & (_ridge(light, THICK)[0] > GREY[1])
+        grey &= (bluer > -TINTED[0]) & (blue - np.maximum(red, green) < TINTED[1])
+        sure = (bluer > BLUER) & (hidden == 0)
+        rim |= _grown(grey & (near > 0), blues & (hidden == 0) | sure, sure)
     beside = cv2.dilate(rim, around) > 0
-    lines[beside] = False
-    walls = _long(lines.astype(np.uint8), 8)
+    lines[beside] = along[beside] = False
+    walls = _long(lines.astype(np.uint8), 8) | along
     _join(rim, walls)
 
     signs, far = _no_signs(), _no_signs()
@@ -251,8 +285,7 @@ def read(square: np.ndarray) -> Marks:
     )
     white = (light > 120) & ~outside
     pale = cv2.dilate(
-        (white & (blue > 170) & (blue - red > 14)).astype(np.uint8),
-        np.ones((3, 3), np.uint8),
+        (white & (blue > 170) & (blue - red > 14)).astype(np.uint8), close
     )
     for mask, across, down, least in (
         (orange, (7, 20), (10, 26), 70),
@@ -398,6 +431,20 @@ def _lines(
     return keep[labels], mask > 0
 
 
+def _grown(grey: np.ndarray, blues: np.ndarray, sure: np.ndarray) -> np.ndarray:
+    """The grey parts of the thick line, with all that is connected to them in its own colour. Without anything of which
+    that is sure they are rocks."""
+    import cv2
+
+    both = (grey | blues).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(both, connectivity=8)
+    keep = np.maximum(stats[:, 2], stats[:, 3]) >= SHORTEST_GREY
+    keep &= np.bincount(labels[grey & ~blues], minlength=count) >= GREYS
+    keep &= np.bincount(labels[sure], minlength=count) >= SPOT
+    keep[0] = False
+    return keep[labels]
+
+
 def _join(rim: np.ndarray, walls: np.ndarray) -> None:
     """Lets the thick line go on to the walls that are close to its ends."""
     import cv2
@@ -414,14 +461,14 @@ def _join(rim: np.ndarray, walls: np.ndarray) -> None:
     number, labels = cv2.connectedComponents((off > 0.35 * ENDS).astype(np.uint8))
     for n in range(1, number):
         y, x = np.unravel_index(np.argmax(off * (labels == n)), off.shape)
-        top, left = max(0, y - ENDS), max(0, x - ENDS)
-        there = walls[top : y + ENDS + 1, left : x + ENDS + 1]
+        top, left = max(0, y - JOINS), max(0, x - JOINS)
+        there = walls[top : y + JOINS + 1, left : x + JOINS + 1]
         pieces, those = cv2.connectedComponents(there)
         for piece in range(1, pieces):
             rows, columns = np.nonzero(those == piece)
             far = np.hypot(rows + top - y, columns + left - x)
             k = np.argmin(far)
-            if far[k] <= ENDS:
+            if far[k] <= JOINS:
                 to = int(columns[k] + left), int(rows[k] + top)
                 cv2.line(rim, (int(x), int(y)), to, 1)
 
@@ -577,14 +624,9 @@ def _mended(lines: np.ndarray, trail: np.ndarray) -> np.ndarray:
     import cv2
 
     found, here = np.zeros(lines.shape, np.uint8), lines.astype(np.uint8)
-    # Only where another line is close, and where all cells beside one are on the same side.
-    some, few = np.ones((MENDS + 2,) * 2, np.uint8), np.ones((3, 3), np.uint8)
-    narrow = cv2.erode(
-        cv2.dilate(here, some, None, (0, 0)), some, None, (MENDS + 1,) * 2
-    )
-    narrow = cv2.dilate(narrow & ~here, few) & here
+    # Only where all cells beside one are on the same side.
     beside = cv2.filter2D(here, -1, BESIDE, borderType=cv2.BORDER_CONSTANT)
-    rows, columns = np.nonzero(narrow & cv2.LUT(beside, TIPS))
+    rows, columns = np.nonzero(here & cv2.LUT(beside, TIPS))
     if not len(rows):
         return found
     # The squares around all of these cells, and what is connected with the middle of each.
@@ -614,12 +656,15 @@ def _mended(lines: np.ndarray, trail: np.ndarray) -> np.ndarray:
     crosses = line[:, down, right]
     once = (crosses & ~np.roll(crosses, 1, 1)).sum(1) == 1
     # A thin wall that ends looks like a thick line.
-    solid = np.pad(cv2.erode(here, few), 2)
+    solid = np.pad(cv2.erode(here, np.ones((3, 3), np.uint8)), 2)
     solid = np.lib.stride_tricks.sliding_window_view(solid, (5, 5))[rows, columns]
     thin = ~solid.any((1, 2))
     steps, count = np.arange(size) - AROUND, line.sum((1, 2))
     way = -np.stack([line.sum(1) @ steps, line.sum(2) @ steps], 1) / count[:, None]
-    for n in np.flatnonzero(once & thin & (np.hypot(*way.T) > PAST)):
+    # And only where another line is close.
+    close = np.hypot(*np.meshgrid(steps, steps)) <= MENDS
+    other = (squares & ~line & close).any((1, 2))
+    for n in np.flatnonzero(once & thin & other & (np.hypot(*way.T) > PAST)):
         # What it points to that is no part of it.
         off = np.argwhere(squares[n] & ~line[n])[:, ::-1] - AROUND
         far = np.hypot(*off.T)

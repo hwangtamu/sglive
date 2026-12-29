@@ -114,6 +114,8 @@ class Wilds(Hideout):
         # Whether the large map is shown in the place of the small one, whether the player has a small one at all, and
         # until when an area loads.
         self.large_map, self.has_map, self.loaded = False, True, 0.0
+        # Whether somebody's name hides the sign of the character on the small map.
+        self.beside_somebody = False
         # Where the small map shows a waypoint, and there is none.
         self.ghosts: list[Place] = []
         # Somebody whose name cannot be read, and what a click there brings up. While somebody talks nobody walks.
@@ -375,6 +377,8 @@ class Wilds(Hideout):
         for step in (3, -3):
             ends = (x - 3, y - step), (x + 3, y + step)
             cv2.line(picture, *ends, (225, 95, 45), 2, cv2.LINE_AA)
+        if self.beside_somebody:
+            _name(picture, x, y)
         picture = cv2.GaussianBlur(picture, (0, 0), 0.55)
         picture += self.noise.normal(0, 2, picture.shape)
         return np.clip(picture, 0, 255).astype(np.uint8)
@@ -389,6 +393,13 @@ def _scenery(noise: np.random.Generator) -> np.ndarray:
 def _paint(picture: np.ndarray, mask: np.ndarray, colour, strength: float) -> None:
     soft = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.6)[..., None] * strength
     picture[:] = picture * (1 - soft) + np.array(colour, np.float32) * soft
+
+
+def _name(picture: np.ndarray, x: int, y: int) -> None:
+    letters = np.zeros(picture.shape[:2], np.uint8)
+    cv2.putText(letters, "NESSA", (x - 30, y + 6), 3, 0.6, 1, 2)
+    picture[y - 9 : y + 10, x - 32 : x + 33] = 24
+    picture[letters > 0] = 190
 
 
 def _arch(picture: np.ndarray, x: int, y: int) -> None:

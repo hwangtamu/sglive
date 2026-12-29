@@ -6,13 +6,14 @@ The models of PP-OCRv6 are part of the rapidocr package, so nothing is downloade
 from __future__ import annotations
 
 import functools
+import math
 import os
 import re
 import statistics
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from os.path import commonprefix
 from typing import NamedTuple
 
@@ -33,6 +34,12 @@ THREADS = 4
 CARD = "DmlExecutionProvider"
 SAMPLE = "STASH", "Map Device", "Chaos Orb", "Highlight Items", "INVENTORY", "Waypoint"
 SAMPLE_SIZE, ROUNDS = (1920, 1080), 4
+# The card gets ten times as slow when the game and a large model fill its memory, and that can begin and end at any
+# time. When so many screens in a row took longer than the processor needs, both of them read the same one. After so
+# many seconds they do that again, and after twice as many the next time, but not more than so many.
+SLOW_SCREENS, AGAIN, SELDOM = 3, 60, 600
+# What has at least so many pixels is a screen. For less than that both are quick.
+SCREEN = 1_000_000
 
 
 class Word(NamedTuple):
@@ -89,13 +96,74 @@ def _near(word: str, other: str) -> bool:
 _one_at_a_time = threading.Lock()
 
 
-# Which one reads, and how long both of them took for the sample, for the player to see.
+# How long both of them took for the sample, for the player to see, and what gets told that the other one reads now.
 speed = ""
+tell: Callable[[str], None] = print
+
+
+class _Quicker:
+    """Reads with the graphics card, or with the processor as long as that is quicker."""
+
+    def __init__(self, card, usual, quick: float, seconds: float) -> None:
+        self.card, self.usual = card, usual
+        self.engine = card if quick < seconds else usual
+        # How long the processor takes for a screen, and how many in a row took the card longer.
+        self.seconds, self.slow = seconds, 0
+        self.wait, self.again, self.trial = AGAIN, time.monotonic() + AGAIN, None
+
+    def __getattr__(self, name: str):
+        return getattr(self.engine, name)
+
+    def __call__(self, pixels, **how):
+        engine = self.engine
+        found, taken = _timed(engine, pixels, how)
+        if pixels.shape[0] * pixels.shape[1] < SCREEN:
+            return found
+        if engine is self.usual:
+            self.seconds = taken
+            if time.monotonic() > self.again:
+                self.again = math.inf
+                self.trial = threading.Thread(target=self._try, args=(pixels, how))
+                self.trial.start()
+            return found
+        self.slow = self.slow + 1 if taken > self.seconds else 0
+        if self.slow >= SLOW_SCREENS:
+            self.slow = 0
+            _, self.seconds = _timed(self.usual, pixels, how)
+            if self.seconds < taken:
+                self._not_yet()
+                self.engine = self.usual
+                tell(
+                    f"显卡读一屏字要 {taken:.2f} 秒了，多半是显存满了。先用处理器，它要 {self.seconds:.2f} 秒"
+                )
+        return found
+
+    def _try(self, pixels, how: dict) -> None:
+        """Runs beside the reading. The card gets ready for its work first, and so that does not count."""
+        try:
+            _, taken = [_timed(self.card, pixels, how) for _ in range(2)][-1]
+        except Exception:
+            taken = math.inf
+        if taken < self.seconds:
+            self.engine = self.card
+            tell(f"显卡读一屏字又只要 {taken:.2f} 秒了，换回显卡")
+        else:
+            self._not_yet()
+
+    def _not_yet(self) -> None:
+        self.again = time.monotonic() + self.wait
+        self.wait = min(2 * self.wait, SELDOM)
+
+
+def _timed(engine, pixels, how: dict) -> tuple:
+    begin = time.perf_counter()
+    found = engine(pixels, **how)
+    return found, time.perf_counter() - begin
 
 
 @functools.cache
 def _engine():
-    """What reads: the processor, or the graphics card if it is there and quicker. The game is at work on it too."""
+    """What reads: the processor, and the graphics card if there is one. The game is at work on that too."""
     global speed
     engine = _made()
     if not _has_card():
@@ -107,7 +175,7 @@ def _engine():
         # The driver may be too old for it.
         return engine
     speed = f"显卡 {quick:.2f} 秒，处理器 {usual:.2f} 秒"
-    return card if quick < usual else engine
+    return _Quicker(card, engine, quick, usual)
 
 
 def _has_card() -> bool:

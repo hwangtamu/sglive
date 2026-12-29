@@ -148,6 +148,7 @@ async def run(settings: Settings, wishes: Sequence[str] = ()) -> None:
                 note(f"{ocr.MISSING}。没有它就不能兑换，每一步也都要传截图，会慢很多。")
             elif ocr.speed:
                 note(f"读一屏字：{ocr.speed}，用快的那个")
+                ocr.tell = note
         else:
             note(
                 "只看不动：sglive.yaml 里的 companion_control 没有打开，我只回答问题，不操作"

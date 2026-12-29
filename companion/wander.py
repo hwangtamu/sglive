@@ -361,9 +361,11 @@ class Walk:
     def take(self, corner: Image.Image) -> bool:
         square = chart.square(corner)
         marks = chart.read(square)
-        if not chart.shown(square) and not self.chart.still(marks):
-            # The sign of an exit can hide that of the character, but never all the lines too.
-            return False
+        if not (chart.shown(square, marks) or self.chart.still(marks)):
+            # The sign of an exit or a name can hide that of the character, but never all the lines too. If its key was
+            # pressed twice, these are not the lines of the large map.
+            if self.tabbed < 2 or int(marks.walls.sum()) < chart.SURELY_LINED:
+                return False
         self.marks = marks
         if self.known and self.known.still(marks):
             self.chart = self.known
@@ -617,7 +619,7 @@ class Walk:
             self.tabbed += 1
             p.note("看不到小地图，按一下 Tab")
             await p.press("tab")
-        elif self.hidden:
+        elif self.hidden and not await self.look():
             raise Stopped(NO_MAP)
         if self.chart.trail:
             self.hidden = 0

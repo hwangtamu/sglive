@@ -112,6 +112,65 @@ def test_the_mark_of_a_door_hides_no_line(door: bool) -> None:
     assert not marks.hidden[45:155, 110:140].any()
 
 
+def test_the_side_of_a_door_is_no_line() -> None:
+    """Between its amber and the grey of the ground there is something as pink as a line on a mark. But a line is lighter
+    than what is beside it. This would shut the door."""
+    picture = np.full((chart.SIDE, chart.SIDE, 3), (8, 12, 14), np.uint8)
+    ground = [(59, 56, 45), (63, 59, 47), (76, 70, 61), (83, 78, 75)]
+    side = [(105, 85, 61), (141, 94, 31)]
+    for x, colour in enumerate(ground + side + 9 * [(142, 98, 17)], 120):
+        picture[95:112, x] = colour
+    assert not chart.read(picture).walls.any()
+
+
+@pytest.mark.parametrize("bridge", [True, False])
+def test_a_line_in_short_pieces_is_the_side_of_a_bridge(bridge: bool) -> None:
+    """It is lilac and pink there by turns. A door has such pieces around it too, but there one gets through."""
+    ground, pink = (157, 126, 16) if bridge else (133, 88, 20), (147, 115, 118)
+    pieces = [
+        ((x, 106 + n % 2), (x + 4, 106 + n % 2), 2, WALL if n % 2 else pink)
+        for n, x in enumerate(range(100, 160, 7))
+    ]
+    marks = painted(((98, 100), (164, 100), 9, ground), *pieces)
+    seen = marks.walls[103:111, 102:158].any(0)
+    assert seen.mean() > 0.6 if bridge else not seen.any()
+
+
+def test_the_way_out_over_a_bridge_is_seen() -> None:
+    """There is no other way out of a room, and the thick line lies over it. On the yellow of a bridge that is grey, and
+    what lies between the two is as pink as a wall that goes over a mark. These are the colours of the game.
+    """
+    x, y = map(round, MIDDLE)
+    left, top, low, end = x - 30, y - 40, y + 25, y + 80
+    yellow, grey, faded = (141, 104, 18), (118, 124, 126), (73, 57, 32)
+    colours = [yellow] * (end - low - 3) + [(138, 116, 93), (124, 122, 112)]
+    colours += [grey] * 3 + [(105, 90, 67), faded, (39, 32, 16)]
+    rows = enumerate(colours, low)
+    ground = [((x - 4, row), (x + 4, row), 1, colour) for row, colour in rows]
+    turns = [(x - 7, end + 8), (x - 7, low), (left, low), (left, top)]
+    turns += [(2 * x - across, down) for across, down in reversed(turns)]
+    walls = [(one, two, 2, WALL) for one, two in itertools.pairwise(turns)]
+    ends = [((at, end), (at, end + 2), 2, (4, 102, 129)) for at in (x - 6, x + 6)]
+    known, marks = Chart(), painted(*ground, *walls, *ends)
+    assert marks.rim[end - 2 : end + 4, x - 3 : x + 4].any(0).all()
+    assert not marks.walls[low + 5 : end + 4, x - 4 : x + 5].any()
+    for _ in range(3):
+        known.take_in(marks)
+    (goal,) = known.ways().goals()
+    assert math.dist(goal.at, (known.at[0], known.at[1] + end - y)) < 8
+
+
+def test_the_stones_beside_a_door_are_no_edge() -> None:
+    """They are as grey as the thick line is on a mark. But no line goes on from there."""
+    amber, stones = (133, 88, 20), (112, 114, 112)
+    line = ((120, 40), (120, 160), 3, WALL)
+    marks = painted(
+        ((128, 95), (128, 107), 9, amber), ((138, 80), (138, 120), 5, stones), line
+    )
+    assert not marks.rim.any()
+    assert marks.walls[45:155, 117:124].any(1).all()
+
+
 @pytest.mark.parametrize(
     "turns, rock",
     [
@@ -131,8 +190,10 @@ def test_a_wall_that_turns_sharply_is_one_line(turns: list, rock: bool) -> None:
     assert all(near[y, x] for x, y in turns)
 
 
-def test_the_edge_of_what_was_seen_ends_at_the_walls() -> None:
-    """Close to its light borders no wall can be told from them. But nobody gets through there."""
+@pytest.mark.parametrize("missing", [0, 16])
+def test_the_edge_of_what_was_seen_ends_at_the_walls(missing: int) -> None:
+    """Close to its light borders no wall can be told from them, and rocks can hide a little more of it. But nobody gets
+    through there."""
     left, right, top, bottom = 90, 250, 50, 130
     edge = (left + 2, bottom), (right - 2, bottom)
     marks = painted(
@@ -140,7 +201,7 @@ def test_the_edge_of_what_was_seen_ends_at_the_walls() -> None:
         (*edge, 3, RIM),
         ((left, bottom), (left, top), 3, WALL),
         ((left, top), (right, top), 3, WALL),
-        ((right, top), (right, bottom), 3, WALL),
+        ((right, top), (right, bottom - missing), 3, WALL),
     )
     free = ((marks.walls | marks.rim) == 0).astype(np.uint8)
     _, labels = cv2.connectedComponents(free, connectivity=4)
@@ -155,6 +216,22 @@ def test_the_map_is_there_or_not(game: Wilds) -> None:
     assert shown()
     game.has_map = False
     assert not shown()
+
+
+def test_the_character_is_seen_on_a_bridge_and_behind_a_name(game: Wilds) -> None:
+    game.loaded, game.land.seen[:] = 0.0, 1
+    x, y = map(round, MIDDLE)
+    on_bridge = chart.square(game.corner(0, 0.27)[0]).copy()
+    ground = on_bridge[y - 12 : y + 13, x - 12 : x + 13]
+    ground[ground.max(axis=2) < 140] = 157, 120, 16
+    assert chart.shown(on_bridge)
+    behind = chart.square(game.corner(0, 0.27)[0]).copy()
+    marks = chart.read(behind)
+    behind[y - 9 : y + 3, x - 30 : x + 30] = 190
+    assert chart.shown(behind, marks) and not chart.shown(behind)
+    # The large map has lines too, but there is nothing in its middle.
+    behind[y : y + 9, x - 30 : x + 30] = 190
+    assert not chart.shown(behind, marks)
 
 
 def test_signs_are_known_by_their_colours(game: Wilds) -> None:
@@ -676,9 +753,34 @@ THIN = """
 """
 
 
+# A cell of a wall was not seen, and the wall runs down there. So it was in the game.
+SLANTED = """
+###########################
+#...............#.........#
+#...............#.........#
+#..............##.........#
+#.............##..........#
+#.X..........##...........#
+#............#............#
+#..........#............@.#
+#.........##..............#
+#.........#...............#
+#........##...............#
+#........#................#
+#........#................#
+###########################
+"""
+
+
 @pytest.mark.parametrize(
     "plan, reached",
-    [(DOOR, "a"), (DOOR.replace("b", "#"), ""), (ALONG, "a"), (THIN, "X")],
+    [
+        (DOOR, "a"),
+        (DOOR.replace("b", "#"), ""),
+        (ALONG, "a"),
+        (THIN, "X"),
+        (SLANTED, ""),
+    ],
 )
 def test_there_is_a_way_back_but_nowhere_else(plan: str, reached: str) -> None:
     """The line of a door stays for a while when the door is open already. But a wall that the character has only come

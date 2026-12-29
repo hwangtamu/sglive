@@ -535,6 +535,12 @@ def test_the_large_map_gives_way_to_the_small_one(coast: Wilds, look: int) -> No
     assert "通到 The Mud Flats" in played.said and not coast.large_map
 
 
+def test_a_name_over_the_character_does_not_matter(coast: Wilds) -> None:
+    coast.beside_somebody, coast.land.seen[:] = True, 1
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said and not coast.large_map
+
+
 def test_without_a_small_map_nobody_walks(coast: Wilds) -> None:
     coast.has_map, place = False, coast.place
     played = request(coast, "找出口", area=coast.area)
