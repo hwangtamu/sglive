@@ -529,6 +529,17 @@ def test_lines_can_be_forgotten_but_no_signs(game: Wilds) -> None:
     follow(game, known, [(-9, 0)] * 8)
 
 
+def test_ways_are_found_after_everything_was_forgotten(game: Wilds) -> None:
+    known = Chart()
+    known.add(look(game))
+    # The character has come from far beyond of what is known then.
+    x, y = known.at
+    for far in (4, 0):
+        known.trail.insert(0, (x - far * UNIT, y - far * UNIT))
+    known.forget(look(game))
+    assert known.ways().goals()
+
+
 def test_a_sign_is_noted_once(game: Wilds) -> None:
     known = Chart()
     known.add(look(game))

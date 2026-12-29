@@ -441,20 +441,21 @@ async def click_each(
             await click_at(x, y, flags=held)
 
 
-async def hold_button(x: float, y: float) -> None:
-    """Presses the left button at a point of the screen and leaves it down. The character follows the pointer then."""
+async def hold_button(x: float, y: float, right: bool = False) -> None:
+    """Presses a button at a point of the screen and leaves it down. With the left one the character follows the pointer
+    then."""
     _mouse("Moved", x, y)
     await asyncio.sleep(HOVER_S)
-    _mouse("Down", x, y, count=1)
+    _mouse("Down", x, y, right, count=1)
 
 
-def lead_to(x: float, y: float) -> None:
-    """Moves the pointer while the left button is down."""
-    _mouse("Dragged", x, y)
+def lead_to(x: float, y: float, right: bool = False) -> None:
+    """Moves the pointer while a button is down."""
+    _mouse("Dragged", x, y, right)
 
 
-def let_go(x: float, y: float) -> None:
-    _mouse("Up", x, y, count=1)
+def let_go(x: float, y: float, right: bool = False) -> None:
+    _mouse("Up", x, y, right, count=1)
 
 
 async def drag_to(x1: float, y1: float, x2: float, y2: float) -> None:

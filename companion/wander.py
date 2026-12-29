@@ -5,7 +5,7 @@ corner tells where to go. Several times a second it is added to a chart (chart.p
 where nobody has been, until there is the sign of an exit or a waypoint. Beside that the whole window is read now and
 then: an exit has a plate that says where it leads to, a window can be in the way, and the character can be in trouble.
 
-It only walks. It does not fight.
+It only walks. What fights on the way is in clearing.py.
 """
 
 from __future__ import annotations
@@ -177,16 +177,13 @@ THERE = re.compile(
     re.IGNORECASE,
 )
 # How the large model can write a town.
-# The program does not fight, and the model must not try: it clicks on portals instead, and there are only six.
+# The model must not try that: it clicks on portals, and there are only six.
 FIGHTS = re.compile(
     rf"{POLITE}(?: ?(?:打|杀|清|刷|击杀|攻击|消灭)(?:掉|完|光|一?下)*(?:所有|全部|这些|附近的?)*"
     r"(?:小?怪物?|图|地图|boss|首领))+"
     r"(?:去|吧|呗|了|一下|完)*[。.!！]?|"
     r"(?:please )?(?:clear|farm)(?: (?:the|this|my))? map[.!]?|kill (?:the )?monsters[.!]?",
     re.IGNORECASE,
-)
-NO_FIGHTS = (
-    "打怪清图我还不会，所以没有动。你来打；说“边打边捡”，我就在旁边捡通货和暗金。"
 )
 TOWN_NAMES = {
     "城",
@@ -243,8 +240,14 @@ class Elsewhere(Stopped):
     """The character is in another area than the one it was walking through."""
 
 
+class Explored(Stopped):
+    """The character has been everywhere it can get to."""
+
+
 class Walk:
     """The way through one area, from where the character is to the first sign that will do."""
+
+    longest = LONGEST
 
     def __init__(
         self,
@@ -304,7 +307,7 @@ class Walk:
 
     async def go(self) -> Found:
         """Walks until the character is beside such a sign."""
-        until, first = clock() + LONGEST, True
+        until, first = clock() + self.longest, True
         try:
             # What can be read from here tells which of the signs is which.
             await self.read_names()
@@ -326,7 +329,9 @@ class Walk:
                 if found := self.arrived():
                     await self.rest()
                     return found
-                if self.stands():
+                if await self.busy():
+                    pass
+                elif self.stands():
                     await self.get_free()
                 elif not await self.read_plate():
                     await self.steer()
@@ -336,8 +341,17 @@ class Walk:
             self.halt()
             self.stop_reading()
             self.guide.remember(self.chart)
-        minutes = f"走了 {LONGEST / 60:.0f} 分钟还没找到，我先停下来。"
+        minutes = f"走了 {self.longest / 60:.0f} 分钟还没找到，我先停下来。"
         raise Stopped(minutes + self.exits_seen())
+
+    async def busy(self) -> bool:
+        """Whether there is something else to do than walking, and does a part of that."""
+        return False
+
+    @property
+    def holding(self) -> bool:
+        """Whether a button of the mouse is down."""
+        return self.down
 
     # ---- Looking
 
@@ -356,7 +370,7 @@ class Walk:
             return False
         wide, (x, y) = p.view.size[0] / p.view.size[1], self.pointed
         pulled = math.hypot((pointer[0] - x) * wide, pointer[1] - y)
-        if self.down and pulled > PULLED:
+        if self.holding and pulled > PULLED:
             raise Stopped("你动了鼠标，我先停手。")
         return await asyncio.to_thread(self.take, corner)
 
@@ -875,7 +889,7 @@ class Walk:
             self.p.note("能走到的地方都走过了，重新拼一遍")
             self.chart.forget(self.marks)
         else:
-            raise Stopped(f"能走到的地方都走过了，没找到要找的。{self.exits_seen()}")
+            raise Explored(f"能走到的地方都走过了，没找到要找的。{self.exits_seen()}")
         return here
 
     def stands(self) -> bool:
@@ -1025,7 +1039,10 @@ class Wanderer(Navigator):
 
     async def answer(self, words: str) -> str | None:
         if FIGHTS.fullmatch(re.sub(r"[\s,，]+", " ", words.strip())):
-            return NO_FIGHTS
+            # That module is made of this one.
+            from companion import clearing
+
+            return await clearing.clear(self)
         if wish := wished(words, self.area):
             return await self.fulfil(wish)
         return await super().answer(words)

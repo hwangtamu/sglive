@@ -1076,6 +1076,13 @@ class Ways:
         lines = seen = (small(walls > SURE) > 0.12) | (self.rim > 0)
         clear, mapped = small(looked & CLEAR > 0) > 0.9, small(looked & ON_MAP > 0)
         trail = (np.array(chart.trail) - (self.left, self.top)) / CELL - 0.5
+        # When all lines were forgotten, the character has come from farther away than what is known now.
+        beside = ((trail < 0) | (trail > (wide - 1, high - 1))).any(axis=1)
+        trail = (
+            trail[min(len(trail), np.flatnonzero(beside)[-1] + 2) - 1 :]
+            if beside.any()
+            else trail
+        )
         if not narrow:
             hidden = (mapped > 0.9) & ~clear & ~lines
             lines = lines | (_behind(lines.astype(np.uint8), hidden, trail) > 0)
