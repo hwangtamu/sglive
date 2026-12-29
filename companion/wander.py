@@ -39,15 +39,14 @@ from companion.journal import MAP, TOWN
 from companion.navigation import (
     LABEL_DELAY,
     NAMES,
-    WORLD,
     Navigator,
     NoPortal,
     find,
     ready,
 )
-from companion.ocr import letters
+from companion.ocr import letters, same
 from companion.panels import Point
-from companion.play import Stopped, View
+from companion.play import SOMEBODY, Stopped, View
 from PIL import Image
 
 # The chart of the last walk, for people who want to know why it went where it did.
@@ -66,6 +65,8 @@ LONGEST, MOST_AREAS = 600.0, 4
 AHEAD, CLOSEST, HIGHEST, LOWEST = 0.3, 0.15, 0.16, 0.76
 # If the player's hand moves the pointer farther than this, the player has something else in mind.
 PULLED = 0.04
+# When the button goes up, the character walks on for no longer than this.
+RESTS = 1.5
 # How fast the character is until that was measured, in a second, and what cannot be true. It is measured whenever the
 # character should have come so many pixels of the small map. What stands in the way only makes it slower, so a higher
 # speed counts for more than a lower one.
@@ -84,27 +85,40 @@ ENTRANCE = 0.75
 # to the exit on ways that are about one and a half times as long as the shortest. Where only the map ends, the player
 # has been already. That is only a way to where nobody has been. And what was seen only once may be nothing.
 LENGTH, LONG_ENOUGH, OUT, TURN, KNOWN, DOUBTED = 0.6, 1.5, 0.6, 0.35, 1.0, 3.0
+# So much of a way it is worth if the character has never been close to anything around a place, and in proportion if it
+# has. That counts the most: the small map shows an exit long before the character comes to it, and where it would have
+# shown one there is no need to go.
+FRESH = 3.0
+# Over ground that nobody knows it is about so many times as far to a sign as straight on. And a way that is known is
+# better even if it is so much longer.
+AROUND, CERTAIN = 1.7, 1.0
 # How much of the last directions goes into what counts as the same direction.
 KEPT = 0.9
 
-# The character is stuck if it has come no farther than so many pixels of the small map in so many seconds. Nobody knows
-# how large the thing is that it cannot get past. It is taken for so large at first, and for twice as large each time
-# that the character gets stuck around the same place again, but no larger than this. After so many times it gives up.
+# The character is stuck if it has come no farther than so many pixels of the small map in so many seconds. Or it slides
+# to and fro along something, and stays so close to one place. Nobody knows how large the thing is that it cannot get
+# past. It is taken for so large at first, and for twice as large each time that the character gets stuck around the
+# same place again, but no larger than this. After so many times it gives up.
 STANDS, STUCK_AFTER = 3.0, 0.9
+SLIDES, SLID_AFTER = 14.0, 2.5
 SMALL, LARGE = 0.08, 0.5
 MOST_STUCK, SAME_PLACE, LATELY = 7, 0.6, 40.0
-# When there is nowhere else to go, the narrowest gaps are tried. So many of them may turn out to be a wall.
-MOST_SQUEEZED = 4
+# When there is nowhere else to go, the narrowest gaps are tried. So many of them may turn out to be a wall. Then the
+# lines around the character are forgotten, but for those that are still there, so many times. And at last all of them.
+MOST_SQUEEZED, MOST_RENEWED = 4, 3
 # What can be opened, from how far away, and how long that takes.
 DOORS = {"door", "gate", "largedoor", "irongate", "barricade"}
 DOOR_REACH, OPENS = 0.45, 0.9
+# Behind this one there are traps, and nobody gets on there. Its name hangs so high above the ground, and so far around
+# it is no way.
+TRAPS, HANGS, SHUNS = "Trial of Ascendancy", 0.15, 0.25
 # The small map can be hidden for so many looks by what flies through the picture, and for so many seconds while an area
 # loads. If looks do not fit to the chart so many times in a row, it is begun again.
 MOST_HIDDEN, LOADING, LOST = 4, 20.0, 8
 # So many windows may open on the way.
 MOST_OPENED = 4
-# So often the plate of an exit is looked for from close by, and so often an exit is clicked.
-MOST_READ, MOST_CLICKS = 2, 3
+# How far the character steps aside to read the plate of an exit, and how often an exit is clicked.
+ASIDE, MOST_CLICKS = 0.3, 3
 # How long it may take until the game begins to load the next area after a click on its exit.
 THROUGH = 8.0
 # So many signs of waypoints and portals may turn out to be nothing, and so long it takes to find that out.
@@ -236,7 +250,9 @@ class Walk:
         # What the small map has shown at last.
         self.marks: Marks | None = None
         self.ways: Ways | None = None
+        # Where the character goes, and the places on the way there.
         self.goal: Goal | None = None
+        self.way: list[Place] = []
         # In which direction the character walks, as a step of the length 1, and in which it mostly has. (0, 0) while it
         # stands.
         self.going = self.heading = 0.0, 0.0
@@ -251,9 +267,15 @@ class Walk:
         # Where the character was lately, for as long as the button is held, and where it got stuck.
         self.moments: collections.deque[tuple[float, Place]] = collections.deque()
         self.stuck: list[tuple[float, Place]] = []
-        # The doors that were clicked, and the names of all exits that were read.
+        # Where the button went down at last, and where somebody has answered that.
+        self.clicked: Place = 0.0, 0.0
+        self.answered: list[Place] = []
+        # The doors that were clicked, and those that nobody should go through. And where the exits lead to whose names
+        # were read, in that order. The player can see the first ones too.
         self.opened: list[Place] = []
-        self.led: set[str] = set()
+        self.shunned: list[Place] = []
+        self.led: list[str] = []
+        self.led_at_first = 0
         # The whole window, while it is read: since when, on which chart, and where the character was then. And since
         # when the names of everything are shown for that.
         self.reading: asyncio.Task[View] | None = None
@@ -264,7 +286,7 @@ class Walk:
         # How many windows were closed, how often there was nowhere to go, and what was done about that. And how often
         # what looked like a narrow gap was none.
         self.closed = self.nowhere = self.squeezed = 0
-        self.unblocked = self.again = False
+        self.unblocked, self.renewed, self.again = False, 0, False
         # The largest share of its life that the character had, and how often it was in danger since.
         self.strongest, self.weak = 0.0, 0
         self.shown, self.told = "", 0.0
@@ -288,8 +310,10 @@ class Walk:
                 if first:
                     first = False
                     self.learn(self.p.view, self.chart.at)
+                    self.led_at_first = len(self.led)
                     await asyncio.to_thread(self.plan)
                 if found := self.arrived():
+                    await self.rest()
                     return found
                 if self.stands():
                     await self.get_free()
@@ -366,8 +390,14 @@ class Walk:
         self.chart, self.goal, self.planned = Chart(), None, 0.0
         self.chart.add(self.marks)
         self.steps = 0.0, 0.0
-        for places_there in (self.moments, self.stuck, self.opened):
-            places_there.clear()
+        for noted in (
+            self.moments,
+            self.stuck,
+            self.opened,
+            self.shunned,
+            self.answered,
+        ):
+            noted.clear()
 
     def check_area(self) -> None:
         if self.guide.area != self.area:
@@ -395,7 +425,7 @@ class Walk:
             known, at = self.read_from
             if known is self.chart:
                 self.learn(self.p.view, at)
-            if _window(self.guide.seen):
+            if scene.titled(self.guide.seen):
                 await self.find_map()
 
     def stop_reading(self) -> None:
@@ -435,17 +465,43 @@ class Walk:
                 continue
             if not self.aimed_at(sign) or not self.beside(sign, BESIDE):
                 continue
-            for _ in range(MOST_READ):
+            await self.rest()
+            await self.read_names()
+            self.learn(self.p.view, self.chart.at)
+            if not sign.name and await self.step_aside(sign):
                 await self.read_names()
                 self.learn(self.p.view, self.chart.at)
-                if sign.name:
-                    break
-            else:
+            if not sign.name:
                 self.p.note("站在出口旁边，没读出它的名字")
                 sign.name = UNREAD
             self.planned = 0.0
             return True
         return False
+
+    async def step_aside(self, sign: Sign) -> bool:
+        """Takes a step to where the window shows the plate of a sign in front of something else. What hangs over the
+        character itself can hide it, or somebody else. False if there is no such place.
+        """
+        x, y = self.chart.at
+        spots = [
+            (x + ASIDE * UNIT * math.cos(angle), y + ASIDE * UNIT * math.sin(angle))
+            for angle in (n * math.pi / 4 for n in range(8))
+        ]
+        ways = [self.ways.to(at, ASIDE / 3) for at in spots if self.in_view(sign, at)]
+        goal = min(filter(None, ways), key=lambda way: way.distance, default=None)
+        if goal is None:
+            return False
+        self.goal, self.way = goal, self.ways.way(goal.cell)
+        until = clock() + RESTS
+        while clock() < until and math.dist(self.chart.at, goal.at) > ENDS * UNIT:
+            # Nothing else is chosen in the meantime.
+            self.planned = clock()
+            await self.steer()
+            await asyncio.sleep(TICK)
+            if not await self.look():
+                break
+        await self.rest()
+        return True
 
     def far(self, sign: Sign) -> float:
         """How far a sign is from the character, in heights of the window."""
@@ -462,10 +518,17 @@ class Walk:
         for thing in view.scene.things:
             if not thing.in_world:
                 continue
-            across, down = places.ground(thing.at, view.size[0] / view.size[1])
+            trap, wide = same(TRAPS, thing.text), view.size[0] / view.size[1]
+            high = HANGS if trap else places.ABOVE_GROUND
+            across, down = places.ground(thing.at, wide, high)
             place = at[0] + across * UNIT, at[1] + down * UNIT
             text, leads = letters(thing.text), areas.read(thing.text, self.area)
-            if NAMES.get(text) == WAYPOINT:
+            if trap:
+                if all(math.dist(place, one) > PLATE * UNIT for one in self.shunned):
+                    self.p.note(f"绕开 {TRAPS}，里面有机关")
+                    self.shunned.append(place)
+                    self.planned = 0.0
+            elif NAMES.get(text) == WAYPOINT:
                 self.name(WAYPOINT, place, thing.text)
             elif leads and leads.id != self.area:
                 self.name(EXIT, place, leads.name)
@@ -504,8 +567,8 @@ class Walk:
         if sign.name != name:
             self.p.note(f"读到：{name}")
         sign.name, sign.sure = name, 1.0
-        if kind == EXIT:
-            self.led.add(name)
+        if kind == EXIT and name not in self.led:
+            self.led.append(name)
         # Where it was only guessed that the exit is, there is none.
         signs[:] = [
             other
@@ -542,10 +605,11 @@ class Walk:
             if ready(guide.seen) or clock() > until:
                 break
             await asyncio.sleep(LABEL_DELAY)
-        if _window(guide.seen) or self.hidden and scene.covered(guide.seen):
+        if scene.titled(guide.seen) or self.hidden and scene.covered(guide.seen):
             if self.closed == MOST_OPENED:
                 raise Stopped("总有窗口弹出来挡着，我先停下来。")
             self.closed += 1
+            self.answered.append(self.clicked)
             p.note(f"关掉挡着的窗口：{scene.summary(guide.seen)}")
             await guide.clear()
         elif self.hidden and self.tabbed < 2:
@@ -570,9 +634,14 @@ class Walk:
         if not sign.name:
             return 2
         if sign.name == UNREAD:
+            others = {one.name for one in areas.beside(self.area)}
+            others -= set(self.exits or ())
+            if others and others <= {one.name for one in self.chart.seen(EXIT)}:
+                # Every other one was found.
+                return 3
             # It could be the way back.
             back = math.dist(sign.at, self.chart.trail[0]) < ENTRANCE * UNIT
-            return 0 if back else 1
+            return 0 if back else 3 if self.exits is None else 1
         return 3 if self.exits is None or sign.name in self.exits else 0
 
     def signs(self) -> list[tuple[int, str, Sign]]:
@@ -606,10 +675,11 @@ class Walk:
         close = max(self.far(sign), way / 1.5) < reach
         return close and (way < ENDS or self.in_view(sign))
 
-    def in_view(self, sign: Sign) -> bool:
-        """Whether the window shows the plate of a sign, in front of all that lies over its lower part."""
+    def in_view(self, sign: Sign, here: Place | None = None) -> bool:
+        """Whether the window shows the plate of a sign, in front of all that lies over its lower part. Or whether it
+        would do so if the character were here."""
         across, down = (
-            (a - b) / UNIT for a, b in zip(sign.at, self.chart.at, strict=True)
+            (a - b) / UNIT for a, b in zip(sign.at, here or self.chart.at, strict=True)
         )
         width, height = self.p.view.size
         x, y = places.window((across, down), width / height, places.ABOVE_GROUND)
@@ -618,6 +688,8 @@ class Walk:
     def plan(self) -> None:
         """Chooses where to go from here."""
         self.planned = clock()
+        for place in self.shunned:
+            self.chart.shun(place, SHUNS)
         self.ways = self.chart.ways()
         self.goal = self.choose(self.ways)
         if self.goal is None and self.squeezed < MOST_SQUEEZED:
@@ -628,63 +700,67 @@ class Walk:
             # There is no better way than to the wall in front of a sign.
             ways = (self.ways.to(sign.at) for _, _, sign in self.signs())
             self.goal = next(filter(None, ways), None)
+        self.way = self.ways.way(self.goal.cell) if self.goal else []
+
+    def hints(self) -> list[tuple[int, Sign]]:
+        """The same for what has a sign only at the edge of the small map."""
+        found = (
+            (self.worth(kind, hint), hint)
+            for kind in (EXIT, WAYPOINT, PORTAL)
+            for hint in self.chart.hinted(kind)
+        )
+        return [one for one in found if one[0]]
 
     def choose(self, ways: Ways) -> Goal | None:
         """The best goal: a sign of those that are looked for, one whose name was not read yet, a place where nobody has
         been, and at last an exit whose name nobody could read."""
-        signs, reached = self.signs(), {3: [], 2: [], 1: []}
+        signs, goals = self.signs(), ways.goals()
+        reached: dict[int, list[Goal]] = {3: [], 2: [], 1: []}
+        leads: dict[int, list[Place]] = {3: [], 2: [], 1: []}
         for worth, _, sign in signs:
+            leads[worth].append(sign.at)
             if goal := ways.to(sign.at, PLATE if sign.guessed else TOUCHED):
                 reached[worth].append(goal)
-        best = reached[3] or reached[2]
-        if not best and (goals := ways.goals()):
-            entry = self.entry()
-            lead = self.lead() or next((at.at for n, _, at in signs if n == 3), None)
-            return min(goals, key=lambda goal: self.rank(goal, lead, entry))
-        return min(best or reached[1], key=lambda goal: goal.distance, default=None)
+        for worth, hint in self.hints():
+            leads[worth].append(hint.at)
+        for worth in (3, 2):
+            # Nobody goes a long way around if it can be shorter through where nobody has been.
+            ways_there = [(self.cost(goal), goal) for goal in reached[worth]]
+            if leads[worth]:
+                ways_there += [
+                    (self.cost(goal) + AROUND * far + CERTAIN * UNIT, goal)
+                    for goal in goals
+                    for far in [min(math.dist(goal.at, at) for at in leads[worth])]
+                ]
+            if ways_there:
+                return min(ways_there, key=lambda one: one[0])[1]
+        if goals:
+            entry = self.chart.trail[0]
+            fresh = self.chart.fresh([goal.at for goal in goals])
+            ranks = [
+                self.cost(goal)
+                - UNIT * FRESH * new
+                - UNIT * LENGTH * min(goal.length / UNIT, LONG_ENOUGH)
+                - OUT * math.dist(goal.at, entry)
+                for goal, new in zip(goals, fresh, strict=True)
+            ]
+            return goals[ranks.index(min(ranks))]
+        return min(reached[1], key=lambda goal: goal.distance, default=None)
 
-    def lead(self) -> Place | None:
-        """Where something lies that is looked for, if the edge of the small map has an arrow to it."""
-        arrows = [way for kind in self.kinds for way in self.chart.far[kind]]
-        return (
-            self.beyond(min(arrows, key=lambda way: math.hypot(*way)))
-            if arrows
-            else None
-        )
-
-    def entry(self) -> Place:
-        """Where the player has come from. The way out is seldom beside the way in."""
-        arrows = self.chart.far[EXIT]
-        if len(arrows) == 1 and not self.chart.seen(EXIT):
-            # The walk has begun somewhere in the middle, and so far the player has only seen this exit.
-            return self.beyond(arrows[0])
-        return self.chart.trail[0]
-
-    def beyond(self, arrow: Place) -> Place:
-        """A place in the direction of an arrow at the edge of the small map, and farther away than that."""
-        at = self.chart.at
-        return at[0] + 2 * arrow[0], at[1] + 2 * arrow[1]
-
-    def rank(self, goal: Goal, lead: Place | None, entry: Place) -> float:
-        """What it costs to look at a place next where nobody has been, in pixels of the small map."""
-        here = self.chart.at
-        if lead:
-            nearer = math.dist(here, lead) - math.dist(goal.at, lead)
-        else:
-            nearer = OUT * (math.dist(goal.at, entry) - math.dist(here, entry))
-        across, down = goal.at[0] - here[0], goal.at[1] - here[1]
+    def cost(self, goal: Goal) -> float:
+        """What it takes to get to a goal, in pixels of the small map."""
+        across, down = (a - b for a, b in zip(goal.at, self.chart.at, strict=True))
         along = across * self.heading[0] + down * self.heading[1]
         turn = 1 - along / (math.hypot(across, down) or 1) if any(self.heading) else 0
-        cost = goal.distance - LENGTH * min(goal.length, LONG_ENOUGH * UNIT) - nearer
         more = TURN * turn + KNOWN * goal.ends + DOUBTED * (not goal.sure)
-        return cost + UNIT * more
+        return goal.distance + UNIT * more
 
     # ---- Walking
 
     async def steer(self) -> None:
         """Leads the character towards the next place on its way."""
         here = self.chart.at
-        aim = self.ways.ahead(self.goal.way, here) if self.goal else self.get_going()
+        aim = self.ways.ahead(self.way, here) if self.goal else self.get_going()
         across, down = aim[0] - here[0], aim[1] - here[1]
         length = math.hypot(across, down)
         if length < 2:
@@ -702,15 +778,9 @@ class Walk:
             self.spot = p.on_screen(at)
             control.lead_to(*self.spot)
         else:
-            # The click must not hit anything that has a name, or that leads away from here. Once the button is down
-            # that cannot happen any more.
-            turns = [
-                self.pointer(_turned(way, turn), far * share)
-                for turn in (0, 25, -25, 50, -50)
-                for share in (1.0, 0.6)
-            ]
-            at = next((at for at in turns if self.free(at)), at)
-            self.spot = p.on_screen(at)
+            # The click must not hit anything that has a name, or that leads away from here.
+            at = p.beside(math.atan2(down, across), self.free)
+            self.spot, self.clicked = p.on_screen(at), self.place(at)
             p.in_front()
             await control.hold_button(*self.spot)
             self.down = True
@@ -727,14 +797,20 @@ class Walk:
                 return at
             far -= 0.01
 
-    def free(self, at: Point) -> bool:
-        """Whether a click there only makes the character walk."""
+    def place(self, at: Point) -> Place:
+        """The place on the chart that a point of the window shows."""
         width, height = self.p.view.size
         across, down = places.ground(at, width / height, above=0)
-        place = self.chart.at[0] + across * UNIT, self.chart.at[1] + down * UNIT
-        signs = itertools.chain(*self.chart.signs.values())
-        clear = all(math.dist(sign.at, place) > TOUCHED * UNIT for sign in signs)
-        return clear and not self.p.taken(at)
+        return self.chart.at[0] + across * UNIT, self.chart.at[1] + down * UNIT
+
+    def free(self, at: Point) -> bool:
+        """Whether a click there only makes the character walk."""
+        place, signs = self.place(at), itertools.chain(*self.chart.signs.values())
+        ground = HIGHEST < at[1] < LOWEST and not self.p.taken(at)
+        those = [*self.shunned, *(sign.at for sign in signs)]
+        clear = all(math.dist(one, place) > TOUCHED * UNIT for one in those)
+        alone = all(math.dist(one, place) > SOMEBODY * UNIT for one in self.answered)
+        return ground and clear and alone
 
     def halt(self) -> None:
         """Lets go of the button, and of the key for the names."""
@@ -748,6 +824,23 @@ class Walk:
         self.going = 0.0, 0.0
         self.moments.clear()
 
+    async def rest(self) -> None:
+        """Lets the character come to a stand. Without the button it still walks to where the pointer was, so that comes
+        back to it first."""
+        if self.down:
+            self.pointed = 0.5, 0.5
+            self.spot = self.p.on_screen(self.pointed)
+            control.lead_to(*self.spot)
+            await asyncio.sleep(TICK)
+        self.halt()
+        until, stood = clock() + RESTS, 0
+        while stood < 2 and clock() < until:
+            at = self.chart.at
+            await asyncio.sleep(TICK)
+            if not await self.look():
+                break
+            stood = stood + 1 if math.dist(at, self.chart.at) < 1 else 0
+
     def get_going(self) -> Place:
         """There is no way to anywhere. That can be so because what shines through the map looks like walls until the
         character has moved a little, or because something stood in the way that has gone since.
@@ -760,9 +853,14 @@ class Walk:
         if not self.unblocked and self.chart.blocked.any():
             self.unblocked = True
             self.chart.blocked[:] = 0
+        elif self.renewed < MOST_RENEWED:
+            self.renewed += 1
+            self.p.note("附近没有路了，把这一带重新看一遍")
+            self.chart.forget(self.marks, nearby=True)
         elif not self.again:
             self.again = True
-            self.begin_again("能走到的地方都走过了")
+            self.p.note("能走到的地方都走过了，重新拼一遍")
+            self.chart.forget(self.marks)
         else:
             raise Stopped(f"能走到的地方都走过了，没找到要找的。{self.exits_seen()}")
         return here
@@ -770,22 +868,41 @@ class Walk:
     def stands(self) -> bool:
         """Whether the character does not come on although the button is held."""
         moments = self.moments
-        while len(moments) > 2 and moments[-1][0] - moments[1][0] > STUCK_AFTER:
+        while len(moments) > 2 and moments[-1][0] - moments[1][0] > SLID_AFTER:
             moments.popleft()
-        if not self.down or len(moments) < 2:
+        return self.down and (
+            self.stays(STUCK_AFTER, STANDS) or self.stays(SLID_AFTER, SLIDES)
+        )
+
+    def stays(self, seconds: float, reach: float) -> bool:
+        """Whether the character was so close to one place for so long."""
+        moments = self.moments
+        if not moments or moments[-1][0] - moments[0][0] < seconds:
             return False
-        if moments[-1][0] - moments[0][0] < STUCK_AFTER:
-            return False
-        return all(math.dist(at, self.chart.at) < STANDS for _, at in moments)
+        lately = [at for when, at in moments if moments[-1][0] - when <= seconds]
+        middle = _middle(lately)
+        return all(math.dist(at, middle) < reach for at in lately)
 
     async def get_free(self) -> None:
         """Opens a door, or looks for a way around what the small map does not show."""
         way, here = self.going, self.chart.at
+        if slid := not self.stays(STUCK_AFTER, STANDS):
+            # Where it goes at the moment says nothing. What it cannot get past is between the middle of these places
+            # and where the way goes on.
+            here = _middle([at for _, at in self.moments])
+            beyond = (at for at in self.way if math.dist(at, here) > 2 * SLIDES)
+            if aim := next(beyond, None):
+                way = aim[0] - here[0], aim[1] - here[1]
         await self.read_names()
-        self.learn(self.p.view, here)
+        shunned = len(self.shunned)
+        self.learn(self.p.view, self.chart.at)
         self.planned = 0.0
-        if scene.covered(self.guide.seen):
+        if scene.titled(self.guide.seen):
             await self.find_map()
+            return
+        if scene.covered(self.guide.seen) and await self.hush():
+            return
+        if len(self.shunned) > shunned:
             return
         self.stuck[:] = [one for one in self.stuck if clock() - one[0] < LATELY]
         times = sum(math.dist(at, here) < SAME_PLACE * UNIT for _, at in self.stuck)
@@ -796,8 +913,19 @@ class Walk:
             )
         if not await self.open_door():
             self.squeezed += bool(self.ways and self.ways.narrow)
-            self.p.note("走不动，换条路")
-            self.chart.block(way, min(SMALL * 2**times, LARGE))
+            self.p.note("走不动，换条路" if not slid else "来回蹭着走不过去，换条路")
+            self.chart.block(way, min(SMALL * 2 ** (times + slid), LARGE), here)
+
+    async def hush(self) -> bool:
+        """Ends a conversation. False if there is none: loose words can be anywhere in the world."""
+        said = scene.summary(self.guide.seen)
+        self.p.in_front()
+        await self.p.press("space")
+        if scene.covered(self.guide.seen):
+            return False
+        self.p.note(f"关掉对话：{said}")
+        self.answered.append(self.clicked)
+        return True
 
     async def open_door(self) -> bool:
         """Clicks a door that is close to the character. False if there is none that was not tried yet."""
@@ -822,13 +950,16 @@ class Walk:
 
     def tell(self) -> None:
         """Says in the captions what the character is about to do, when that changes. The log gets more than that."""
-        worth = max(
-            (w for w, _, sign in self.signs() if self.aimed_at(sign)), default=0
-        )
-        text = {
-            3: "看到了，走过去……",
-            2: "看到一个出口，去看看通到哪里……",
-        }.get(worth, "跟着小地图找路……")
+        signs = [one[::2] for one in self.signs()]
+        if near := [worth for worth, sign in signs if self.aimed_at(sign)]:
+            text = (
+                "看到了，走过去……" if near[0] == 3 else "看到一个出口，去看看通到哪里……"
+            )
+        elif leads := [worth for worth, _ in signs + self.hints() if worth > 1]:
+            what = "要找的" if max(leads) == 3 else "一个出口"
+            text = f"小地图上标着{what}，往那边找路……"
+        else:
+            text = "跟着小地图找路……"
         if text != self.shown:
             self.shown = text
             self.p.companion.show(text)
@@ -841,19 +972,19 @@ class Walk:
             f"{text}离起点 ({across:.1f}, {down:.1f})，{left}，速度 {self.speed:.1f}，吻合 {self.chart.fit:.2f}"
         )
 
-    def exits_seen(self) -> str:
-        """The exits that were found on the way, in words for the player."""
-        return f"见到的出口通到：{'、'.join(sorted(self.led))}。" if self.led else ""
+    def exits_seen(self, but: str = "") -> str:
+        """The exits that were found on the way, in words for the player. If the right one was found, only those that
+        are news."""
+        names = self.led[self.led_at_first :] if but else self.led
+        others = "、".join(name for name in names if name != but)
+        return f"路上见到的出口通到：{others}。" if others else ""
 
 
-def _window(seen: scene.Scene) -> bool:
-    """Whether a window with a title is open. Loose words in the middle can be anything out there."""
-    return bool(seen.left or seen.right or seen.wide)
-
-
-def _turned(way: Place, degrees: float) -> Place:
-    angle = math.atan2(way[1], way[0]) + math.radians(degrees)
-    return math.cos(angle), math.sin(angle)
+def _middle(those: list[Place]) -> Place:
+    return (
+        sum(x for x, _ in those) / len(those),
+        sum(y for _, y in those) / len(those),
+    )
 
 
 class Wanderer(Navigator):
@@ -953,12 +1084,14 @@ class Wanderer(Navigator):
         # Out of a map only its portals lead.
         leads = {way[0].name} if wish.to else {one.name for one in way} or None
         self.set_out(f"去找通到 {way[0].name} 的出口" if wish.to else "去找出口")
-        kind, sign = await Walk(self, () if here else {PORTAL}, leads).go()
+        walk = Walk(self, () if here else {PORTAL}, leads)
+        kind, sign = await walk.go()
         if kind == PORTAL:
             return "找到了，就在旁边，是回城的传送门。"
         if sign.name in ("", UNREAD):
             return "找到一个出口，就在旁边，不过没读出它通到哪里。"
-        return f"找到出口了，就在旁边，通到 {sign.name}。"
+        others = walk.exits_seen(but=sign.name)
+        return f"找到出口了，就在旁边，通到 {sign.name}。{others}"
 
     async def pass_to(self, area: Area) -> None:
         """Goes to the exit to an area beside this one, and through it."""
@@ -1048,15 +1181,8 @@ class Wanderer(Navigator):
             target = find(WAYPOINT, self.seen)
             if not target:
                 return bool(sign) and await self.click_sign(sign, self.world_open)
-            p.in_front()
-            await p.press_button(Action("click", "", "click waypoint"), target.at)
-            await p.settle(p.view, aim=target)
-        if not self.world_open():
-            raise Stopped("点了传送点，世界地图没有打开。")
+            await self.open_world(target)
         return True
-
-    def world_open(self) -> bool:
-        return letters(self.seen.left) == WORLD
 
     async def click_sign(self, sign: Sign, opened: Callable[[], bool]) -> bool:
         """Clicks where the small map shows something whose name cannot be read. False if nothing has come of that. Then

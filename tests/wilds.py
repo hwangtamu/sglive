@@ -21,23 +21,26 @@ from tests.hideout import BAR, HEIGHT, LEFT_ALT, WIDTH, Hideout, Item
 # The small map as chart.py wants it, with the character at this place, and how many pixels of it are as long as the
 # window is high.
 SIDE, UNIT, MIDDLE = 390, 79.44, (200.06, 189.94)
-# How far the character sees, in the same pixels, and how far from it the signs can stand.
+# How far the character sees, in the same pixels, from how far away the small map shows a sign for the first time, and
+# how far away that can be from then on. And how far from the character it can stand to each side.
 SIGHT = round(1.22 * UNIT), round(0.98 * UNIT)
-REACH = 161, 160
+NOTICED, RANGE, HELD = 3.4 * UNIT, 5 * UNIT, 154
 # How long and how high one letter of a plan is, and how much rock is around it all.
 CELL, AROUND = 32, 300
 # So far away from an exit the character comes in, and from so far away a thing is used.
 INSIDE, NEAR = 0.45 * UNIT, 0.12 * UNIT
-WALL, RIM = (104, 108, 146), (51, 112, 145)
-HOME, HIDEOUT = "HideoutCoastal", "COASTAL HIDEOUT"
+WALL, RIM, BORDER = (104, 108, 146), (39, 114, 153), (88, 105, 126)
+HOME, HIDEOUT, SOMEBODY = "HideoutCoastal", "COASTAL HIDEOUT", "somebody"
+TRIAL = "TRIAL OF ASCENDANCY"
 
 Place = tuple[float, float]
 
 
 class Land:
     """An area. A dot is ground and a blank is rock. A small x looks like ground, but nobody gets through there. Capital
-    letters stand for things: W is the waypoint, D a door, S where somebody comes in who does not come through an exit,
-    and all others are exits. `leads` gives what is written on their plates, and the area behind them.
+    letters stand for things: W is the waypoint, D a door, T that of a trial, S where somebody comes in who does not
+    come through an exit, and all others are exits. `leads` gives what is written on their plates, and the area behind
+    them.
     """
 
     def __init__(self, name: str, plan: str, **leads: tuple[str, str]) -> None:
@@ -45,7 +48,7 @@ class Land:
         rows = plan.strip("\n").split("\n")
         rows = [row.ljust(max(map(len, rows))) for row in rows]
         self.ground = _mask(rows, lambda letter: letter != " ")
-        self.solid = _mask(rows, lambda letter: letter in "xD", soft=0)
+        self.solid = _mask(rows, lambda letter: letter in "xDT", soft=0)
         self.spots = {
             letter: (AROUND + (x + 0.5) * CELL, AROUND + (y + 0.5) * CELL)
             for y, row in enumerate(rows)
@@ -58,6 +61,8 @@ class Land:
         # The sign of an exit stands on the line around the ground.
         self.signs = {letter: self.edge(self.spots[letter]) for letter in leads}
         self.seen = np.zeros_like(self.ground)
+        # What has had its sign on the small map.
+        self.noticed: set[Place] = set()
 
     def edge(self, spot: Place) -> Place:
         rows, columns = np.nonzero(self.line)
@@ -111,6 +116,9 @@ class Wilds(Hideout):
         self.large_map, self.has_map, self.loaded = False, True, 0.0
         # Where the small map shows a waypoint, and there is none.
         self.ghosts: list[Place] = []
+        # Somebody whose name cannot be read, and what a click there brings up. While somebody talks nobody walks.
+        self.somebody: Place | None = None
+        self.answer: Callable[[], None] = lambda: None
         # The names that only Alt shows, and those that cannot be read.
         self.names_with_alt, self.unread = {"DOOR"}, set()
         self.home = lambda: self.enter(HOME)
@@ -119,7 +127,8 @@ class Wilds(Hideout):
         self.entered, self.looks = [], 0
         self.then: dict[int, Callable[[], None]] = {}
         self.noise = np.random.default_rng(5)
-        self.scenery = _scenery(self.noise)
+        # What shines through the small map, on ground of this colour.
+        self.scenery, self.ground = _scenery(self.noise), (8.0, 12.0, 30.0)
         self.enter(area, at)
         self.loaded = 0.0
 
@@ -169,7 +178,9 @@ class Wilds(Hideout):
     def advance(self) -> None:
         now = self.clock()
         gone, self.now = now - self.now, now
-        if self.leading:
+        if self.leading and self.talk:
+            pass
+        elif self.leading:
             across, down = self.pointed()
             self.go(across, down, gone * self.pace)
         elif self.goal:
@@ -216,9 +227,16 @@ class Wilds(Hideout):
         if kind == "LeftMouseDown":
             self.pressed = self.target()
             self.leading = self.pressed == "ground"
+            if self.pressed == SOMEBODY:
+                self.done.append(SOMEBODY)
+                self.soon(self.answer)
             self.goal = None
             self.stopped = self.clock()
         elif kind == "LeftMouseUp":
+            if self.leading:
+                # The character walks on to where the pointer was.
+                ends = zip(self.place, self.pointed(), strict=True)
+                self.goal, self.arrival = tuple(a + b for a, b in ends), None
             self.leading = False
             if self.stopped is not None:
                 self.ahead = self.stopped - time.perf_counter()
@@ -248,7 +266,7 @@ class Wilds(Hideout):
     def click(self, ctrl: bool) -> None:
         name = self.target()
         if name not in self.spots() or self.pressed != name:
-            if self.pressed != "ground":
+            if self.pressed not in ("ground", SOMEBODY):
                 super().click(ctrl)
             return
         self.done.append(name)
@@ -280,6 +298,8 @@ class Wilds(Hideout):
         # What a name belongs to can be clicked too.
         across, down = self.pointed()
         at = self.place[0] + across * UNIT, self.place[1] + down * UNIT
+        if self.somebody and math.dist(self.somebody, at) < 0.25 * UNIT:
+            return SOMEBODY
         spots = self.spots().items()
         return next((n for n, spot in spots if math.dist(spot, at) < NEAR), name)
 
@@ -291,7 +311,7 @@ class Wilds(Hideout):
         found = {plate: land.signs[letter] for letter, (plate, _) in land.leads.items()}
         found |= {
             name: land.spots[letter]
-            for letter, name in {"W": "WAYPOINT", "D": "DOOR"}.items()
+            for letter, name in {"W": "WAYPOINT", "D": "DOOR", "T": TRIAL}.items()
             if letter in land.spots
         }
         return found | ({HIDEOUT: self.portal} if self.portal else {})
@@ -326,7 +346,7 @@ class Wilds(Hideout):
         # The world shines through, and moves many times as fast as the map.
         x, y = (int(at * 9) % 1900 for at in self.place)
         world = self.scenery[y : y + SIDE, x : x + SIDE, None]
-        picture = np.array([8.0, 12, 30]) + world * (0.35, 0.28, 0.2)
+        picture = np.array(self.ground) + world * (0.35, 0.28, 0.2)
         hidden = self.large_map or self.bag_open or self.clock() < self.loaded
         if hidden or not self.has_map:
             return picture.astype(np.uint8)
@@ -334,17 +354,21 @@ class Wilds(Hideout):
         seen = land.seen[part]
         edge = cv2.morphologyEx(seen, cv2.MORPH_GRADIENT, small)
         rim = cv2.dilate(edge, small) & cv2.erode(land.ground[part], small)
+        _paint(picture, cv2.dilate(rim, small), BORDER, 0.9)
         _paint(picture, rim, RIM, 0.9)
         _paint(picture, land.line[part] & cv2.dilate(seen, small), WALL, 0.95)
         ghosts = [("WAYPOINT", ghost) for ghost in self.ghosts]
         for name, spot in [*self.spots().items(), *ghosts]:
-            x, y = spot[0] - left, spot[1] - top
-            if name == "DOOR" or not land.seen[round(spot[1]), round(spot[0])]:
+            way = spot[0] - left - MIDDLE[0], spot[1] - top - MIDDLE[1]
+            if name in ("DOOR", TRIAL) or math.hypot(*way) > RANGE:
                 continue
-            way = x - MIDDLE[0], y - MIDDLE[1]
-            share = min(1, *(most / max(abs(a), 1) for most, a in zip(REACH, way)))
-            x, y = (round(a + share * b) for a, b in zip(MIDDLE, way, strict=True))
-            if share < 1:
+            if math.hypot(*way) < NOTICED:
+                land.noticed.add(spot)
+            if spot not in land.noticed:
+                continue
+            held = [max(-HELD, min(HELD, step)) for step in way]
+            x, y = (round(a + b) for a, b in zip(MIDDLE, held, strict=True))
+            if held != list(way):
                 _arrow(picture, x, y, math.atan2(way[1], way[0]))
             SIGNS.get(name, _arch)(picture, x, y)
         x, y = map(round, MIDDLE)
@@ -374,7 +398,7 @@ def _arch(picture: np.ndarray, x: int, y: int) -> None:
 
 
 def _ring(picture: np.ndarray, x: int, y: int) -> None:
-    cv2.ellipse(picture, (x, y), (10, 7), 0, 0, 360, (206, 206, 236), 3, cv2.LINE_AA)
+    cv2.ellipse(picture, (x, y), (10, 7), 0, 0, 360, (186, 201, 250), 3, cv2.LINE_AA)
     for across, down in ((0, -6), (-5, 4), (5, 4)):
         end = x + across, y + down
         cv2.line(picture, (x, y), end, (240, 240, 250), 2, cv2.LINE_AA)

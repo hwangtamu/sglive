@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from types import SimpleNamespace
 
 import pytest
 from companion import exchange, navigation, ocr, places, play, scene, trade
@@ -52,6 +53,51 @@ def test_the_small_map_leads_to_faustus(game: Hideout, at: tuple[float, float]) 
     ) > 0.85
 
 
+@pytest.mark.parametrize(
+    ("shown", "presses"),
+    [
+        # Nothing, a window that is slow, one that needs the key again, and one behind which a conversation comes back.
+        ([""], 0),
+        (["window"] * 3 + [""], 1),
+        (["window"] * 6 + [""], 2),
+        (["window"] * 2 + ["words"] * 2 + [""], 2),
+        # What nobody can close: loose words in the world do not matter.
+        (["words"] * 50, 1),
+        (["window"] * 50, 3),
+    ],
+)
+def test_windows_take_a_while_to_go_away(
+    monkeypatch, shown: list[str], presses: int
+) -> None:
+    looks, pressed = iter(shown), []
+
+    def view() -> SimpleNamespace:
+        return SimpleNamespace(scene=next(looks))
+
+    async def press(key: str) -> None:
+        pressed.append(key)
+        player.view = view()
+
+    async def look() -> SimpleNamespace:
+        return view()
+
+    player = SimpleNamespace(
+        companion=SimpleNamespace(places=None), in_front=lambda: None
+    )
+    player.view, player.press, player.look = view(), press, look
+    monkeypatch.setattr(scene, "covered", bool)
+    monkeypatch.setattr(scene, "titled", lambda seen: seen == "window")
+    monkeypatch.setattr(navigation, "LABEL_DELAY", 0)
+    closing = navigation.Navigator(player).clear()
+    if shown[-1] == "window":
+        with pytest.raises(play.Stopped, match="窗口挡住了路"):
+            asyncio.run(closing)
+    else:
+        asyncio.run(closing)
+        assert player.view.scene == shown[-1]
+    assert pressed == ["space"] * presses
+
+
 def test_faustus_who_is_not_here(game: Hideout) -> None:
     _, trouble = sent_to(game, FAUSTUS, steps=2)
     assert "没找到浮士德" in trouble and game.done == ["ground", "ground"]
@@ -66,10 +112,32 @@ def test_the_way_leads_around_people(game: Hideout) -> None:
     assert game.stash_open and set(game.done) == {"ground", "STASH"}
 
 
+def test_the_pointer_leads_over_somebody_without_a_word(game: Hideout) -> None:
+    game.things["STASH"] = (-1040.0, -120.0)
+    # The name cannot be read. A click on the ground there would open a window.
+    game.hirelings, game.nameless = {"Edric, the Bold": (-290.0, -130.0)}, True
+    request(game, "打开仓库", area=HOME)
+    assert game.stash_open and set(game.done) == {"ground", "STASH"}
+
+
+def test_nobody_clicks_on_the_waypoint_that_it_stands_on() -> None:
+    """The character comes into the hideout there. Only the name in the middle of the disc can be read."""
+    plate = scene.Thing("WAYPOINT", (0.473, 0.433, 0.526, 0.453))
+    view = SimpleNamespace(size=(2560, 1440), scene=SimpleNamespace(things=[plate]))
+    player = SimpleNamespace(view=view)
+    for angle in range(0, 360, 15):
+        x, y = play.Player.beside(
+            player, math.radians(angle), lambda at: not play.Player.taken(player, at)
+        )
+        assert not (0.426 < x < 0.584 and 0.389 < y < 0.542)
+        # It is not farther away than it has to be.
+        assert math.hypot((x - 0.5) * 16 / 9, y - 0.5) < 0.25
+
+
 def test_somebody_who_was_hit_is_sent_away(game: Hideout) -> None:
     game.things["STASH"] = (-1040.0, -120.0)
-    # The name cannot be read.
-    game.hirelings, game.nameless = {"Edric, the Bold": (-290.0, -130.0)}, True
+    # Nobody can read the name of the one who stands beside the character.
+    game.hirelings, game.nameless = {"Edric, the Bold": (-110.0, -50.0)}, True
     played = request(game, "打开仓库", area=HOME)
     assert game.done[0] == "Edric, the Bold", played.said
     assert game.done[-1] == "STASH" and game.stash_open and not game.held

@@ -11,13 +11,20 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from companion import areas, play, wander  # noqa: E402
-from companion.chart import EXIT, WAYPOINT  # noqa: E402
+from companion import areas, places, play, wander  # noqa: E402
+from companion.chart import EXIT, WAYPOINT, Goal, Sign  # noqa: E402
 from companion.play import Stopped  # noqa: E402
 from companion.wander import TOWNS, Walk, wished  # noqa: E402
-from tests.hideout import Item, eyes, plugged_in  # noqa: E402
+from tests.hideout import FRAME, HEIGHT, WIDTH, Item, eyes, plugged_in  # noqa: E402
 from tests.test_companion_play import request  # noqa: E402
-from tests.wilds import CELL, HOME, UNIT, Land, Wilds  # noqa: E402
+from tests.wilds import (  # noqa: E402
+    CELL,
+    HOME,
+    SOMEBODY,
+    UNIT,
+    Land,
+    Wilds,
+)
 
 COAST = """
 E....    ....
@@ -148,6 +155,23 @@ def test_such_an_exit_is_tried(coast: Wilds, behind: str) -> None:
         assert "那个出口通到 The Tidal Island，不是 The Mud Flats。" in played.said
 
 
+def test_a_plate_is_read_from_a_step_aside(coast: Wilds, monkeypatch) -> None:
+    """What hangs over the character hides a plate that is right behind it."""
+    coast.unread, steps, usual = {"THE MUD FLATS"}, [], Walk.step_aside
+
+    async def aside(walk: Walk, sign: Sign) -> bool:
+        before = coast.place
+        there = await usual(walk, sign)
+        steps.append(math.dist(before, coast.place) / UNIT)
+        coast.unread = set()
+        return there
+
+    monkeypatch.setattr(Walk, "step_aside", aside)
+    played = request(coast, "找出口", area=coast.area)
+    assert played.said.endswith("找到出口了，就在旁边，通到 The Mud Flats。")
+    assert len(steps) == 1 and 0.15 < steps[0] < 0.5
+
+
 @pytest.mark.parametrize(
     "area, wish, answer",
     [
@@ -207,6 +231,47 @@ def test_the_way_out_of_a_map_is_a_portal(coast: Wilds, wish: str, capsys) -> No
     assert math.dist(coast.place, coast.portal) < UNIT
 
 
+def test_the_player_hears_of_the_other_exits(coast: Wilds) -> None:
+    """Of those that were passed on the way, not of the one that the character has come from."""
+    coast.lands["1_1_3"] = Land(
+        "The Mud Flats",
+        "C.............P\n.......F.......",
+        C=("THE COAST", "1_1_2"),
+        P=("THE SUBMERGED PASSAGE", "1_1_4_1"),
+        F=("THE FETID POOL", "1_1_3a"),
+    )
+    moved_to(coast, "1_1_3", "C")
+    played = request(coast, "找出口", area=coast.area)
+    assert played.said.endswith(
+        "找到出口了，就在旁边，通到 The Submerged Passage。路上见到的出口通到：The Fetid Pool。"
+    )
+
+
+def test_the_small_map_shows_an_exit_long_before_it_is_in_view(coast: Wilds) -> None:
+    """There the way goes, and not wherever nobody has been."""
+    coast.lands["1_1_2"] = Land(
+        "The Coast",
+        """
+..............
+..............
+..............
+.....E........
+..............
+..............
+............X.
+""",
+        E=("LIONEYE'S WATCH", "1_1_town"),
+        X=("THE MUD FLATS", "1_1_3"),
+    )
+    moved_to(coast, "1_1_2", "E")
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said
+    assert "小地图上标着一个出口，往那边找路……" in played.speaker.shown
+    trail = played.companion.charted[1].trail
+    walked = sum(math.dist(a, b) for a, b in zip(trail, trail[1:]))
+    assert walked < 1.4 * math.dist(trail[0], trail[-1])
+
+
 def test_the_chart_is_good_for_the_next_wish_too(coast: Wilds) -> None:
     first = request(coast, "找出口", area=coast.area)
     before, looks = len(first.companion.charted[1].trail), coast.looks
@@ -218,6 +283,86 @@ def test_the_chart_is_good_for_the_next_wish_too(coast: Wilds) -> None:
     assert played.said.endswith("到 The Mud Flats 了。")
     # The exit is in view, so there is nothing to look for.
     assert before > 20 and coast.looks - looks < 10
+
+
+# ---- Which way is the best
+
+
+@pytest.fixture
+def walk() -> Walk:
+    """The character has begun to look for the exit to The Mud Flats."""
+    guide = SimpleNamespace(p=None, area="1_1_2", remembered=lambda: None)
+    walk = Walk(guide, (), {"The Mud Flats"})
+    walk.chart.trail.append(walk.chart.at)
+    return walk
+
+
+def there(walk: Walk, across: float, down: float, far: float = 0, **more) -> Goal:
+    """A goal so many heights of the window from the character. The way there is as long as the straight line, or
+    `far`."""
+    x, y = walk.chart.at
+    long = (far or math.hypot(across, down)) * UNIT
+    return Goal((x + across * UNIT, y + down * UNIT), long, UNIT, (0, 0), **more)
+
+
+def chosen(walk: Walk, to_the_sign: Goal | None, *goals: Goal) -> Goal:
+    ways = SimpleNamespace(goals=lambda: list(goals), to=lambda *there: to_the_sign)
+    return walk.choose(ways)
+
+
+def test_nobody_goes_a_long_way_around_to_a_sign(walk: Walk) -> None:
+    """If the wall on the chart has a hole that is none, the way can lead out of it and around everything."""
+    nearly, away = there(walk, 1, 0), there(walk, -1, 0)
+    direct, around = there(walk, 2, 0, 2.6), there(walk, 2, 0, 9)
+    walk.chart.signs[EXIT].append(Sign(direct.at, 1.0))
+    assert chosen(walk, direct, nearly, away) is direct
+    assert chosen(walk, around, nearly, away) is nearly
+    # Nothing else is left.
+    assert chosen(walk, around) is around
+
+
+def test_a_sign_at_the_edge_leads_the_way(walk: Walk) -> None:
+    left, right = there(walk, -1, 0), there(walk, 1, 0, 2)
+    walk.chart.hints[EXIT].append(Sign(there(walk, -4, 1).at, 1.0))
+    assert chosen(walk, None, left, right) is left
+    walk.chart.hints[EXIT] = [Sign(there(walk, 4, 1).at, 1.0)]
+    assert chosen(walk, None, left, right) is right
+    # What leads somewhere else does not.
+    walk.chart.hints[EXIT][0].name = "Lioneye's Watch"
+    assert chosen(walk, None, left, right) is left
+
+
+def test_the_last_exit_is_the_one_whose_plate_nobody_could_read(walk: Walk) -> None:
+    unread = Sign(there(walk, 3, 0).at, 1.0, name=wander.UNREAD)
+    walk.chart.signs[EXIT].append(unread)
+    beside = {one.name for one in areas.beside("1_1_2")} - {"The Mud Flats"}
+    for n, name in enumerate(sorted(beside)):
+        assert walk.worth(EXIT, unread) == 1
+        sign = Sign(there(walk, -2, n - 1).at, 1.0, name=name)
+        walk.chart.signs[EXIT].append(sign)
+    assert walk.worth(EXIT, unread) == 3
+
+
+def test_where_an_exit_would_have_shown_nobody_goes(walk: Walk) -> None:
+    """The nearest place where nobody has been is not the best one if the small map has told all about it."""
+    x, y = walk.chart.at
+    walk.chart.trail[:] = [(x + step * UNIT / 4, y) for step in range(-16, 1)]
+    behind, ahead = there(walk, -4, 0.8, 4.4), there(walk, 4, 0, 5)
+    assert chosen(walk, None, behind, ahead) is ahead
+
+
+def test_the_name_of_a_place_is_known_before_the_log_says_it() -> None:
+    state = SimpleNamespace(area_name="", area_id="1_1_town")
+    player = SimpleNamespace(companion=SimpleNamespace(journal=SimpleNamespace()))
+    player.companion.journal.state = state
+    where = play.Player.whereabouts
+    assert where(player) == "Lioneye's Watch"
+    state.area_id = "HideoutCoastal"
+    assert where(player) == "Hideout Coastal"
+    state.area_name = "Coastal Hideout"
+    assert where(player) == "Coastal Hideout"
+    state.area_name = state.area_id = ""
+    assert where(player) == ""
 
 
 # ---- What can be in the way
@@ -240,6 +385,29 @@ E....   ....
     played = request(coast, "找出口", area=coast.area)
     assert "通到 The Mud Flats" in played.said
     assert coast.done == ["DOOR"]
+
+
+def test_nobody_goes_into_a_trial(coast: Wilds, capsys) -> None:
+    """There are traps behind that door. It is the shortest way to where nobody has been."""
+    coast.lands["1_1_2"] = Land(
+        "The Coast",
+        """
+E.....  .....
+......T......
+......  .....
+....
+....  ...X
+.........
+""",
+        E=("LIONEYE'S WATCH", "1_1_town"),
+        X=("THE MUD FLATS", "1_1_3"),
+    )
+    moved_to(coast, "1_1_2", "E")
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said
+    said = capsys.readouterr().out
+    assert "绕开 Trial of Ascendancy" in said
+    assert "走不动" not in said and not coast.done
 
 
 def test_the_character_goes_around_what_the_map_does_not_show(coast: Wilds) -> None:
@@ -265,6 +433,98 @@ def test_a_window_that_opens_on_the_way_is_closed(coast: Wilds) -> None:
     coast.then[20] = lambda: setattr(coast, "bag_open", True)
     played = request(coast, "找出口", area=coast.area)
     assert "通到 The Mud Flats" in played.said and not coast.bag_open
+
+
+def test_somebody_who_answers_a_click_is_left_alone(coast: Wilds) -> None:
+    """The window is closed, and the button goes down somewhere else."""
+    x, y = coast.place
+    coast.somebody = x + 0.1 * UNIT, y + 0.1 * UNIT
+    coast.answer = lambda: setattr(coast, "bag_open", True)
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said and not coast.bag_open
+    assert coast.done.count(SOMEBODY) == 1
+
+
+def test_a_story_is_cut_short(coast: Wilds, capsys) -> None:
+    """While somebody tells one the character does not walk."""
+    x, y = coast.place
+    coast.somebody = x + 0.1 * UNIT, y + 0.1 * UNIT
+    coast.answer = lambda: setattr(
+        coast, "talk", ("Letters of Exile", "Lothar of Wetherdale", "Continue")
+    )
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said and not coast.talk
+    assert coast.done.count(SOMEBODY) == 1
+    assert "关掉对话" in capsys.readouterr().out
+
+
+def test_loose_words_are_no_conversation(coast: Wilds, monkeypatch) -> None:
+    """What lies on the ground has names too, and they do not keep the character from going around something."""
+    shown, lying = coast.shown, ("Scroll of Wisdom", "Orb of Alteration")
+    coast.lands["1_1_2"] = Land(
+        "The Coast",
+        """
+E....x....
+.....x....
+.....x....
+..........
+.........X
+""",
+        E=("LIONEYE'S WATCH", "1_1_town"),
+        X=("THE MUD FLATS", "1_1_3"),
+    )
+    moved_to(coast, "1_1_2", "E")
+    monkeypatch.setattr(
+        coast,
+        "shown",
+        lambda: shown() | {name: (640, 380 + 60 * n) for n, name in enumerate(lying)},
+    )
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said
+
+
+def test_the_button_goes_down_beside_the_character(coast: Wilds) -> None:
+    coast.then[30] = lambda: setattr(coast, "bag_open", True)
+    request(coast, "找出口", area=coast.area)
+    downs = [event["at"] for event in coast.events if event["kind"] == "LeftMouseDown"]
+    assert len(downs) > 1
+    for x, y in downs:
+        at = (x - FRAME[0]) / WIDTH, (y - FRAME[1]) / HEIGHT
+        assert math.hypot(*places.ground(at, WIDTH / HEIGHT, above=0)) < 0.33
+
+
+def test_the_character_does_not_walk_on_when_it_has_arrived(coast: Wilds) -> None:
+    """Without the button it still goes to where the pointer was."""
+    request(coast, "找出口", area=coast.area)
+    x, y = [e["at"] for e in coast.events if e["kind"] == "LeftMouseUp"][-1]
+    at = (x - FRAME[0]) / WIDTH, (y - FRAME[1]) / HEIGHT
+    assert math.dist(at, (0.5, 0.5)) < 0.01
+
+
+def test_nobody_takes_the_portal_that_it_stands_in(coast: Wilds) -> None:
+    coast.portal, coast.behind = coast.place, "1_1_town"
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said and coast.entered == ["1_1_2"]
+
+
+def test_who_slides_to_and_fro_does_not_come_on(walk: Walk) -> None:
+    def moments(*steps: float) -> bool:
+        x, y = walk.chart.at
+        walk.moments.clear()
+        walk.moments.extend((n * 0.06, (x + step, y)) for n, step in enumerate(steps))
+        walk.chart.corner = round(x + steps[-1] - 200), walk.chart.corner[1]
+        return walk.stands()
+
+    slides = [10 * math.sin(n / 5) for n in range(60)]
+    assert not moments(*slides)
+    walk.down = True
+    assert moments(*slides)
+    # It has only begun to.
+    assert not moments(*slides[:35])
+    # It walks, stands still, and has stood still for a moment.
+    assert not moments(*(3 * n for n in range(60)))
+    assert moments(*(3 * n for n in range(20)), *[57] * 20)
+    assert not moments(*(3 * n for n in range(20)), *[57] * 10)
 
 
 @pytest.mark.parametrize("look", [0, 20])

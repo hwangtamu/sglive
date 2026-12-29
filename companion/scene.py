@@ -814,6 +814,12 @@ def covered(scene: Scene) -> bool:
     return any(_windows(scene))
 
 
+def titled(scene: Scene) -> bool:
+    """Whether a window with a title is open. A conversation has none, and it cannot be told from the names of people who
+    stand together, or from what the game says about a monster."""
+    return bool(scene.left or scene.wide or scene.right)
+
+
 def _windows(scene: Scene) -> tuple[bool, ...]:
     # A mercenary's name and rank float together anywhere in the world.
     # A conversation has choices besides the name.

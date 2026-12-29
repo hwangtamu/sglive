@@ -3,7 +3,8 @@
 The small map shows only what is near the character, but its lines tell all that matters. Thin ones are walls. The thick
 one is where the ground goes on and nobody has been yet. An exit has an orange sign, a waypoint a white one, and a
 portal a blue one. So no model is needed to find the way: the character walks to a thick line until there is a sign that
-it wants.
+it wants. Signs are there long before the character comes to what they stand for, at the edge of the map at first. From
+one look nobody can tell how far away that is, but from several.
 
 All places on the chart are in pixels of the square that the corner of the window is scaled to. A place keeps its
 numbers for as long as the chart is used.
@@ -31,25 +32,35 @@ LEFT, TOP, RIGHT, BOTTOM = 26, 17, 374, 364
 EDGE, EVEN = 32, 6
 # How far around the character the map is uncovered, to the sides and up or down, in UNITs.
 UNCOVERED = 1.2, 0.98
+# When the character has come so close to an exit, or anything else that has a sign, that sign gets on the small map,
+# behind walls and where nobody has been too. From then on it is there as long as it is no farther away than the second
+# number. Both are in UNITs. What is outside of the small map has its sign at the edge. It stands where it would be, but
+# neither coordinate gets farther from the character than so many pixels.
+NOTICED, IN_RANGE, HELD = 3.3, 5.0, 154
 
-# How wide the lines are that are looked for, walls and the thick one, as the spread of the filter. And how much lighter
-# than what is beside it a line has to be, everywhere, and at one place at least.
-THIN, THICK = 1.1, 2.4
-WEAK, STRONG = 9, 17
-# A line bends far more across than along.
+# How wide the lines are, those of walls and the thick one, as the spread of the filter. Walls are lilac, and the thick
+# line is of a deep blue along its middle. And how much more of its colour than what is beside it a line has to have,
+# everywhere, and at one place at least.
+THIN, THICK = 1.1, 1.7
+LILAC, BLUE = (5, 10), (10, 20)
+# A line bends far more across than along. Where it turns it does not, but there it has more of its colour than that.
 STRAIGHT = 2.2
 # On light ground a line can hardly be seen. Where there is one already, this much is enough to know that it is still
 # there.
 FAINT = 3
-# For a line of a width between the two the wide filter answers so many times as much as the narrow one. The thick line
-# is also of a deeper blue, by so much more than what is beside it.
-WIDER, TINTED = 1.5, 14
 # Shorter ones are parts of a picture.
-SHORTEST, SHORTEST_RIM = 13, 12
+SHORTEST, SHORTEST_RIM = 9, 12
+# The thick one ends at walls. So close to it no wall can be told from its light borders, and so far from its end the
+# wall is at most.
+BORDERS, ENDS = 4, 10
+# A door, a bridge or a slope is a mark of amber or yellow, of so many pixels across at least. Where a line goes over
+# it, that is pink. This is how much green and blue there is in both, as shares of the red.
+MARK, AMBER, PINK = 3, ((0.5, 0.9), (0, 0.35)), ((0.68, 0.92), (0.55, 0.88))
 
-# The signs. An orange one has nearly no white in it, and that of a portal has so many blue pixels at least.
+# The signs. An orange one has nearly no white in it. The ring of a waypoint is lilac and that of a portal light blue:
+# it has so much more green in it than red at least.
 EXIT, WAYPOINT, PORTAL = "exit", "waypoint", "portal"
-MOST_WHITE, FEWEST_BLUE = 20, 50
+MOST_WHITE, GREENISH = 20, 22
 # Those of waypoints and portals are ovals, of about half this width and height. So light they are, so much lighter than
 # what is around them, and on so many sides of 24 at least.
 OVAL, OVAL_LIGHT, LIGHTER, SIDES = (9.0, 6.3), 105, 45, 20
@@ -64,15 +75,29 @@ UNEXPECTED, OFF = 0.05, 10
 SAME_PLACE = 0.8
 # Fewer pixels of lines than this say nothing about the movement.
 FEWEST = 70
-# How sure a line or a sign gets with each look, how it fades where it is not seen any more, and from when on it counts.
-# From this on it was seen twice at least.
+# How sure a line or a sign gets with each look, what is left of that for a sign that is not seen any more, and from
+# when on it counts. From this on it was seen twice at least.
 SURER, FADE, SURE, TWICE = 0.45, 0.7, 0.4, 0.6
+# How much less sure a line gets where it is not seen any more. A wall is still there, but in front of light ground it
+# can hardly be seen for a while. The thick line moves on.
+LESS_SURE, FADES = 0.1, 0.25
+# So sure is a wall that stays when the thick line comes close to it.
+WELL_KNOWN = 1.4
+# No line gets surer than 1 but a wall, which can get so sure. If walls were forgotten as fast as the rest, the chart
+# would follow the last few looks, and each of these is off by a part of a pixel. After a round trip that was 12 pixels.
+SUREST = 3.0
 # An orange sign cannot be anything else. One in white has to be seen twice.
 FIRST = {EXIT: SURER, WAYPOINT: 0.35, PORTAL: 0.35}
 # The world shines through the map and moves many times as fast. So a look tells something new after this many pixels.
 MOVED = 1.5
-# Two signs that are closer together than this are the same one, in UNITs.
-SAME = 0.3
+# Two signs that are closer together than this are the same one, in UNITs. At the edge it is so many pixels. There a
+# look misses one at times. If several do, it is farther away than it seemed, or it was something else. But a name or
+# another sign can hide it for longer, if that covers such a share of what is so far to both sides, and up and down.
+SAME, SAME_AT_EDGE = 0.3, 20
+LASTING, MISSED = 0.9, 0.75
+OVER, SIGN = 0.25, (6, 8)
+# How much of the ground nobody has been close enough to is counted in squares of this size, in UNITs.
+COARSE = 0.25
 # The chart has so many pixels at first, and gets so many more on each side when the character comes near its end.
 FIRST_SIZE, MORE = 1200, 600
 # What is known about the ground: that it was on the small map, and that nothing hid the lines there.
@@ -88,8 +113,28 @@ UNSURE, UNSEEN, TURNS = 3, 6, 12
 MOST_STEPS = 9000
 # So many cells to both sides, and up and down, the sign of an exit hides.
 HIDES = 2, 4
+# Where the character has been for so many cells in a row, there is a way back.
+WAY_BACK = 5
+# A line ends where only one line goes away from a cell, among so many cells to each side. It goes on for so many cells
+# at most to the next line.
+AROUND, MENDS = 4, 3
+# A line goes on behind a name or a sign. Its last cells there, so many, point about to where it comes out again: this
+# is the least cosine of the angle between the two directions. Behind a corner that is not so, but then it is no farther
+# than so many cells. What comes no closer to the name or sign than this, in cells, only goes past. And no sign or door
+# is larger than the last number.
+TAIL, POINTS, CORNER, PAST, LONGEST = 4.5, 0.6, 8, 1.0, 18
+# It is about straight there: it gets no farther aside than so many cells, or such a share of its length if that is
+# more.
+BEND = 3, 0.25
+# So many cells long a line has to be to go on anywhere.
+SPECK = 4
 # The edge of what the character has uncovered is no farther than so many cells from where it has to be.
 BEYOND = 5
+# Out in the open it can go all around the character. So a long line is looked at in pieces of about so many cells.
+PIECE = 18
+# Lines that are more than so many cells away from what the character has uncovered are of what was uncovered before
+# that, and all of that is no farther from them than the second number.
+ELSEWHERE = 8, 26
 # A step to the side and one straight on count the same. That is how much longer a way is on the average.
 SKEW = 1.15
 # How many steps longer the way may be for one cell closer to the goal.
@@ -116,6 +161,8 @@ class Marks(NamedTuple):
 
 @dataclass
 class Sign:
+    """Something on the chart that has a sign on the small map."""
+
     at: Place
     sure: float = SURER
     # Where an exit leads to, once that was read in the world. Such a sign stays for good.
@@ -131,7 +178,8 @@ class Goal(NamedTuple):
     # From the character to there, in pixels, and how long the line is there that nobody has crossed yet.
     distance: float
     length: float
-    way: list[Place]
+    # The last cell of the way there.
+    cell: tuple[int, int]
     # Whether the small map only ends here. Somebody has been there before the chart was begun.
     ends: bool = False
     # What was seen only once can have been something out there that has shone through.
@@ -158,42 +206,44 @@ def shown(square: np.ndarray) -> bool:
 def read(square: np.ndarray) -> Marks:
     """Tells the lines and the signs on the small map, given in RGB.
 
-    The world shines through the map, and so a line is not told by its colour but by its shape: it is lighter than what
-    is on both sides of it."""
+    The world shines through the map, and the rocks beside a wall have light edges too. But only a line has more of its
+    colour than what is on both sides of it."""
     import cv2
 
     colours = square.astype(np.float32)
     red, green, blue = (colours[..., n] for n in range(3))
-    # Lines are grey or a pale blue. Fire and gold are dark in one colour at least.
+    lines, pieces = _lines(blue - np.maximum(red, green), THIN, LILAC, SHORTEST)
+    rim, _ = _lines(np.minimum(green, blue) - red, THICK, BLUE, SHORTEST_RIM)
     light = np.minimum(np.minimum(red, green), blue)
-    thin, bend = _ridge(light, THIN)
-    thick, _ = _ridge(light, THICK)
-    strength = np.maximum(thin, thick)
-    weak = ((strength > WEAK) & (bend > STRAIGHT)).astype(np.uint8)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(weak, connectivity=8)
-    keep = np.zeros(count, bool)
-    keep[np.unique(labels[strength > STRONG])] = True
-    keep &= np.maximum(stats[:, 2], stats[:, 3]) >= SHORTEST
-    keep[0] = False
-    lines = keep[labels]
-    # Beside a thin line the wide filter answers more than the narrow one, and so the best answers nearby are compared.
-    around = np.ones((5, 5), np.uint8)
-    wide = cv2.dilate(thick, around) > WIDER * cv2.dilate(thin, around)
-    tint, _ = _ridge(np.clip(np.minimum(green, blue) - red, -40, 90), THICK)
-    wide |= tint > TINTED
 
     outside = np.ones((SIDE, SIDE), bool)
     outside[TOP:BOTTOM, LEFT:RIGHT] = False
     # Letters and signs are brighter than any line.
     hidden = cv2.dilate((light > 165).astype(np.uint8), np.ones((9, 9), np.uint8))
-    golden = ((red - blue > 80) & (red > 150)).astype(np.uint8)
-    hidden |= cv2.dilate(golden, np.ones((7, 7), np.uint8))
+
+    def coloured(shares: tuple[tuple[float, float], tuple[float, float]]) -> np.ndarray:
+        (low, high), (least, most) = shares
+        some = (green > low * red) & (green < high * red)
+        return (red > 90) & some & (blue > least * red) & (blue < most * red)
+
+    around = np.ones((2 * BORDERS + 1,) * 2, np.uint8)
+    mark = _long((coloured(AMBER) & (red < 200)).astype(np.uint8), MARK)
+    at_mark = cv2.dilate(mark, around) > 0
+    ridges = _ridge(light, THIN)[0] > FAINT
+    pink = coloured(PINK) & at_mark & ridges
+    # Signs of these colours are brighter.
+    golden = (red - blue > 80) & (red > 150) & ~(at_mark & (red < 200))
+    hidden |= cv2.dilate(golden.astype(np.uint8), np.ones((7, 7), np.uint8))
     x, y = map(round, MIDDLE)
     hidden[y - 8 : y + 9, x - 8 : x + 9] = 1
     hidden[outside] = 1
-    lines[hidden > 0] = False
-    rim = _long((wide & lines).astype(np.uint8), SHORTEST_RIM)
-    walls = (lines & (cv2.dilate(rim, around) == 0)).astype(np.uint8)
+    lines, pieces = lines | pink, pieces | pink
+    lines[hidden > 0] = rim[hidden > 0] = False
+    rim = _long(rim.astype(np.uint8), SHORTEST_RIM)
+    beside = cv2.dilate(rim, around) > 0
+    lines[beside] = False
+    walls = _long(lines.astype(np.uint8), 8)
+    _join(rim, walls)
 
     signs, far = _no_signs(), _no_signs()
     orange = (
@@ -204,7 +254,6 @@ def read(square: np.ndarray) -> Marks:
         (white & (blue > 170) & (blue - red > 14)).astype(np.uint8),
         np.ones((3, 3), np.uint8),
     )
-    deep = blue - red > 60
     for mask, across, down, least in (
         (orange, (7, 20), (10, 26), 70),
         (pale, (14, 28), (12, 24), 130),
@@ -215,24 +264,24 @@ def read(square: np.ndarray) -> Marks:
             elif not _oval(light, at):
                 kind = ""
             else:
-                kind = (
-                    PORTAL if np.count_nonzero(deep[box]) >= FEWEST_BLUE else WAYPOINT
-                )
+                ring = np.median((green - red)[box][white[box]])
+                kind = PORTAL if ring > GREENISH else WAYPOINT
             if kind:
                 inside = (
                     LEFT + EDGE < at[0] < RIGHT - EDGE
                     and TOP + EDGE < at[1] < BOTTOM - EDGE
                 )
                 (signs if inside else far)[kind].append(at)
-    near = cv2.dilate(lines.astype(np.uint8), np.ones((9, 9), np.uint8))
-    faint = (strength > FAINT) & (near == 0)
-    return Marks(_long(walls, 8), rim, hidden, faint, signs, far)
+    near = cv2.dilate(walls | rim, around)
+    # The frame, a name or a sign can leave such a short piece of a line that it does not count as one.
+    faint = ridges & (near == 0) | (pieces & ~beside)
+    return Marks(walls, rim, hidden, faint, signs, far)
 
 
 def picture(chart: Chart) -> Image.Image:
     """The chart for people to look at: what was uncovered in brown, walls in white, what nobody has crossed yet in
-    blue, where the character got stuck in red, the way that it has come in green, and a ring around each sign.
-    """
+    blue, where the character got stuck in red, the way that it has come in green, and a ring around each sign. The
+    ring is small where nobody knows exactly how far away that is."""
     import cv2
 
     left, top, wide, high = cv2.boundingRect(chart.looked)
@@ -253,6 +302,9 @@ def picture(chart: Chart) -> Image.Image:
         WAYPOINT: (190, 190, 255),
         PORTAL: (90, 90, 255),
     }.items():
+        for sign in chart.hinted(kind):
+            at = round(sign.at[0] - corner[0]), round(sign.at[1] - corner[1])
+            cv2.circle(show, at, 6, colour, 1, cv2.LINE_AA)
         for sign in chart.seen(kind):
             at = round(sign.at[0] - corner[0]), round(sign.at[1] - corner[1])
             cv2.circle(show, at, 12, colour, 2, cv2.LINE_AA)
@@ -328,6 +380,52 @@ def _ridge(light: np.ndarray, size: float) -> tuple[np.ndarray, np.ndarray]:
     return np.maximum(across, 0) * size**2 * 2, across / np.maximum(along, 0.15)
 
 
+def _lines(
+    tone: np.ndarray, size: float, enough: tuple[float, float], least: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """The lines of about this width that have enough of a tone everywhere, and more at one place at least, and that are
+    so long. And all that could be pieces of such lines."""
+    import cv2
+
+    (strength, bend), (weak, strong) = _ridge(np.maximum(tone, 0), size), enough
+    line = (strength > strong) | (strength > weak) & (bend > STRAIGHT)
+    mask = line.astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    keep = np.zeros(count, bool)
+    keep[np.unique(labels[strength > strong])] = True
+    keep &= np.maximum(stats[:, 2], stats[:, 3]) >= least
+    keep[0] = False
+    return keep[labels], mask > 0
+
+
+def _join(rim: np.ndarray, walls: np.ndarray) -> None:
+    """Lets the thick line go on to the walls that are close to its ends."""
+    import cv2
+
+    around, down = (2 * ENDS + 1,) * 2, np.arange(SIDE, dtype=np.float32)[:, None]
+    here = rim.astype(np.float32)
+    count, x, y = (
+        cv2.boxFilter(what, -1, around, normalize=False, borderType=cv2.BORDER_CONSTANT)
+        for what in (here, here * down.T, here * down)
+    )
+    # At an end all of the line around is on one side.
+    count = np.maximum(count, 1)
+    off = np.hypot(x / count - down.T, y / count - down) * (rim > 0)
+    number, labels = cv2.connectedComponents((off > 0.35 * ENDS).astype(np.uint8))
+    for n in range(1, number):
+        y, x = np.unravel_index(np.argmax(off * (labels == n)), off.shape)
+        top, left = max(0, y - ENDS), max(0, x - ENDS)
+        there = walls[top : y + ENDS + 1, left : x + ENDS + 1]
+        pieces, those = cv2.connectedComponents(there)
+        for piece in range(1, pieces):
+            rows, columns = np.nonzero(those == piece)
+            far = np.hypot(rows + top - y, columns + left - x)
+            k = np.argmin(far)
+            if far[k] <= ENDS:
+                to = int(columns[k] + left), int(rows[k] + top)
+                cv2.line(rim, (int(x), int(y)), to, 1)
+
+
 def _long(mask: np.ndarray, least: int) -> np.ndarray:
     """Only those parts of a mask that are so long at least."""
     import cv2
@@ -338,6 +436,228 @@ def _long(mask: np.ndarray, least: int) -> np.ndarray:
     return keep[labels].astype(np.uint8)
 
 
+def _held(edge: Place) -> list[bool]:
+    """Which coordinates of a sign at the edge can be any larger ones, as seen from the character."""
+    return [abs(step) > HELD - 3 for step in edge]
+
+
+def _beyond(edge: Place, guess: Place, most: float) -> Place:
+    """Where that is of which the sign stands there at the edge, both as seen from the character. A coordinate that is
+    not held is the right one. The other one is farther out, and it is taken from the guess as far as that can be true:
+    farther away than `most` it is not."""
+    held = _held(edge)
+    way = [
+        math.copysign(max(abs(far), HELD), step) if stuck else step
+        for step, far, stuck in zip(edge, guess, held, strict=True)
+    ]
+    fixed = sum(step**2 for step, stuck in zip(way, held, strict=True) if not stuck)
+    rest = sum(step**2 for step in way) - fixed
+    if rest and fixed + rest > most**2:
+        share = math.sqrt(max(most**2 - fixed, 0) / rest)
+        way = [
+            math.copysign(max(abs(step) * share, HELD), step) if stuck else step
+            for step, stuck in zip(way, held, strict=True)
+        ]
+    return way[0], way[1]
+
+
+def _behind(lines: np.ndarray, hidden: np.ndarray, trail: np.ndarray) -> np.ndarray:
+    """The pieces of lines that nobody has seen because a name or a sign is over them, as a mask. No line ends there,
+    and so each piece goes from the end of one line to that of another one. `trail` is where the character has been.
+    """
+    import cv2
+
+    found, around = np.zeros(lines.shape, np.uint8), np.ones((3, 3), np.uint8)
+    # A speck is no end of a wall.
+    lines = _long(lines, SPECK)
+    count, places, stats, _ = cv2.connectedComponentsWithStats(
+        hidden.astype(np.uint8), connectivity=8
+    )
+    more = math.ceil(TAIL)
+    for number in range(1, count):
+        x, y, wide, high = stats[number, :4]
+        left, top = max(0, x - more), max(0, y - more)
+        part = slice(top, y + high + more), slice(left, x + wide + more)
+        beside = cv2.dilate((places[part] == number).astype(np.uint8), around)
+        count_there, labels, _, middles = cv2.connectedComponentsWithStats(
+            beside & lines[part]
+        )
+        rows, columns = np.nonzero(lines[part])
+        cells, groups = np.stack([columns, rows], 1), labels[rows, columns]
+        lined = cv2.connectedComponents(lines[part], connectivity=8)[1][rows, columns]
+        ends = {}
+        # The first one is all that is not beside it.
+        for n in range(1, count_there):
+            touching = cells[groups == n]
+            same = cells[lined == lined[groups == n][0]]
+            # It can go along there for a while and end at one side.
+            one = touching[np.argmax(np.hypot(*(touching - middles[n]).T))]
+            two = touching[np.argmax(np.hypot(*(touching - one).T))]
+            long = math.dist(one, two) > TAIL
+            for k, end in enumerate((one, two) if long else (middles[n],)):
+                way = end - same[np.hypot(*(same - end).T) < TAIL].mean(0)
+                # If the line is on both sides, it only goes past.
+                if np.hypot(*way) > PAST:
+                    ends[n, k] = end.astype(float), way / np.hypot(*way)
+        pairs = []
+        for n, m in itertools.combinations(ends, 2):
+            if n[0] == m[0]:
+                continue
+            (one, way), (two, back) = ends[n], ends[m]
+            across, far = two - one, math.dist(one, two)
+            turns = min(way @ across, -back @ across) < POINTS * far
+            if not turns or far < CORNER:
+                pairs.append((turns, far, n, m))
+        pieces = []
+
+        def goes(one: np.ndarray, two: np.ndarray) -> bool:
+            """Adds the piece between two places, if it can be one."""
+            if math.dist(one, two) > LONGEST:
+                return False
+            piece = _beyond_trail(one + (left, top), two + (left, top), trail)
+            pieces.extend([piece] if piece else [])
+            return bool(piece)
+
+        for *_, n, m in sorted(pairs):
+            if n in ends and m in ends and goes(ends[n][0], ends[m][0]):
+                del ends[n], ends[m]
+        for n, (one, way) in ends.items():
+            # What is left can only go to a line that goes past.
+            others = cells[(groups > 0) & (groups != n[0])] - one
+            far = np.hypot(*others.T)
+            others, far = (what[others @ way > POINTS * far] for what in (others, far))
+            if len(far):
+                goes(one, one + others[np.argmin(far)])
+        for piece in pieces:
+            cv2.polylines(found, [np.rint(piece).astype(np.int32)], False, 1)
+    return found
+
+
+def _beyond_trail(one: np.ndarray, two: np.ndarray, trail: np.ndarray) -> list:
+    """The piece of a line between two places that the character has always stayed on one side of. Nothing if it has
+    gone through there."""
+    far = math.dist(one, two)
+    along = (two - one) / far
+    aside = np.array([-along[1], along[0]])
+    past, off = (trail - one) @ along, (trail - one) @ aside
+    # The character touches the wall when it walks along it, and where that bends it is on the other side of a straight
+    # line.
+    bend = max(BEND[0], BEND[1] * far)
+    away = np.flatnonzero(np.abs(off) > bend)
+    for n in np.flatnonzero(np.diff(np.sign(off[away]))):
+        there = slice(away[n], away[n + 1] + 1)
+        here, step = off[there][:-1], np.diff(off[there])
+        turned = np.flatnonzero((here < 0) != (here + step < 0))
+        share = -here[turned] / step[turned]
+        through = past[there][turned] + share * np.diff(past[there])[turned]
+        if np.any((through > 0) & (through < far)):
+            return []
+    # Which side that is, tells where it was beside this piece. If it was no farther away there, it went back there at
+    # last.
+    beside = (past > 0) & (past < far)
+    main = np.sign(off[away[beside[away]]] if beside[away].any() else off[away[-1:]])
+    if not len(main) or main.min() < main.max():
+        return [one, two]
+    # From here on it counts how far it was on the other side, right beside this piece. The wall goes around all of
+    # that.
+    aside, off = -main[0] * aside, -main[0] * off
+    close = np.flatnonzero(beside & (off > -1) & (off < bend))
+    highest: dict[int, float] = {}
+    for n in close:
+        highest[round(past[n])] = max(off[n], highest.get(round(past[n]), -1))
+    around = [one + n * along + (highest[n] + 1.5) * aside for n in sorted(highest)]
+    return [one, *around, two]
+
+
+def _mended(lines: np.ndarray, trail: np.ndarray) -> np.ndarray:
+    """The pieces of lines that were not seen though nothing is over them, as a mask. The line around the ground has no
+    end. Where one ends, it goes on to the line that it points to, if that is close. Beside a doorway lines turn round,
+    and in a narrow way they go past each other, but none of them ends there. `trail` is where the character has been.
+    """
+    import cv2
+
+    found, here = np.zeros(lines.shape, np.uint8), lines.astype(np.uint8)
+    # Only where another line is close, and where all cells beside one are on the same side.
+    some, few = np.ones((MENDS + 2,) * 2, np.uint8), np.ones((3, 3), np.uint8)
+    narrow = cv2.erode(
+        cv2.dilate(here, some, None, (0, 0)), some, None, (MENDS + 1,) * 2
+    )
+    narrow = cv2.dilate(narrow & ~here, few) & here
+    beside = cv2.filter2D(here, -1, BESIDE, borderType=cv2.BORDER_CONSTANT)
+    rows, columns = np.nonzero(narrow & cv2.LUT(beside, TIPS))
+    if not len(rows):
+        return found
+    # The squares around all of these cells, and what is connected with the middle of each.
+    size = 2 * AROUND + 1
+    squares = np.lib.stride_tricks.sliding_window_view(
+        np.pad(lines, AROUND), (size, size)
+    )
+    squares = squares[rows, columns]
+    line = np.zeros_like(squares)
+    line[:, AROUND, AROUND] = True
+    while True:
+        more = line.copy()
+        more[:, 1:] |= line[:, :-1]
+        more[:, :-1] |= line[:, 1:]
+        wider = more.copy()
+        wider[:, :, 1:] |= more[:, :, :-1]
+        wider[:, :, :-1] |= more[:, :, 1:]
+        wider &= squares
+        if (wider == line).all():
+            break
+        line = wider
+    # Where it crosses the border of the square, all the way round.
+    side = range(size - 1)
+    border = [(0, n) for n in side] + [(n, size - 1) for n in side]
+    border += [(size - 1 - down, size - 1 - right) for down, right in border]
+    down, right = np.array(border).T
+    crosses = line[:, down, right]
+    once = (crosses & ~np.roll(crosses, 1, 1)).sum(1) == 1
+    # A thin wall that ends looks like a thick line.
+    solid = np.pad(cv2.erode(here, few), 2)
+    solid = np.lib.stride_tricks.sliding_window_view(solid, (5, 5))[rows, columns]
+    thin = ~solid.any((1, 2))
+    steps, count = np.arange(size) - AROUND, line.sum((1, 2))
+    way = -np.stack([line.sum(1) @ steps, line.sum(2) @ steps], 1) / count[:, None]
+    for n in np.flatnonzero(once & thin & (np.hypot(*way.T) > PAST)):
+        # What it points to that is no part of it.
+        off = np.argwhere(squares[n] & ~line[n])[:, ::-1] - AROUND
+        far = np.hypot(*off.T)
+        points = off @ way[n] > POINTS * far * np.hypot(*way[n])
+        off, far = off[(far <= MENDS) & points], far[(far <= MENDS) & points]
+        if not len(off):
+            continue
+        one = np.array([columns[n], rows[n]], float)
+        piece = _beyond_trail(one, one + off[np.argmin(far)], trail)
+        if piece:
+            cv2.polylines(found, [np.rint(piece).astype(np.int32)], False, 1)
+    return found
+
+
+def _tips() -> tuple[np.ndarray, np.ndarray]:
+    """What each cell beside another one counts, and for each sum of these whether that can be the end of a line: then
+    all of them are on the same side."""
+    around = (0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (2, 1), (2, 0), (1, 0)
+    counts = np.zeros((3, 3), np.float32)
+    for n, at in enumerate(around):
+        counts[at] = 2**n
+    there = np.arange(256)[:, None] >> np.arange(8) & 1
+    starts = (there & ~np.roll(there, 1, 1) & 1).sum(1)
+    return counts, ((starts == 1) & (there.sum(1) <= 4)).astype(np.uint8)
+
+
+BESIDE, TIPS = _tips()
+
+
+def _tight(lines: np.ndarray) -> np.ndarray:
+    """Two cells of a line can touch at a corner only. Nobody gets through there, and so one beside them counts too."""
+    lines = lines.copy()
+    a, b, c, d = lines[:-1, :-1], lines[:-1, 1:], lines[1:, :-1], lines[1:, 1:]
+    b |= a & d & ~c
+    a |= b & c & ~d
+    return lines
+
+
 def _ellipse(share: float) -> np.ndarray:
     """What the character uncovers from where it stands, times a share, as a mask of the square."""
     down, across = np.mgrid[0:SIDE, 0:SIDE]
@@ -346,17 +666,24 @@ def _ellipse(share: float) -> np.ndarray:
     return (((across - x) / wide) ** 2 + ((down - y) / high) ** 2 < 1).astype(np.uint8)
 
 
-# The thick line stays where it is as long as it is farther away than the character sees. And what nobody can doubt.
-NEARBY, SEEN = _ellipse(1.06), _ellipse(0.94)
+# The thick line stays where it is as long as it is farther away than the character sees. Then what the character has
+# uncovered, and nobody can doubt it. The thick line consists of straight pieces, and so it comes a little closer than
+# that. But it is never as close as this.
+NEARBY, SEEN, CLOSE = _ellipse(1.06), _ellipse(0.94), _ellipse(0.82)
+
+
+MASKS = "walls", "rim", "passed", "been", "known", "looked", "blocked"
 
 
 class Chart:
     def __init__(self) -> None:
         size = FIRST_SIZE, FIRST_SIZE
         self.walls, self.rim = (np.zeros(size, np.float32) for _ in range(2))
-        # What the character has uncovered on its way, and with it all else where every line was to be seen that is
-        # there.
-        self.passed, self.known = (np.zeros(size, np.uint8) for _ in range(2))
+        # What the character has uncovered on its way, all of that where the thick line cannot be, and with it all else
+        # where every line was to be seen that is there.
+        self.passed, self.been, self.known = (
+            np.zeros(size, np.uint8) for _ in range(3)
+        )
         # What was on the small map so far, and where the character could not walk although there is no wall.
         self.looked, self.blocked = (np.zeros(size, np.uint8) for _ in range(2))
         # The place that the first row and column of all these are for, and that of the square's corner at the last
@@ -369,8 +696,9 @@ class Chart:
         self.trail: list[Place] = []
         self.drawn: Place | None = None
         self.signs: dict[str, list[Sign]] = _no_signs()
-        # The signs at the edge at the last look, as ways from the character.
-        self.far: dict[str, list[Place]] = _no_signs()
+        # What the character has not been close to, but its sign was at the edge. The places are not much more than
+        # directions.
+        self.hints: dict[str, list[Sign]] = _no_signs()
         # How well the last look has fitted, how well they usually do, and how many in a row have not.
         self.fit, self.usual, self.misfits = 0.0, USUAL, 0
 
@@ -393,15 +721,18 @@ class Chart:
                 return False
             self.corner = self.corner[0] + moved[0], self.corner[1] + moved[1]
         self.misfits = 0
+        self.take_in(marks)
+        return True
+
+    def take_in(self, marks: Marks) -> None:
+        """Adds what a look shows at the place where the square is now."""
         self.trail.append(self.at)
-        self.far = {
-            kind: [(x - MIDDLE[0], y - MIDDLE[1]) for x, y in places]
-            for kind, places in marks.far.items()
-        }
         if self.drawn is None or math.dist(self.drawn, self.at) > MOVED:
             self.drawn = self.at
             self._draw(marks)
-        return True
+        for kind, places in marks.far.items():
+            seen = [(x - MIDDLE[0], y - MIDDLE[1]) for x, y in places]
+            self._follow(kind, seen, marks.hidden)
 
     def still(self, marks: Marks) -> bool:
         """Whether the character is still where the last look was taken, for going on with an older chart."""
@@ -423,7 +754,7 @@ class Chart:
             and max(rows.stop, columns.stop) < len(self.walls) - spare
         ):
             return
-        for name in ("walls", "rim", "passed", "known", "looked", "blocked"):
+        for name in MASKS:
             setattr(self, name, np.pad(getattr(self, name), MORE))
         self.origin = self.origin[0] - MORE, self.origin[1] - MORE
 
@@ -480,24 +811,29 @@ class Chart:
         import cv2
 
         part = self._part()
-        passed = self.passed[part]
+        been, passed = self.been[part], self.passed[part]
+        been |= CLOSE
         passed |= SEEN
-        # A line where the character has been is a wall, however thick it looks.
-        walls, rim, clear = (
-            marks.walls | (marks.rim & passed),
-            marks.rim & (1 - passed),
-            marks.hidden == 0,
-        )
-        for lines, seen in ((self.walls[part], walls > 0), (self.rim[part], rim > 0)):
-            lines[~seen & clear & ~marks.faint] *= FADE
-            lines[seen] = np.minimum(1, lines[seen] + SURER)
-        self.rim[part][passed > 0] = 0
+        # The thick line is never where the character has been.
+        walls, rim, clear = marks.walls, marks.rim & (1 - been), marks.hidden == 0
+        around = np.ones((2 * BORDERS + 1,) * 2, np.uint8)
+        beside = cv2.dilate(marks.rim, around) > 0
+        for lines, seen, most, less in (
+            (self.walls[part], walls > 0, SUREST, LESS_SURE),
+            (self.rim[part], rim > 0, 1, FADES),
+        ):
+            stays = marks.faint | (beside & (lines > WELL_KNOWN))
+            gone = ~seen & clear & ~stays
+            lines[gone] = np.maximum(lines[gone] - less, 0)
+            lines[seen] = np.minimum(most, lines[seen] + SURER)
+        self.rim[part][been > 0] = 0
         still = walls | (rim & (1 - NEARBY))
         self.known[part] |= cv2.dilate(still, np.ones((7, 7), np.uint8)) | SEEN
-        looked = self.looked[part]
         # A little less than that, so that every line goes beyond it.
-        looked[TOP + EVEN : BOTTOM - EVEN, LEFT + EVEN : RIGHT - EVEN] |= ON_MAP
-        looked[clear & (looked > 0)] |= CLEAR
+        inside = slice(TOP + EVEN, BOTTOM - EVEN), slice(LEFT + EVEN, RIGHT - EVEN)
+        looked, clear = self.looked[part][inside], clear[inside]
+        looked |= ON_MAP
+        looked[clear] |= CLEAR
         for kind, places in marks.signs.items():
             found = [(self.corner[0] + x, self.corner[1] + y) for x, y in places]
             self._note(kind, found, marks.hidden)
@@ -528,16 +864,116 @@ class Chart:
             Sign(place, FIRST[kind]) for place in places
         ]
 
-    def block(self, way: Place, size: float) -> None:
-        """Notes that there is something of about this size in front of the character, if it walks in this direction."""
+    def _follow(self, kind: str, places: list[Place], hidden: np.ndarray) -> None:
+        """Keeps track of what has its sign at the edge. `places` are those of the signs there, as seen from the
+        character."""
+        here, reach = self.at, IN_RANGE * UNIT
+        signs, hints = self.signs[kind], self.hints[kind]
+
+        def edge(sign: Sign) -> Place:
+            x, y = (
+                max(-HELD, min(HELD, a - b)) for a, b in zip(sign.at, here, strict=True)
+            )
+            return x, y
+
+        def covered(sign: Sign) -> bool:
+            (x, y), (wide, high) = edge(sign), SIGN
+            x, y = round(x + MIDDLE[0]), round(y + MIDDLE[1])
+            over = hidden[y - high : y + high + 1, x - wide : x + wide + 1]
+            return over.mean() > OVER
+
+        found: dict[int, int] = {}
+        for far, n, m in sorted(
+            (math.dist(edge(sign), place), n, m)
+            for n, sign in enumerate([*signs, *hints])
+            for m, place in enumerate(places)
+        ):
+            if far < SAME_AT_EDGE and n not in found and m not in found.values():
+                found[n] = m
+        for n, sign in enumerate(hints, len(signs)):
+            way = sign.at[0] - here[0], sign.at[1] - here[1]
+            if n in found:
+                way = _beyond(places[found[n]], way, reach)
+                sign.sure = min(1, sign.sure + SURER)
+                if sign.sure > TWICE and not any(_held(places[found[n]])):
+                    # It stands where it is, and so it is as good as any other sign.
+                    signs.append(Sign((here[0] + way[0], here[1] + way[1]), sign.sure))
+                    sign.sure = 0
+            elif any(math.dist(sign.at, other.at) < UNIT for other in signs):
+                # Now it is on the small map itself.
+                sign.sure = 0
+            elif (far := math.hypot(*way)) < reach and not covered(sign):
+                sign.sure *= LASTING
+                if far > 0.95 * reach or sign.sure < MISSED:
+                    way = tuple(1.01 * reach / max(far, 1) * step for step in way)
+            sign.at = here[0] + way[0], here[1] + way[1]
+        hints[:] = [sign for sign in hints if sign.sure > 0.1]
+        for m, place in enumerate(places):
+            if m in found.values():
+                continue
+            # If somebody has been here before the chart was begun, it can be closer or farther away. The next looks
+            # tell.
+            way = _beyond(place, (reach, reach), NOTICED * UNIT)
+            hints.append(Sign((here[0] + way[0], here[1] + way[1]), FIRST[kind]))
+
+    def hinted(self, kind: str) -> list[Sign]:
+        """What was at the edge for more than one look."""
+        return [sign for sign in self.hints[kind] if sign.sure > TWICE]
+
+    def fresh(self, places: list[Place]) -> list[float]:
+        """How much of the ground around each place the character has never been close to, as a share. If anything with
+        a sign was in the rest, the small map would have shown it."""
+        import cv2
+
+        size, reach = COARSE * UNIT, round(NOTICED / COARSE)
+        cells = np.array([*self.trail, *places]) / size
+        cells = np.rint(cells - cells.min(axis=0)).astype(int) + reach + 1
+        trail, goals = cells[: len(self.trail)], cells[len(self.trail) :]
+        been = np.ones(cells.max(axis=0)[::-1] + reach + 2, np.uint8)
+        been[trail[:, 1], trail[:, 0]] = 0
+        new = cv2.distanceTransform(been, cv2.DIST_L2, 5) > reach
+        down, across = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+        disc = np.hypot(across, down) <= reach
+        return [
+            float(
+                new[y - reach : y + reach + 1, x - reach : x + reach + 1][disc].mean()
+            )
+            for x, y in goals
+        ]
+
+    def forget(self, marks: Marks, nearby: bool = False) -> None:
+        """Forgets all lines and all ground but what this look shows, or only the lines nearby. The signs stay, and
+        where the character has been."""
+        if nearby:
+            for mask in (self.walls, self.rim, self.blocked):
+                mask[self._part()] = 0
+        else:
+            for name in MASKS:
+                getattr(self, name)[:] = 0
+        self.drawn = self.at
+        self._draw(marks)
+
+    def block(self, way: Place, size: float, start: Place | None = None) -> None:
+        """Notes that there is something of about this size in front of the character, or of another place, if it walks
+        in this direction."""
         import cv2
 
         length, ahead = math.hypot(*way) or 1.0, (size + TOUCHES) * UNIT
         x, y = (
             round(at + ahead * step / length - first)
-            for at, step, first in zip(self.at, way, self.origin, strict=True)
+            for at, step, first in zip(start or self.at, way, self.origin, strict=True)
         )
         cv2.circle(self.blocked, (x, y), round(size * UNIT), 1, -1)
+
+    def shun(self, at: Place, size: float) -> None:
+        """Notes that the character should not go to a place, and not past it. Half of the way there stays free."""
+        reach = round(size * UNIT)
+        x, y = (round(a - b) for a, b in zip(at, self.origin, strict=True))
+        down, across = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+        way = np.subtract(at, self.at)
+        beyond = across * way[0] + down * way[1] > -(way @ way) / 2
+        part = self.blocked[y - reach : y + reach + 1, x - reach : x + reach + 1]
+        part[(np.hypot(across, down) <= reach) & beyond] = 1
 
     def clear(self, at: Place, size: float = 0.15) -> None:
         """Forgets the lines around a place, because a door was opened there. Those that are still there come back."""
@@ -592,24 +1028,17 @@ class Ways:
         inside = (small(passed > 0) > 0).astype(np.uint8)
         ends = cv2.dilate(inside, np.ones((2 * BEYOND + 1,) * 2, np.uint8))
         self.sure = (small(rim > TWICE) > 0.1) | (ends > 0)
-        lines = (small(walls > SURE) > 0.12) | (self.rim > 0)
-        self.narrow, closed = narrow, lines.astype(np.uint8)
+        lines = seen = (small(walls > SURE) > 0.12) | (self.rim > 0)
+        clear, mapped = small(looked & CLEAR > 0) > 0.9, small(looked & ON_MAP > 0)
+        trail = (np.array(chart.trail) - (self.left, self.top)) / CELL - 0.5
         if not narrow:
-            # A gap of one or two cells is a piece of a line that was not seen.
-            closed = cv2.morphologyEx(
-                closed, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)
-            )
-        # Two cells of a line can touch at a corner only. Nobody gets through there, and so one beside them is closed
-        # too.
-        a, b, c, d = closed[:-1, :-1], closed[:-1, 1:], closed[1:, :-1], closed[1:, 1:]
-        b |= a & d & (1 - c)
-        a |= b & c & (1 - d)
-        # The character has walked through this gap.
-        trail = np.zeros_like(closed)
-        cv2.polylines(
-            trail, [np.array([self.cell(at) for at in chart.trail], np.int32)], False, 1
-        )
-        closed[(trail > 0) & ~lines] = 0
+            hidden = (mapped > 0.9) & ~clear & ~lines
+            lines = lines | (_behind(lines.astype(np.uint8), hidden, trail) > 0)
+            lines = lines | (_mended(lines, trail) > 0)
+        lines = _tight(lines)
+        self.narrow, closed = narrow, lines.astype(np.uint8)
+        walked = np.zeros_like(closed)
+        cv2.polylines(walked, [np.rint(trail).astype(np.int32)], False, 1)
         signs = np.zeros_like(lines)
         for sign in chart.seen(EXIT):
             # The sign stands on the line, and hides it.
@@ -620,12 +1049,17 @@ class Ways:
         closed[signs] = 1
         # What was seen from close by, what was only on the map, and where a line can be that nobody has seen so far.
         sure = cv2.dilate(inside, np.ones((5, 5), np.uint8)) > 0
-        clear = small(looked & CLEAR > 0) > 0.9
-        unseen = ~clear & (cv2.dilate(trail, np.ones((7, 7), np.uint8)) == 0)
-        self.open = ((closed == 0) & (sure | clear)).astype(np.uint8)
+        unseen = ~clear & (cv2.dilate(walked, np.ones((7, 7), np.uint8)) == 0)
+        # Before the chart was begun, somebody can have been where there are lines, but nobody was where there are none.
+        ring, reach = (np.ones((2 * wide + 1,) * 2, np.uint8) for wide in ELSEWHERE)
+        nearby = cv2.dilate(inside, ring)
+        nearby |= cv2.dilate((seen & (nearby == 0)).astype(np.uint8), reach)
+        ground = sure | (clear & (nearby > 0))
+        self.open = ((closed == 0) & ground).astype(np.uint8)
         self.open[small(blocked > 0) > 0.3] = 0
+        self._go_back(trail)
         # Where the map ends the ground goes on too.
-        self.end = (small(looked & ON_MAP > 0) < 0.9).astype(np.uint8)
+        self.end = (mapped < 0.9).astype(np.uint8)
         # How many cells it is from each place to the nearest wall.
         self.room = cv2.distanceTransform(self.open | self.end, cv2.DIST_L2, 3)
         self.at, self.start = chart.at, self._start(chart, lines, signs)
@@ -633,6 +1067,45 @@ class Ways:
         slow[~sure] = np.maximum(slow[~sure], UNSURE)
         slow[unseen] = UNSEEN
         self._flood(slow)
+
+    def _go_back(self, trail: np.ndarray) -> None:
+        """The character can go back to wherever it has been. What is in the way there is no wall, or it is none any
+        more, like the line of a door that has been opened."""
+        import cv2
+
+        _, pieces = cv2.connectedComponents(self.open, None, 8)
+        # Half a cell with each step.
+        far = np.append(0, np.cumsum(np.abs(np.diff(trail, axis=0)).max(axis=1)))
+        steps = np.arange(0, far[-1] + 0.5, 0.5)
+        x, y = (np.rint(np.interp(steps, far, trail[:, n])).astype(int) for n in (0, 1))
+        along = pieces[y, x]
+        turns = [0, *(np.flatnonzero(np.diff(along)) + 1).tolist(), len(along)]
+        same: dict[int, int] = {}
+
+        def root(piece: int) -> int:
+            while piece in same:
+                piece = same[piece]
+            return piece
+
+        last = None
+        for start, end in itertools.pairwise(turns):
+            stretch = slice(start, end)
+            wide = max(np.ptp(x[stretch]), np.ptp(y[stretch])) + 1
+            # Along a wall it can look as if the character had been behind it for a few steps.
+            if not along[start] or wide < WAY_BACK:
+                continue
+            piece = root(int(along[start]))
+            if last and root(last[0]) != piece:
+                same[root(last[0])] = piece
+                through = y[last[1] : start], x[last[1] : start]
+                # That can be right beside a corner of a wall. It leads nowhere else.
+                for down, right in set(zip(*through, strict=True)):
+                    beside = slice(down - 1, down + 2), slice(right - 1, right + 2)
+                    for other in np.unique(pieces[beside]).tolist():
+                        if other and root(other) != piece:
+                            self.open[beside][pieces[beside] == other] = 0
+                self.open[through] = 1
+            last = piece, end
 
     def _start(
         self, chart: Chart, lines: np.ndarray, signs: np.ndarray
@@ -750,24 +1223,28 @@ class Ways:
         reached = cv2.dilate((self.far >= 0).astype(np.uint8), around)
         found = []
         for lines in (self.rim, self.end):
-            touched = reached & lines
-            count, labels = cv2.connectedComponents(
+            touched, ends = reached & lines, lines is self.end
+            count, labels, stats, _ = cv2.connectedComponentsWithStats(
                 cv2.dilate(touched, around), connectivity=8
             )
-            for number in range(1, count):
-                rows, columns = np.nonzero((labels == number) & (touched > 0))
-                if len(rows) < 3:
+            rows, columns = np.nonzero(touched)
+            pieces: dict[tuple[int, int, int], list[int]] = {}
+            for n, key in enumerate(
+                zip(labels[rows, columns], rows // PIECE, columns // PIECE)
+            ):
+                pieces.setdefault(key, []).append(n)
+            for (number, *_), piece in pieces.items():
+                across, down = stats[number, 2:4] - 2
+                if max(across, down) < 2 or len(piece) < 3:
                     continue
-                length = math.hypot(np.ptp(rows) + 1, np.ptp(columns) + 1) * CELL
-                # The place in the middle of the stretch.
-                n = np.argmin(
-                    (rows - rows.mean()) ** 2 + (columns - columns.mean()) ** 2
-                )
-                middle = int(columns[n]), int(rows[n])
+                y, x = rows[piece], columns[piece]
+                # The place in the middle of the piece.
+                n = np.argmin((y - y.mean()) ** 2 + (x - x.mean()) ** 2)
+                middle = int(x[n]), int(y[n])
                 if cell := self.beside(*middle):
-                    ends = lines is self.end
-                    sure = ends or np.mean(self.sure[rows, columns]) > 0.3
-                    ways = self.distance(cell), length, self.way(cell)
+                    sure = ends or np.mean(self.sure[y, x]) > 0.3
+                    length = math.hypot(across, down) * CELL
+                    ways = self.distance(cell), length, cell
                     found.append(Goal(self.place(middle), *ways, ends, bool(sure)))
         return found
 
@@ -788,7 +1265,7 @@ class Ways:
     def to(self, at: Place, reach: float = 0.45) -> Goal | None:
         """The way to a place on the chart, or to one so near to it at most. None if there is none."""
         cell = self.beside(*self.cell(at), round(reach * UNIT / CELL))
-        return cell and Goal(at, self.distance(cell), 0.0, self.way(cell))
+        return cell and Goal(at, self.distance(cell), 0.0, cell)
 
     def ahead(self, way: list[Place], at: Place, most: float = 0.55) -> Place:
         """The farthest place on a way that the character can walk to in a straight line from where it is by now."""

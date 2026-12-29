@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from companion import areas, control, landmarks, looks, panels, scene
+from companion import areas, control, landmarks, looks, panels, places, scene
 from companion.answer import Exchange, uses_pixels
 from companion.control import Action
 from companion.guide import PLAY_MAPS, PLAY_PROMPT
@@ -98,10 +98,19 @@ BODY, STEP = 0.07, 0.3
 # ends at the top, the ground is too far away for a click.
 STEPS, LONG_STEPS, ASIDES = (1, 0.8, 1.2, 0.6), (1.6, 1.3, 1, 0.8), (0, 20, -20)
 GROUND_FROM = 0.1
+# The button goes down beside the character, so far away and in one of these directions, in degrees from where it is to
+# go. Farther away somebody stands there more often. Then the pointer can go anywhere, and the character follows it:
+# only what the button goes down on is meant. One step takes the button so many seconds.
+PRESSED, TURNED = (0.1, 0.17, 0.24, 0.32), (0, 40, -40, 80, -80, 130, -130, 180)
+LED = 0.2
+# What has answered when the button went down on it is this large.
+SOMEBODY = 0.3
 # Around a name a click on the ground hits somebody: so far to both sides, above, and below it.
 ASTRIDE, ABOVE, BELOW = 0.05, 0.02, 0.17
 # The name of a player or a mercenary is not written in capitals. The rank or the guild follows, and only then somebody.
 BELOW_NAME = 0.22
+# A waypoint is a wide disc on the ground, and its name is over the middle of it.
+DISC = 0.16, 0.06, 0.11
 # Where a window on one side is compared with itself, for what cannot be read in it.
 SIDES = {LEFT: 0.1, KINDS: 0.1, MAPS: 0.1, TABS: 0.1, RIGHT: 0.9, BAG: 0.9}
 # So few cells are told with all that their descriptions say, and so much of each.
@@ -213,6 +222,10 @@ class Player:
         self.changed = self.doubted = False
         # Whether the game's chat may be open, where strangers read what is typed.
         self.chatting = False
+        # Where in the window the button went down for the last walk, and where somebody has answered that, for as long
+        # as the character stays there.
+        self.trod: Point = 0.5, 0.5
+        self.answered: list[Point] = []
         self.view: View | None = None
         # What lies in the cells of the inventory, as far as it was read, and how those cells looked.
         self.items: dict[str, tuple[str, Image.Image]] = {}
@@ -316,9 +329,12 @@ class Player:
         return ""
 
     def whereabouts(self) -> str:
-        """The area that the character is in, as the log of the game says."""
+        """The area that the character is in, as the log of the game says. The name comes a little later than the id."""
         state = self.companion.journal.state
-        return state.area_name or state.area_id and readable(state.area_id)
+        if state.area_name or not state.area_id:
+            return state.area_name
+        known = areas.known().get(state.area_id)
+        return known.name if known else readable(state.area_id)
 
     def surroundings(self) -> str:
         """Where the exits of an area of the campaign lead to. The player calls it something else, and in Chinese."""
@@ -822,10 +838,10 @@ class Player:
     async def walk(
         self, args: str, *, avoid_targets: bool = False, long: bool = False
     ) -> str:
-        """Clicks on the ground in one of eight directions from the character, and on nothing that has a name.
+        """Leads the character over the ground in one of eight directions, and to nothing that has a name.
 
-        If something stands there, a place beside it or at another distance will do. With `avoid_targets` nothing is
-        clicked if there is none. A `long` step goes as far as the window shows ground.
+        If something stands there, a place beside it or at another distance will do. With `avoid_targets` it does not
+        walk if there is none. A `long` step goes as far as the window shows ground.
         """
         way = max(
             (way for way in DIRECTIONS if way in args or way[::-1] in args),
@@ -836,25 +852,46 @@ class Player:
             raise ValueError("方向只能是上、下、左、右、左上、右上、左下、右下")
         if scene.covered(self.view.scene):
             raise ValueError("窗口开着，点到的是窗口。先 key space 关掉")
+
+        def free(at: Point) -> bool:
+            return GROUND_FROM < at[1] < scene.BAR_TOP and not self.taken(at)
+
         width, height = self.view.size
-        spots = []
+        spots, angle = [], DIRECTIONS.index(way) * math.pi / 4
         for share in LONG_STEPS if long else STEPS:
             for aside in ASIDES:
-                turned = math.radians(DIRECTIONS.index(way) * 45 + aside)
+                turned = angle + math.radians(aside)
                 across, down = (f(turned) * STEP * share for f in (math.cos, math.sin))
                 spots.append((0.5 + across * height / width, 0.5 + down))
-        free = (
-            at
-            for at in spots
-            if GROUND_FROM < at[1] < scene.BAR_TOP and not self.taken(at)
-        )
-        at = next(free, None if avoid_targets else spots[0])
+        at = next(filter(free, spots), None if avoid_targets else spots[0])
         if at is None:
             raise ValueError("这个方向没有能安全点击的空地")
-        await control.click_at(
-            *self.on_screen(at), right=False, double=False, modifiers=(), flags=0
-        )
+
+        def alone(at: Point) -> bool:
+            return free(at) and all(
+                math.hypot((at[0] - x) * width / height, at[1] - y) > SOMEBODY
+                for x, y in self.answered
+            )
+
+        self.trod = self.beside(angle, alone)
+        begin, end = self.on_screen(self.trod), self.on_screen(at)
+        await control.hold_button(*begin)
+        try:
+            await asyncio.sleep(control.HOLD_S)
+            control.lead_to(*end)
+            await asyncio.sleep(LED)
+        finally:
+            control.let_go(*end)
         return way
+
+    def beside(self, angle: float, free: Callable[[Point], bool]) -> Point:
+        """Where the button goes down for a walk in this direction."""
+        wide, spots = self.view.size[0] / self.view.size[1], []
+        for far, turn in itertools.product(PRESSED, TURNED):
+            turned = angle + math.radians(turn)
+            way = far * math.cos(turned), far * math.sin(turned)
+            spots.append(places.window(way, wide))
+        return next(filter(free, spots), spots[0])
 
     def out_of_sight(self, action: Action, listed: Scene) -> str:
         """The stash or Faustus, if the model wants to click on one of them and it is not in the list."""
@@ -883,11 +920,17 @@ class Player:
     def taken(self, at: Point) -> bool:
         """Whether something with a name stands at a place in the world."""
         wide = self.view.size[0] / self.view.size[1]
+
+        def hit(thing: Thing) -> bool:
+            below = BELOW if thing.in_world else BELOW_NAME
+            astride, above = ASTRIDE, ABOVE
+            if thing.in_world and letters(thing.text) == "waypoint":
+                astride, above, below = DISC
+            aside, down = abs(thing.at[0] - at[0]) * wide, at[1] - thing.at[1]
+            return aside < astride and -above < down < below
+
         return any(
-            thing.covers(at)
-            or thing.part in (MIDDLE, TAUGHT)
-            and abs(thing.at[0] - at[0]) * wide < ASTRIDE
-            and -ABOVE < at[1] - thing.at[1] < (BELOW if thing.in_world else BELOW_NAME)
+            thing.covers(at) or thing.part in (MIDDLE, TAUGHT) and hit(thing)
             for thing in self.view.scene.things
         )
 

@@ -70,8 +70,12 @@ HOME = re.compile(
     re.IGNORECASE,
 )
 PORTAL_WAIT, LOAD_WAIT = 4.0, 15.0
-# How long names take to appear, and how long after a step a window can still open.
+# How long names take to appear, and how long after a step a window can still open. A window takes a while to go away.
+# If it is there after so many more looks, the key is pressed once more. So often it is pressed and looked in all.
 LABEL_DELAY, STEP_DELAY = 0.25, 0.55
+CLOSING, CLOSES = 2, 8
+# So many clicks on a waypoint may miss it.
+MOST_MISSED = 3
 
 # A waypoint opens a map of the world. The places of the player are icons on it, so far to the right of its title and
 # below that, in heights of the window. What the game says about the one below the pointer tells which one it is. The
@@ -330,12 +334,26 @@ class Navigator:
         return self.at_home or goal == STASH and bool(town)
 
     async def clear(self) -> None:
-        """Closes the windows that hide the world."""
-        if scene.covered(self.seen):
-            self.p.in_front()
-            await self.p.press("space")
-            if scene.covered(self.seen):
-                raise Stopped("窗口挡住了路，没法走。")
+        """Closes the windows that hide the world, and ends a conversation. That can come back when the window is gone
+        that was opened from it."""
+        p, last, looks = self.p, None, 0
+        for _ in range(CLOSES):
+            if not scene.covered(self.seen):
+                return
+            titled = scene.titled(self.seen)
+            p.in_front()
+            if titled == last and looks < CLOSING:
+                await asyncio.sleep(LABEL_DELAY)
+                p.view, looks = await p.look(), looks + 1
+            elif titled or titled != last:
+                # A game that has just come to the front can miss the key.
+                await p.press("space")
+                last, looks = titled, 0
+            else:
+                # Loose words can be anywhere in the world.
+                return
+        if scene.titled(self.seen):
+            raise Stopped("窗口挡住了路，没法走。")
 
     @contextlib.contextmanager
     def names_shown(self) -> Iterator[None]:
@@ -372,7 +390,7 @@ class Navigator:
         p = self.p
         if not TOWN.match(self.area):
             return False
-        if scene.covered(self.seen) or self.seen.found.bag is not None:
+        if scene.titled(self.seen) or self.seen.found.bag is not None:
             raise Stopped("还有窗口开着，没法回藏身处。")
         p.note("从城镇回藏身处：/hideout")
         p.in_front()
@@ -418,16 +436,34 @@ class Navigator:
                     )
                 return False
             p.in_front()
-            if self.area != origin or scene.covered(self.seen):
+            if self.area != origin or scene.titled(self.seen):
                 raise Stopped("区域或窗口变了，已停止回城。")
             p.note(f"回城：{target.text}")
-            await p.press_button(Action("click", "", "click portal"), target.at)
             on_foot = NAMES.get(letters(target.text)) == WAYPOINT
             if on_foot:
-                # Without the names nobody could tell that the character is still on the way.
-                await p.settle(p.view, aim=target)
+                await self.open_world(target)
+            else:
+                await p.press_button(Action("click", "", "click portal"), target.at)
         await self.leave(origin, on_foot)
         return True
+
+    async def open_world(self, waypoint: scene.Thing) -> None:
+        """Clicks a waypoint while the names are shown. Without them nobody could tell that the character is still on
+        the way. A click can miss it if somebody walks."""
+        p, target = self.p, waypoint
+        for _ in range(MOST_MISSED):
+            if not target:
+                break
+            p.in_front()
+            await p.press_button(Action("click", "", "click waypoint"), target.at)
+            await p.settle(p.view, aim=target)
+            if self.world_open():
+                return
+            target = find(WAYPOINT, self.seen)
+        raise Stopped("点了传送点，世界地图没有打开。")
+
+    def world_open(self) -> bool:
+        return letters(self.seen.left) == WORLD
 
     async def leave(self, origin: str, by_waypoint: bool) -> None:
         """What comes after the click on a portal, or on a waypoint that has opened the map of the world."""
@@ -441,8 +477,6 @@ class Navigator:
     async def travel(self) -> None:
         """Chooses the own hideout on the map that the waypoint has opened."""
         p = self.p
-        if letters(self.seen.left) != WORLD:
-            raise Stopped("点了传送点，世界地图没有打开。")
         (across, downs), (width, height) = ICONS, p.view.size
         title = next(w for w in p.view.words if letters(w.text) == WORLD)
         left, top = title.centre
@@ -485,7 +519,7 @@ class Navigator:
         """Only right-click a cell whose current tooltip identifies a Portal Scroll."""
         p = self.p
         p.in_front()
-        if self.area != origin or scene.covered(self.seen):
+        if self.area != origin or scene.titled(self.seen):
             raise Stopped("区域或窗口变了，已停止回城。")
         await p.press("i")
         if letters(self.seen.right) != "inventory":
@@ -529,7 +563,7 @@ class Navigator:
     async def search(self, goal: str) -> scene.Thing | None:
         """Walks until the name of the goal can be read. The names of everything have to be shown. None if a click on
         the ground has opened the stash that is looked for."""
-        p, route, way, closed = self.p, Search(), "", 0
+        p, route, way, advanced, closed = self.p, Search(), "", False, 0
         most = p.companion.settings.companion_max_steps
         for step in range(most + 1):
             # An interaction can open its window after movement seems to stop.
@@ -541,14 +575,18 @@ class Navigator:
             if scene.covered(self.seen) or self.seen.found.bag is not None:
                 if not way or closed == MOST_WINDOWS or self.only_inventory():
                     raise Stopped(f"出现了别的窗口，已停止找{SPOKEN[goal]}。")
-                # The last click has hit somebody who has something to say. With Alt the key opens a menu of Windows.
-                p.note(f"点到人了，关掉窗口换条路：{scene.summary(self.seen)}")
+                # The button went down on somebody who has something to say. With Alt the key opens a menu of Windows.
+                p.note(f"点到人了，关掉窗口：{scene.summary(self.seen)}")
+                p.answered.append(p.trod)
                 p.release("alt")
-                await p.press("space")
+                await self.clear()
                 p.hold("alt")
-                route.update(way, False)
                 way, closed = "", closed + 1
                 continue
+            if way:
+                route.update(way, advanced)
+                if advanced:
+                    p.answered.clear()
             target = find(goal, self.seen)
             if target and not step and self.places.knows(self.area, goal):
                 return target
@@ -579,7 +617,6 @@ class Navigator:
             p.note(
                 f"找{SPOKEN[goal]}：{way}，小地图方向 {hint or '未知'}，画面位移 {moved}"
             )
-            route.update(way, advanced)
         raise Stopped(f"在附近走了一圈，没找到{SPOKEN[goal]}，已停止。")
 
     def only_inventory(self) -> bool:

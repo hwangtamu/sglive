@@ -129,6 +129,8 @@ class Hideout:
         # So many clicks do nothing.
         self.deaf = 0
         self.pointer, self.held = (900.0, 940.0), set()
+        # What the left button went down on.
+        self.pressed = ""
         self.front = GAME
         # What was clicked, by its name, and every event.
         self.done: list[str] = []
@@ -217,7 +219,9 @@ class Hideout:
         if "at" in event:
             self.pointer = event["at"][0] - FRAME[0], event["at"][1] - FRAME[1]
             self.rests = time.perf_counter()
-            if kind == "LeftMouseUp":
+            if kind == "LeftMouseDown":
+                self.pressed = self.target()
+            elif kind == "LeftMouseUp":
                 self.click(LEFT_CTRL in self.held)
         elif "text" in event:
             if kind == "KeyDown" and self.focus:
@@ -256,7 +260,8 @@ class Hideout:
             return
         if self.focus == "search":
             self.searched, self.focus = self.draft, ""
-        (x, y), name = self.pointer, self.target()
+        # Only what the button went down on is meant. From the ground the pointer leads the character.
+        (x, y), name = self.pointer, self.pressed
         self.done.append(name)
         if name in self.pages:
             self.soon(lambda: setattr(self, "page", name))
