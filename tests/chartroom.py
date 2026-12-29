@@ -80,6 +80,8 @@ PLACES = {
     "Jungle": (540, 740, YELLOW, 8),
     "Estuary": (660, 740, WHITE, 5),
     "Fields": (780, 740, RED, 13),
+    # The inventory hides it.
+    "Shore": (1400, 640, YELLOW, 6),
 }
 # The colours in which the game writes the names of maps.
 INKS = {
@@ -160,6 +162,8 @@ class Chartroom(Hideout):
         # What the search box of the Atlas does to the places: it lights up those that fit, or darkens the others, or
         # nothing. No caret gets into it if it is "shut", and with "lit" it only looks as if.
         self.marks, self.shut = "light", ""
+        # Whether the Atlas comes without a place and the inventory, and whether the key for that does nothing there.
+        self.shy = self.stiff = False
         # The letters that were pressed while nobody could type.
         self.strays = ""
         self.inside: Chart | None = None
@@ -224,6 +228,8 @@ class Chartroom(Hideout):
             self.draft += " " if key == "space" else key
             return
         self.strays += key if len(key) == 1 else ""
+        if key == "i" and self.atlas_open and self.stiff:
+            return
         if key == "space" and not self.focus:
             self.atlas_open, self.node, self.orb = False, "", ""
         super().press(key)
@@ -317,6 +323,7 @@ class Chartroom(Hideout):
                 enter = lambda: setattr(self, "area", f"MapWorlds{text.title()}")
                 self.walk(at, 0, enter)
         elif name in PLACES:
+            self.bag_open = True
             self.soon(lambda: setattr(self, "node", name))
         elif name == "slot" and ctrl and self.inside:
             self.bag[self.free()], self.inside = self.inside, None
@@ -376,8 +383,9 @@ class Chartroom(Hideout):
     def open(self, name: str) -> None:
         if name != "MAP DEVICE":
             return super().open(name)
-        self.atlas_open = self.bag_open = True
-        self.soon(lambda: setattr(self, "node", self.last_node))
+        self.atlas_open, self.bag_open = True, not self.shy
+        if not self.shy:
+            self.soon(lambda: setattr(self, "node", self.last_node))
 
     def brew(self) -> None:
         """The windows close, the old portals fade, and then there are new ones."""
@@ -430,7 +438,7 @@ class Chartroom(Hideout):
                 write(x, y, "?" if self.blurred else text, 14)
         if not self.atlas_open:
             return
-        whole = 0, BAR, BAG_FRAME[0] - 12, HEIGHT
+        whole = 0, BAR, BAG_FRAME[0] - 12 if self.bag_open else WIDTH, HEIGHT
         pen.rectangle(whole, (52, 50, 48))
         _cover(words, whole)
         write(WIDTH / 2, _pixel((0, 0.062))[1], "ATLAS", 22, GOLD)
@@ -441,6 +449,8 @@ class Chartroom(Hideout):
             pen.line((x + 70, y - 8, x + 70, y + 8), "white", 2)
         write(*_across(FIELD), text or "Type keywords here...", 13)
         for name, (x, y, colour, _) in PLACES.items():
+            if self.bag_open and x > WIDTH - PANEL:
+                continue
             draw_node(image, (x, y), colour)
             fits = text and text.strip().lower() in name.lower()
             if fits and self.marks == "light":

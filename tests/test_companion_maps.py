@@ -697,6 +697,20 @@ def test_the_search_box_is_emptied(home) -> None:
     assert not game.atlas_open
 
 
+@pytest.mark.parametrize("stiff", [False, True])
+def test_the_atlas_comes_without_the_inventory(home, stiff: bool) -> None:
+    player = home(Chart(7))
+    player.game.shy, player.game.stiff = True, stiff
+    said = player.says("把 T7 的 Burial Chambers 放进地图装置")
+    assert said == maps.PLACED
+    assert player.game.node == "Burial Chambers" and player.game.inside
+
+
+def test_the_inventory_hides_the_place(home) -> None:
+    player = home(Chart(7))
+    assert player.says("开 Shore") == "开好了：Shore（T7）。"
+
+
 def test_the_best_of_several_tiers(home) -> None:
     player = home(Chart(5), Chart(7))
     game = player.game

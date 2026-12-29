@@ -204,6 +204,7 @@ BOX, FIELD, CROSS = (-0.17, 0.018, 0.17, 0.055), (0.055, 0.036), (0.18, 0.036)
 FIELD_REACH, CARET_LEVELS = (0.1, 0.012), 40
 # Where the title is if it cannot be read, from the top.
 TITLE_DOWN = 0.062
+SAME_NODE = 0.008
 FOCUSES, MARKS = 0.8, 0.6
 # So much around a node is compared with how it was before, and so many of those that have changed unlike the others are
 # looked at first.
@@ -672,12 +673,37 @@ class Mapper:
         await asyncio.sleep(control.SETTLE_SECONDS)
 
     async def bag(self) -> Panels:
-        """The open inventory, and the maps in the stash if that is open beside it."""
-        for _ in range(TRIES):
-            if found := await self.trader.bag(self.aside):
-                self.scale = found.bag_cell[1] * panels.HEIGHT / panels.BAG.pitch
-                return found
+        """The open inventory, and the maps in the stash if that is open beside it. The Atlas can come without it if no
+        place is chosen there, and then it is opened."""
+        for opens in (None, self.unfold, self.pick):
+            if opens and not (await self.shown() and await opens()):
+                break
+            deadline, tries = clock() + FOLLOWS, 0
+            while tries < TRIES or clock() < deadline and await self.shown():
+                if found := await self.trader.bag(self.aside):
+                    self.scale = found.bag_cell[1] * panels.HEIGHT / panels.BAG.pitch
+                    return found
+                tries += 1
         raise Trouble(NO_BAG)
+
+    async def unfold(self) -> bool:
+        """Opens or closes the inventory beside the Atlas."""
+        await self.unsearch()
+        self.note("在星图上按 i，开关背包")
+        await self.trader.hands.press(trade.INVENTORY_KEY)
+        return True
+
+    async def pick(self) -> bool:
+        """Chooses any place on the Atlas, whose window comes with the inventory. Not if there is one already."""
+        hands = self.trader.hands
+        if await asyncio.to_thread(atlas.window, await hands.look()):
+            return False
+        nodes = await asyncio.to_thread(atlas.read, hands.jpeg)
+        if not (node := atlas.choose(nodes or ())):
+            return False
+        self.note("按 i 没用，点一个节点")
+        await hands.click(node.at)
+        return True
 
     async def freed(self) -> Panels:
         """The open inventory. What hangs on the pointer is put there first."""
@@ -1120,6 +1146,8 @@ class Mapper:
             return
         self.show("把地图放进地图装置……")
         window = await self.place(area, ready.card.tier)
+        await self.bag()
+        window = await trader.until(atlas.window, FOLLOWS) or window
         if window.lit:
             # Another map lies there.
             await trader.hands.click(window.slot, "ctrl")
@@ -1180,19 +1208,33 @@ class Mapper:
             found = atlas.window(image)
             return found if found and _called(found.name, area) else None
 
-        for node in nodes[:MOST_NODES]:
-            trader.hands.move(node.at)
-            await asyncio.sleep(control.SETTLE_SECONDS)
-            image = await trader.hands.look()
-            if await asyncio.to_thread(_about, image, node.at, area):
-                if self.typed:
-                    # The next one is looked for among all of them again. The click on the node takes the caret away.
-                    await trader.hands.click(_beside(image, CROSS))
-                    self.typed = False
-                await trader.hands.click(node.at)
-                trader.hands.move(self.aside)
-                if window := await trader.until(opened, FOLLOWS):
-                    return window
+        async def looked(nodes: Sequence[Node]) -> Window | None:
+            for node in nodes:
+                trader.hands.move(node.at)
+                await asyncio.sleep(control.SETTLE_SECONDS)
+                image = await trader.hands.look()
+                if await asyncio.to_thread(_about, image, node.at, area):
+                    if self.typed:
+                        # The next one is looked for among all of them again. The click on the node takes the caret
+                        # away.
+                        await trader.hands.click(_beside(image, CROSS))
+                        self.typed = False
+                    await trader.hands.click(node.at)
+                    trader.hands.move(self.aside)
+                    if window := await trader.until(opened, FOLLOWS):
+                        return window
+            return None
+
+        if window := await looked(nodes[:MOST_NODES]):
+            return window
+        # The inventory hides the right side of the Atlas.
+        await self.unfold()
+        if await trader.bag(self.aside) is None and await self.shown():
+            seen = await asyncio.to_thread(atlas.read, trader.hands.jpeg) or []
+            hidden = [node for node in seen if not _among(node, nodes)]
+            nodes += hidden
+            if window := await looked(hidden):
+                return window
         self.note(f"星图上看了 {len(nodes)} 个地方，没有 {area}")
         await self.unsearch()
         raise Trouble(NO_PLACE.format(area=area))
@@ -1331,6 +1373,11 @@ def _about(image: Image.Image, at: Point, area: str) -> bool:
     left, top, right, bottom = (side * high for side in NODE_AROUND)
     words = scan(image, (x + left, y + top, x + right, y + bottom), high)
     return any(_called(word.text, area) for word in words)
+
+
+def _among(node: Node, nodes: Sequence[Node]) -> bool:
+    """Whether a node is one of these. It is not measured the same every time."""
+    return any(math.dist(node.at, other.at) < SAME_NODE for other in nodes)
 
 
 def _beside(image: Image.Image, at: Point = (0.0, 0.0)) -> Point:
