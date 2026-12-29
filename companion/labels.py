@@ -111,10 +111,10 @@ def _pairs(strips: Sequence[list[int]], high: float) -> Iterator[tuple[int, ...]
                 break
 
 
-def reachable(label: Label, wide: float) -> bool:
-    """Whether a click on a label goes to the world, and not to something that lies over it. `wide` is how much wider
+def reachable(at: Point, wide: float) -> bool:
+    """Whether a click at a place goes to the world, and not to something that lies over it. `wide` is how much wider
     than high the window is."""
-    x, y = label.at
+    x, y = at
     on_map = x > 1 - MAP_WIDTH / wide and y < MAP_BOTTOM
     return ABOVE < y < BELOW and not on_map
 

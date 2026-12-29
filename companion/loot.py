@@ -12,7 +12,7 @@ import math
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from typing import NamedTuple
 
 from companion import filters, ocr, scene, wishes
@@ -75,8 +75,9 @@ TITLE, WIDE_TITLE, TITLE_REACH, BARS = (0.307, 0.064), 0.062, (0.1, 0.022), (0, 
 
 # Where the character stands, and how far around it something lies near. In heights of the window, as all that follows.
 HERE, NEAR = (0.5, 0.5), 0.3
-# A name that has moved farther than this between two looks does not stand still.
-STOOD = 0.006
+# A name that has moved farther than this between two looks does not stand still. So far it can jump when the game puts
+# the names of things that lie together into another order, and no character is so fast.
+STOOD, JUMP, FASTEST = 0.006, 0.2, 0.3
 # How long the player's hands have to rest before the program takes the mouse for what lies near, and for the rest. The
 # character then walks away from where the player has left it.
 SHORT_REST, LONG_REST = 0.25, 1.2
@@ -90,8 +91,10 @@ WALK, STAYS, TRIES = 6.0, 0.8, 2
 # hidden for a moment, so then it takes longer.
 GONE, BESIDE, HIDDEN = 0.1, 0.2, 1.5
 # What was seen before can be out of view once the character stands somewhere else. Then it goes back, so far with each
-# step, and so often. How long it looks out for it after each of them, and where the picture ends for that.
-STEP, STEPS, ARRIVES, MARGIN = 0.3, 4, 1.0, 0.04
+# step, and so often. How long it looks out for it after each of them.
+STEP, STEPS, ARRIVES = 0.3, 4, 1.0
+# If a name stands there, it tries other ways. Each number makes the way shorter, or turns it.
+DETOURS = 1, 0.8, 1 + 0.3j, 1 - 0.3j, 0.6, 1 + 0.6j, 1 - 0.6j, 0.4
 # So many different things that stay on the ground mean that nothing fits into the inventory any more.
 MOST_REFUSED = 3
 # How long picking up once can take, and how long it takes until everything stands still.
@@ -231,6 +234,8 @@ class Looter:
         self.filter: filters.Filter | None = None
         self.learnt = -math.inf
         self.looks: dict[Look, str] = {}
+        # The looks of everything that the filter shows.
+        self.every: list[Look] = []
         self.names: dict[str, str] = {}
         self.read: dict[tuple[str, bool], str] = {}
         # What is picked up while the player plays, and the task that does it.
@@ -362,12 +367,12 @@ class Looter:
             if now is None or far(now.at, hands, drop.at) > STOOD or self.touched():
                 # It moves, so the character is on its way, or the player does something else.
                 return False
-            many, back = sum(map(drop.same, drops)), hands.pointer
+            back = hands.pointer
             await hands.click(now.at)
             hands.move(back)
             # The player has not pressed this button.
             self.trader.desktop.pressing()
-            taken = await self.gone(hands, now, many, self.touched)
+            taken, _ = await self.gone(hands, now, drops, self.touched)
             if taken is None:
                 return False
             if taken:
@@ -400,50 +405,82 @@ class Looter:
         while clock() < until and len(refused) < MOST_REFUSED:
             drops = await self.settled(hands, taste, refused)
             # What is still in view was seen again, or it is gone.
-            others = [one for one in others if not _in_view(one.at)]
+            others = [
+                one
+                for one in others
+                if one.name not in refused and not visible(one, hands)
+            ]
             if not drops:
-                if not others or not await self.goes_back(hands, taste, others):
-                    break
-                continue
+                if others and await self.goes_back(hands, taste, refused, others):
+                    continue
+                break
             drop = drops[0]
             self.show(f"去捡{called(drop.kind, drop.name)}……")
             await hands.click(drop.at)
-            if await self.gone(hands, drop, sum(map(drop.same, drops))):
+            taken, at = await self.gone(hands, drop, drops)
+            # The character has walked, even if it could not pick it up.
+            rest = drops[1:] if taken else drops
+            others = [_moved(one, drop.at, at) for one in (*rest, *others)]
+            if taken:
+                failed.pop(drop.name, None)
                 got[drop.kind, drop.name] += drop.count
                 self.note(f"捡起来了：{listed({(drop.kind, drop.name): drop.count})}")
-                # The character stands there now, so everything else has moved.
-                others = [_moved(one, drop.at) for one in (*drops[1:], *others)]
-                continue
-            failed[drop.name] += 1
-            if failed[drop.name] == TRIES:
-                refused[drop.name] = called(drop.kind, drop.name)
+            elif taken is False:
+                failed[drop.name] += 1
+                if failed[drop.name] == TRIES:
+                    refused[drop.name] = called(drop.kind, drop.name)
         said = PICKED.format(what=listed(got)) if got else ""
         if refused:
             said += STAYED.format(what="、".join(refused.values()))
-        elif others:
+        if others and len(refused) < MOST_REFUSED:
             lost = dict.fromkeys(called(one.kind, one.name) for one in others)
             said += LOST.format(what="、".join(lost))
         return said or NOTHING.format(what=taste)
 
-    async def goes_back(self, hands: Hands, taste: Taste, others: list[Drop]) -> bool:
+    async def goes_back(
+        self,
+        hands: Hands,
+        taste: Taste,
+        without: Container[str],
+        others: list[Drop],
+    ) -> bool:
         """Walks to where something was seen before. Gives whether anything can be seen there. `others` moves along."""
         wide = hands.frame[2] / hands.frame[3]
         for _ in range(STEPS):
             goal = min(others, key=lambda one: far(one.at, hands)).at
             across, down = (goal[0] - HERE[0]) * wide, goal[1] - HERE[1]
             part = min(1.0, STEP / (math.hypot(across, down) or 1.0))
-            step = HERE[0] + part * across / wide, HERE[1] + part * down
+            step = await self.free(hands, (part * across, part * down))
             await hands.click(step)
-            others[:] = [_moved(one, step) for one in others]
+            others[:] = [_moved(one, step, HERE) for one in others]
             until = clock() + ARRIVES
             while clock() < until:
                 await asyncio.sleep(EVERY)
-                if await self.look(hands, taste):
+                drops = await self.look(hands, taste)
+                if any(drop.name not in without for drop in drops):
                     return True
         return False
 
+    async def free(self, hands: Hands, way: Point) -> Point:
+        """Where to click to go that way, so far in heights of the window. On a name, the click would pick something
+        up, so another place close by is taken then."""
+        image = await hands.glance()
+        labels = await asyncio.to_thread(self.labels, image, self.every)
+        wide = hands.frame[2] / hands.frame[3]
+        first = HERE[0] + way[0] / wide, HERE[1] + way[1]
+        for detour in DETOURS:
+            to = complex(*way) * detour
+            x, y = HERE[0] + to.real / wide, HERE[1] + to.imag
+            covered = any(
+                left < x < right and top < y < bottom
+                for left, top, right, bottom in (label.box for label in labels)
+            )
+            if plates.reachable((x, y), wide) and not covered:
+                return x, y
+        return first
+
     async def settled(
-        self, hands: Hands, taste: Taste, without: Iterable[str]
+        self, hands: Hands, taste: Taste, without: Container[str]
     ) -> list[Drop]:
         """What is wanted, once it stands still. A character that walks takes the picture along."""
         until, before = clock() + SETTLES, None
@@ -474,49 +511,58 @@ class Looter:
         self,
         hands: Hands,
         drop: Drop,
-        many: int,
+        drops: list[Drop],
         stops: Callable[[], bool] = lambda: False,
-    ) -> bool | None:
+    ) -> tuple[bool | None, Point]:
         """Waits until something that was clicked is no longer there. False if it stays, and None if the player does
-        something else. There were so many of the same kind before."""
-        at, stood, missing = drop.at, clock(), None
-        until, taste = clock() + WALK, Taste()
+        something else, or if the character goes elsewhere. Gives where it is then, too. `drops` is all that could be
+        seen at the click.
+
+        More of the same can lie there, and come into view or leave it on the way. So each of them is followed.
+        """
+        at, way, before = drop.at, (0.0, 0.0), drops
+        known = [one.at for one in drops if drop.same(one)]
+        until, taste, stood, missing = clock() + WALK, Taste(), clock(), None
         while clock() < until:
             await asyncio.sleep(EVERY)
             stopped = stops()
-            same = list(filter(drop.same, await self.look(hands, taste)))
-            if len(same) < many:
+            now = await self.look(hands, taste)
+            if step := shift(before, now, way, hands):
+                way = step
+            at, *known = (_on(one, step or (0.0, 0.0)) for one in (at, *known))
+            places = [one.at for one in now if drop.same(one)]
+            lost = without_partner(known, places, hands)
+            before, known = now or before, [*places, *lost]
+            # The names of things that lie together can change places, so any one of them can be the one that is gone.
+            if any(far(one, hands, at) < JUMP for one in lost):
+                # With nothing left to tell how far it has moved, it may have gone on like that, and out of view.
+                ahead = at if step else _on(at, way, 2)
+                if not visible(_moved(drop, drop.at, ahead), hands):
+                    return None, ahead
                 missing = missing or clock()
                 beside = far(at, hands) < BESIDE
                 # Somebody who goes on at once has often picked it up already.
                 patience = 0 if stopped else GONE
                 if clock() - missing >= (patience if beside else HIDDEN):
-                    return True
+                    return True, at
+            else:
+                missing = None
             if stopped:
-                return None
-            if len(same) < many:
-                continue
-            missing = None
-            now = min(same, key=lambda one: far(one.at, hands, at))
-            if far(now.at, hands, at) > STOOD:
-                at, stood = now.at, clock()
-            elif clock() - stood > STAYS:
-                return False
-        return False
+                return None, at
+            if step and far(step, hands, (0, 0)) > STOOD:
+                stood = clock()
+            elif not missing and clock() - stood > STAYS:
+                break
+        return False, at
 
     def seen(
         self, image: Image.Image, taste: Taste, sure: bool
     ) -> tuple[list[Drop], bool]:
         """What is wanted in a picture of the window, and whether a window of the game is in the way."""
-        import numpy as np
-
         self.learn()
         wide = image.width / image.height
-        if self.looks:
-            found = plates.find(np.asarray(image), self.looks)
-        else:
-            found = self.usual(image)
-        found = [label for label in found if plates.reachable(label, wide)]
+        found = self.labels(image, self.looks)
+        found = [label for label in found if plates.reachable(label.at, wide)]
         if not found:
             return [], False
         cuts = [image.crop(_pixels(label.box, image)) for label in found]
@@ -529,6 +575,14 @@ class Looter:
             and taste.wants(drop.kind, drop.name)
         ]
         return drops, any(map(_covers, texts[len(found) :]))
+
+    def labels(self, image: Image.Image, looks: Iterable[Look]) -> list[Label]:
+        """The names on the ground with one of these looks."""
+        import numpy as np
+
+        if not self.looks:
+            return self.usual(image)
+        return plates.find(np.asarray(image), looks)
 
     def usual(self, image: Image.Image) -> list[Label]:
         """The names of items if the player has no filter. All that is on the screen has to be read then."""
@@ -560,6 +614,7 @@ class Looter:
         for rule in now.rules:
             if rule.look:
                 kinds.setdefault(rule.look, Counter())[rule.kind] += 1
+        self.every = [*kinds]
         self.looks = {
             look: _surely(rules, look)
             for look, rules in kinds.items()
@@ -639,17 +694,22 @@ def _covers(title: str) -> bool:
     return whole or alike(title, "INVENTORY") >= ALIKE
 
 
-def _in_view(at: Point) -> bool:
-    """Whether a name can be seen and clicked there."""
-    x, y = at
-    return MARGIN < x < 1 - MARGIN and plates.ABOVE < y < plates.BELOW
+def visible(drop: Drop, hands: Hands) -> bool:
+    """Whether the whole of a name can be seen, with nothing over it."""
+    left, _, right, _ = drop.label.box
+    wide = hands.frame[2] / hands.frame[3]
+    return 0 < left and right < 1 and plates.reachable(drop.at, wide)
 
 
-def _moved(drop: Drop, to: Point) -> Drop:
-    """Where something is to be seen once the character stands at another place of the window."""
-    across, down = to[0] - HERE[0], to[1] - HERE[1]
+def _on(at: Point, step: Point, times: int = 1) -> Point:
+    return at[0] + times * step[0], at[1] + times * step[1]
+
+
+def _moved(drop: Drop, start: Point, end: Point) -> Drop:
+    """Where something is to be seen once what was at one place of the window is at another one."""
+    across, down = end[0] - start[0], end[1] - start[1]
     left, top, right, bottom = drop.label.box
-    box = left - across, top - down, right - across, bottom - down
+    box = left + across, top + down, right + across, bottom + down
     return drop._replace(label=drop.label._replace(box=box))
 
 
@@ -657,6 +717,46 @@ def far(at: Point, hands: Hands, other: Point = HERE) -> float:
     """How far apart two places of the window are, in heights of it."""
     wide = hands.frame[2] / hands.frame[3]
     return math.hypot((at[0] - other[0]) * wide, at[1] - other[1])
+
+
+def shift(
+    before: list[Drop], now: list[Drop], last: Point, hands: Hands
+) -> Point | None:
+    """How far everything has moved between two looks. That is what most of the names agree on. If they do not, it goes
+    on as in the `last` step. None if nothing is seen again."""
+    import numpy as np
+
+    steps = [
+        (other.at[0] - one.at[0], other.at[1] - one.at[1])
+        for one in before
+        for other in now
+        if one.same(other) and far(other.at, hands, one.at) < FASTEST
+    ]
+    if not steps:
+        return None
+    # In heights of the window.
+    ways = np.array([*steps, last]) * (hands.frame[2] / hands.frame[3], 1)
+    ways, last = ways[:-1], ways[-1]
+    # Two names never stand so close together, so each name agrees with a step only once.
+    apart = np.linalg.norm(ways[:, None] - ways[None], axis=2)
+    agree = (apart < STOOD).sum(axis=1)
+    return steps[np.lexsort((np.linalg.norm(ways - last, axis=1), -agree))[0]]
+
+
+def without_partner(known: list[Point], seen: list[Point], hands: Hands) -> list[Point]:
+    """Which of the known places are not among those where the same things are seen now. The closest ones belong
+    together, and a name can jump a little."""
+    left, used = dict(enumerate(known)), set[int]()
+    pairs = [
+        (far(one, hands, other), here, there)
+        for here, one in left.items()
+        for there, other in enumerate(seen)
+    ]
+    for apart, here, there in sorted(pairs):
+        if apart < JUMP and here in left and there not in used:
+            del left[here]
+            used.add(there)
+    return [*left.values()]
 
 
 def nearest(drops: Iterable[Drop], drop: Drop) -> Drop | None:

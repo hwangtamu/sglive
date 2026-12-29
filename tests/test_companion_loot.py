@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("cv2")
 
 from companion import filters, loot, ocr, trade
+from companion.labels import Label
 from companion.loot import FOLLOW, ONCE, STOP, TOLD, Looter, hear
 from tests.ground import (
     BEST,
@@ -186,6 +188,20 @@ def test_the_character_goes_back_for_what_is_out_of_view(wild) -> None:
     assert set(player.game.done) == {"CHAOS ORB", "ground", "LEATHER BELT"}
 
 
+@pytest.mark.parametrize(
+    ("name", "look"),
+    [("RUBY RING", ((255, 255, 119), NIGHT)), ("BLOATED CORPSE", SCRAP)],
+)
+def test_the_way_back_leads_over_no_other_name(wild, name, look) -> None:
+    """A click on the ground would pick that up."""
+    away = [lies(name, look, 0.6 - 0.3 * step, 0.0) for step in (1, 2, 3)]
+    player = wild(
+        lies("CHAOS ORB", MONEY, 0.6, 0.0), lies("LEATHER BELT", BEST, -0.7, 0.0), *away
+    )
+    assert player.once("捡一下") == "捡起来的有：1 个混沌石、1 件暗金 Leather Belt。"
+    assert set(player.game.done) == {"CHAOS ORB", "ground", "LEATHER BELT"}
+
+
 def test_what_is_not_found_again_is_told(wild) -> None:
     player = wild(
         lies("CHAOS ORB", MONEY, 0.6, 0.0), lies("LEATHER BELT", BEST, -0.7, 0.1)
@@ -200,6 +216,25 @@ def test_what_is_not_found_again_is_told(wild) -> None:
     said = player.once("捡一下")
     assert said == (
         "捡起来的有：1 个混沌石。刚才还看到暗金 Leather Belt，走开以后没再找到。"
+    )
+    assert game.done.count("ground") <= loot.STEPS
+
+
+def test_what_does_not_fit_leads_away_from_the_rest(wild) -> None:
+    """The character has walked to it all the same, and then the other thing is out of view."""
+    things = lies("LEATHER BELT", BEST, -0.6, 0.1), lies("CHAOS ORB", MONEY, 0.7, 0.0)
+    player = wild(*things)
+    player.game.large = {"LEATHER BELT"}
+    assert player.once("捡一下") == (
+        "捡起来的有：1 个混沌石。暗金 Leather Belt捡不起来，背包可能放不下了。"
+    )
+    player = wild(*things)
+    game = player.game
+    game.large = {"LEATHER BELT"}
+    game.soon(lambda: game.lying.remove(things[1]), 0.6)
+    assert player.once("捡一下") == (
+        "暗金 Leather Belt捡不起来，背包可能放不下了。"
+        "刚才还看到混沌石，走开以后没再找到。"
     )
     assert game.done.count("ground") <= loot.STEPS
 
@@ -224,6 +259,104 @@ def test_several_of_the_same_are_counted(wild) -> None:
     )
     assert player.once("捡一下") == "捡起来的有：6 个混沌石。"
     assert len(player.game.done) == 5
+
+
+def test_more_of_the_same_comes_and_goes_on_the_way(wild) -> None:
+    """How many of them can be seen does not tell whether one was picked up."""
+    player = wild(
+        lies("CHAOS ORB", MONEY, -0.5, 0.0), lies("CHAOS ORB", MONEY, -1.1, 0.0)
+    )
+    assert player.once("捡一下") == "捡起来的有：2 个混沌石。"
+    player = wild(
+        lies("CHAOS ORB", MONEY, -0.5, 0.0), lies("CHAOS ORB", MONEY, 0.7, 0.0)
+    )
+    player.game.room = 0
+    assert player.once("捡一下") == "混沌石捡不起来，背包可能放不下了。"
+    assert player.game.done == ["CHAOS ORB"] * 2
+    # The same while the player plays.
+    player = wild(
+        lies("CHAOS ORB", MONEY, -0.5, 0.0), lies("CHAOS ORB", MONEY, 0.7, 0.0)
+    )
+    player.game.room = 0
+    assert player.plays(until=lambda: player.looter.refused) == loot.STOPPED
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "last", "step"),
+    [
+        # All of them have moved, one has gone, and another one has come.
+        ([(0.2, 0.2), (0.4, 0.3)], [(0.25, 0.2), (0.45, 0.3)], (0, 0), (0.05, 0)),
+        (
+            [(0.2, 0.2), (0.4, 0.3), (0.5, 0.6)],
+            [(0.35, 0.3), (0.45, 0.6)],
+            (0, 0),
+            (-0.05, 0),
+        ),
+        (
+            [(0.2, 0.2), (0.4, 0.3)],
+            [(0.3, 0.2), (0.5, 0.3), (0.2, 0.2)],
+            (0, 0),
+            (0.1, 0),
+        ),
+        # The one that is left was one of two. It goes on as before.
+        ([(0.2, 0.2), (0.5, 0.2)], [(0.24, 0.2)], (0.05, 0), (0.04, 0)),
+        ([(0.2, 0.2), (0.5, 0.2)], [(0.46, 0.2)], (-0.05, 0), (-0.04, 0)),
+        # A name that is so far away is another one.
+        ([(0.2, 0.2)], [(0.8, 0.2)], (0.05, 0), None),
+        ([(0.2, 0.2)], [], (0.05, 0), None),
+    ],
+)
+def test_how_far_everything_has_moved(before, now, last, step) -> None:
+    def names(places) -> list[loot.Drop]:
+        boxes = [(x - 0.05, y - 0.01, x + 0.05, y + 0.01) for x, y in places]
+        return [
+            loot.Drop(Label(box, MONEY), filters.CURRENCY, "Chaos Orb") for box in boxes
+        ]
+
+    hands = SimpleNamespace(frame=(0, 0, 1600, 900))
+    found = loot.shift(names(before), names(now), last, hands)
+    assert found == (step and pytest.approx(step, abs=1e-9))
+
+
+def test_a_name_that_jumps_is_still_there(wild) -> None:
+    """On the way the game puts the names of things that lie together into another order."""
+    player = wild(
+        lies("CHAOS ORB", MONEY, 0.4, 0.0),
+        lies("LEATHER BELT", BEST, 0.4, 0.05),
+        lies("IRON FLASK", UNIQUE, 0.4, 0.1),
+    )
+    game = player.game
+    first, game.room = game.lying[0], 0
+    game.soon(lambda: game.lying.append(first._replace(at=at(0.4, 0.15))), 0.4)
+    game.soon(lambda: game.lying.remove(first), 0.4)
+    assert player.once("只捡混沌石") == "混沌石捡不起来，背包可能放不下了。"
+
+
+def test_what_goes_out_of_view_was_not_picked_up(wild) -> None:
+    player = wild(lies("LEATHER BELT", BEST, -0.6, 0.1))
+    game = player.game
+    # Something else leads the character away, soon after the click.
+    game.speed, game.then[5] = 900, lambda: game.walk(at(0.7, 0.0), 0, None)
+    assert player.once("捡一下") == "捡起来的有：1 件暗金 Leather Belt。"
+    assert game.done.count("LEATHER BELT") == 2 and "ground" in game.done
+
+
+@pytest.mark.parametrize(
+    ("known", "seen", "left"),
+    [
+        ([(0.5, 0.5)], [(0.5, 0.5)], []),
+        ([(0.5, 0.5)], [], [(0.5, 0.5)]),
+        # Another one is there, or comes.
+        ([(0.5, 0.5), (0.5, 0.6)], [(0.5, 0.6)], [(0.5, 0.5)]),
+        ([(0.5, 0.5)], [(0.9, 0.5)], [(0.5, 0.5)]),
+        # It has jumped. If two of them could have done that, the closer one has.
+        ([(0.5, 0.5)], [(0.5, 0.64)], []),
+        ([(0.5, 0.5), (0.5, 0.55)], [(0.5, 0.64)], [(0.5, 0.5)]),
+    ],
+)
+def test_which_of_the_same_things_is_gone(known, seen, left) -> None:
+    hands = SimpleNamespace(frame=(0, 0, 1600, 900))
+    assert loot.without_partner(known, seen, hands) == left
 
 
 def test_names_that_nobody_knows(wild) -> None:
@@ -279,7 +412,8 @@ def test_a_character_on_its_way_arrives_first(wild) -> None:
 def test_a_picture_that_never_rests(wild, monkeypatch) -> None:
     monkeypatch.setattr(loot, "SETTLES", 0.3)
     player = wild(lies("CHAOS ORB", MONEY, 0.0, 0.1))
-    player.game.speed = 600
+    # Slow enough that it stays in view for some seconds.
+    player.game.speed = 250
     player.game.walk(at(5, 0.4), 0, None)
     assert player.once("捡一下") == loot.UNSTEADY
     assert player.game.done == []

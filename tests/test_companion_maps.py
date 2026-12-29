@@ -516,6 +516,30 @@ def test_a_missed_second_click_leaves_the_orb_on_the_pointer(home) -> None:
     assert game.purse[ALCHEMY] == 56 and not game.hand and not game.orb
 
 
+@pytest.mark.parametrize("after", [0.0, 0.6])
+def test_a_stop_leaves_no_map_on_the_pointer(home, after) -> None:
+    """The game has missed the click that takes the orb, so the next one has picked up the map."""
+    player = home(Chart(6))
+    game = player.game
+
+    async def play() -> None:
+        asked = asyncio.create_task(
+            player.mapper.answer("洗地图", GAME[0], player.begin)
+        )
+        while game.numb:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(after)
+        asked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asked
+
+    game.numb = 1
+    asyncio.run(play())
+    game.advance()
+    assert game.done[2:] == ["cell 0", "cell 0"]
+    assert game.bag == {0: Chart(6)} and not game.hand and not game.orb
+
+
 def test_nobody_comes_between_the_two_clicks(home) -> None:
     """With an orb on the pointer, the next thing that the player clicks on would be changed."""
     player = home(Chart(6, RARE, (NO_REGENERATION,)))
@@ -537,13 +561,26 @@ def test_nobody_comes_between_the_two_clicks(home) -> None:
     assert not game.orb and game.bag == {0: Chart(6)}
 
 
-def test_what_hangs_on_the_pointer_is_put_away_first(home) -> None:
+@pytest.mark.parametrize("words", ["洗地图", "把这张洗了"])
+def test_what_hangs_on_the_pointer_is_put_away_first(home, words: str) -> None:
     player = home(Chart(6))
     game = player.game
     game.hand, game.bag_open = Item("Boots", lines=("ARMOUR: 12",)), True
-    assert player.says("洗地图") == "洗好了 1 张地图。用了 1 个点金石。"
+    point(game, 0)
+    assert player.says(words) == "洗好了 1 张地图。用了 1 个点金石。"
     assert not game.hand and "dropped" not in game.done
     assert [item.name for item in game.bag.values()].count("Boots") == 1
+
+
+def test_what_hangs_on_the_pointer_beside_the_atlas(home) -> None:
+    """Without that, the map in the device could not be read."""
+    player = home()
+    game = player.game
+    game.atlas_open = game.bag_open = True
+    game.node, game.inside = "Strand", Chart(6)
+    game.hand = Item("Boots", lines=("ARMOUR: 12",))
+    assert player.says("激活") == "开好了：Strand（T6）。"
+    assert not game.hand and [item.name for item in game.bag.values()] == ["Boots"]
 
 
 # ---- Opening maps
@@ -875,5 +912,43 @@ def test_the_companion_makes_a_map_ready_and_opens_it(
         game.taken = lambda: evening.companion.press()
         await evening.ask("再来一张")
         assert not game.orb and len(game.used) == 1
+
+    asyncio.run(play())
+
+
+@pytest.mark.parametrize(
+    ("wish", "said", "typed"),
+    [
+        ("打开地图装置", maps.SHOWN, ["/hideout"]),
+        ("把地图放进地图装置", maps.PLACED, ["/hideout"]),
+        (
+            "alch and go",
+            "洗好了 1 张地图。用了 1 个点金石。开好了：Strand（T6）。",
+            ["/hideout"],
+        ),
+        ("洗三张 T6", "洗好了 3 张地图。用了 3 个点金石。", []),
+    ],
+)
+def test_a_wish_in_a_town(
+    quick: None, monkeypatch, tmp_path, wish: str, said: str, typed: list  # noqa: F811
+) -> None:
+    """The stash of the town will do, but for the map device the character goes home."""
+    game = at_home(Chartroom(), monkeypatch, tmp_path)
+    game.bag, game.vault = {7: Chart(6)}, {(6, 0): [Chart(6)] * 3}
+    hideout, game.things = game.things, {
+        "LILLY ROTH": (200.0, -350.0),
+        "WAYPOINT": (900.0, -900.0),
+        "STASH": (500.0, 300.0),
+    }
+    game.home = lambda: game.travel("HideoutCoastal", hideout)
+
+    async def play() -> None:
+        evening = Evening(game)
+        evening.companion.reads = True
+        game.journal, state = evening.journal, evening.journal.state
+        state.area_id, state.area_name = "2_11_endgame_town", "Oriath"
+        assert await evening.ask(wish) == f"{trade.START}{said}"
+        assert game.sent == typed and state.area_id.startswith("Hideout") == bool(typed)
+        assert not evening.asked and not game.held
 
     asyncio.run(play())

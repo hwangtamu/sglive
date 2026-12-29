@@ -1691,8 +1691,14 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_spoken_request_is_carried_out(
     game: Game, quick: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An exchange takes longer than anything else the companion does.
-    monkeypatch.setattr(app, "CONTROL_SECONDS", 0.05)
+    # An exchange takes longer than anything else the companion does, so there is no time limit any more.
+    limits, begin = [], app.Companion.begin_trade
+
+    def begins(companion: app.Companion, *said: str) -> None:
+        begin(companion, *said)
+        limits.append(companion.limit.when())
+
+    monkeypatch.setattr(app.Companion, "begin_trade", begins)
 
     async def play() -> None:
         evening = Evening(game)
@@ -1710,9 +1716,8 @@ def test_a_spoken_request_is_carried_out(
             (SELL, "answered"),
             ("下单。", "answered"),
         ]
+        assert limits == [None, None]
 
-    # So long takes every look at the window.
-    monkeypatch.setattr(trade, "PAUSE", 0.001)
     asyncio.run(play())
 
 

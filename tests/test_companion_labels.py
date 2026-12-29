@@ -145,15 +145,11 @@ def test_letters_tell_two_rules_with_one_ground_apart() -> None:
 
 def test_a_click_goes_to_the_world_only() -> None:
     wide = 16 / 9
-
-    def label(x: float, y: float) -> Label:
-        return Label((x - 0.05, y - 0.015, x + 0.05, y + 0.015), MONEY)
-
-    assert reachable(label(0.5, 0.5), wide) and reachable(label(0.95, 0.4), wide)
-    assert reachable(label(0.05, 0.75), wide) and reachable(label(0.8, 0.2), wide)
+    assert reachable((0.5, 0.5), wide) and reachable((0.95, 0.4), wide)
+    assert reachable((0.05, 0.75), wide) and reachable((0.8, 0.2), wide)
     # The buttons below, the names of monsters above, and the small map.
     assert not any(
-        reachable(label(*at), wide)
+        reachable(at, wide)
         for at in [(0.5, 0.9), (0.5, 0.05), (0.92, 0.2), (0.99, 0.12)]
     )
 

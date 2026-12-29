@@ -127,8 +127,8 @@ class Ground(Hideout):
         super().__init__()
         self.things = {}
         self.lying, self.taken = list(lying), []
-        # How many more things fit into the inventory, and what hangs on the pointer.
-        self.room, self.carried = 60, []
+        # How many more things fit into the inventory, which ones are too large for it, and what hangs on the pointer.
+        self.room, self.large, self.carried = 60, set[str](), []
         # Whether the player holds a button, and whether Windows still knows of a click of the companion.
         self.hand: Callable[[], bool] = lambda: False
         self.clicked = False
@@ -190,7 +190,7 @@ class Ground(Hideout):
                 return
             if self.bag_open:
                 self.carried.append(thing.text)
-            elif self.room:
+            elif self.room and thing.text not in self.large:
                 self.room -= 1
                 self.taken.append(thing.text)
             else:

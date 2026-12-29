@@ -53,6 +53,7 @@ from tests.hideout import (
     Item,
     font,
     plugged_in,
+    small_map,
 )
 
 # The game's picture is so high below the title bar.
@@ -529,6 +530,7 @@ def at_home(
         monkeypatch.setattr(ocr, "ready", lambda: True)
         monkeypatch.setattr(scene, "words_of", lambda image: game.latest)
         monkeypatch.setattr(scene, "column_of", column_of)
+        small_map(game, monkeypatch)
     monkeypatch.setattr(trade, "FOLDER", tmp_path / "exchange")
     # Nobody has to wait as long as for the game.
     for module, waits in (

@@ -637,6 +637,9 @@ class Mapper:
     async def meant(self) -> Point:
         """The cell of the inventory with the map that the player points at. One in the stash is taken out of it."""
         page = await self.trader.bag(self.aside)
+        if page and not self.free:
+            # The game says nothing about a map while something hangs on the pointer.
+            page = await self.freed()
         if page and (at := page.item(self.pointed)):
             return at
         wide, high = page.cell if page else (0, 0)
@@ -807,19 +810,29 @@ class Mapper:
             return (now.rarity, now.unread) != (card.rarity, card.unread)
 
         for _ in range(TRIES + 1):
-            await self.apply(await self.find(orb), at)
-            if now := await self.card(at, changed, trade.SOON):
+            place = await self.find(orb)
+            try:
+                await self.apply(place, at)
+                now = await self.card(at, changed, trade.SOON)
+            except asyncio.CancelledError:
+                with contextlib.suppress(Trouble):
+                    await self.put_back(at)
+                raise
+            if now:
                 self.spent[orb] += 1
                 return now
             self.note(f"{orb} 点上去没有反应")
-            # Without an orb on the pointer, the click has picked up the map.
-            if not (await self.bag()).item(at):
-                await hands.click(at)
-                if not (await self.bag()).item(at):
-                    raise Trouble(DROPPED)
+            await self.put_back(at)
         # The right button takes an orb off the pointer again.
         await hands.click(self.aside, right=True)
         raise Trouble(NO_USE.format(orb=wishes.spoken(orb)))
+
+    async def put_back(self, at: Point) -> None:
+        """Puts a map back into its cell. Without an orb on the pointer, a click has picked it up."""
+        if not (await self.bag()).item(at):
+            await self.trader.hands.click(at)
+            if not (await self.bag()).item(at):
+                raise Trouble(DROPPED)
 
     async def apply(self, orb: Point, at: Point) -> None:
         """Takes an orb onto the pointer, and uses it on what lies at a place.
@@ -923,6 +936,8 @@ class Mapper:
     async def inside(self, order: Order) -> Ready | None:
         """The map that lies in the map device already, beside the open Atlas. None if there is none, or if it is not
         what was asked for."""
+        if not self.free:
+            await self.freed()
         self.window = await self.trader.until(atlas.window, FOLLOWS)
         if self.window is None or not self.window.lit:
             return None

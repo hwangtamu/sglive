@@ -627,13 +627,8 @@ def plugged_in(game, monkeypatch: pytest.MonkeyPatch, tmp_path):
     return game
 
 
-def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reads the pictures of the stand-in without a model that reads."""
-
-    def opened(jpeg: bytes) -> Image.Image:
-        image = Image.open(io.BytesIO(jpeg)).convert("RGB")
-        image.words, image.column = game.words[jpeg], game.columns[jpeg]
-        return image
+def small_map(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads the names on the small map of the stand-in without a model that reads."""
 
     def corner(jpeg: bytes) -> list[Word]:
         side = HEIGHT * scene.MAP_WIDTH
@@ -651,6 +646,17 @@ def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
         ]
 
     monkeypatch.setattr(places, "corner", corner)
+
+
+def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads the pictures of the stand-in without a model that reads."""
+
+    def opened(jpeg: bytes) -> Image.Image:
+        image = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        image.words, image.column = game.words[jpeg], game.columns[jpeg]
+        return image
+
+    small_map(game, monkeypatch)
     monkeypatch.setattr(play, "_open", opened)
     monkeypatch.setattr(scene, "words_of", lambda image: image.words)
     monkeypatch.setattr(scene, "column_of", lambda image, words: image.column)
