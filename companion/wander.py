@@ -1311,7 +1311,12 @@ class Wanderer(Navigator):
         if not await self.by_name():
             await self.by_scroll()
         p.changed = True
-        return "回到藏身处了。" if self.at_home else f"回到 {p.whereabouts()} 了。"
+        if not self.at_home:
+            return f"回到 {p.whereabouts()} 了。"
+        # Back from a map, the loot goes into the stash, unique items identified first.
+        stower = getattr(p.companion, "stower", None)
+        tidied = await stower.clean() if stower is not None else ""
+        return f"回到藏身处了。{tidied}"
 
     async def by_scroll(self) -> None:
         try:

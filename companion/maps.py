@@ -625,10 +625,14 @@ class Mapper:
     async def do(self, order: Order) -> str:
         """Does what is asked for. Gives a report."""
         if order.enters and not order.aim:
+            # The bag is tidied first, but the maps in it stay: one of them can be the next.
+            self.note(await self.stower.clean(maps=False))
             await self.trader.hands.look()
             await self.close()
             return await self.enter()
         await self.arrive()
+        if order.aim == OPEN and not (order.rolls or order.takes):
+            self.note(await self.stower.clean(maps=False))
         if order.aim == ATLAS:
             await self.device()
             return SHOWN

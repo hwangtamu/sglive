@@ -58,7 +58,7 @@ BOTH_EN = re.compile(
 # Without one of these, and if no item is named, only what was exchanged last is meant.
 EVERYTHING = "所有|全部|全都|东西|通货|每"
 # These stay if the player only speaks of all that is there.
-KEPT = ("Scroll of Wisdom", "Portal Scroll")
+KEPT = ("Scroll of Wisdom", "Portal Scroll", "Vaal Orb")
 
 # The line below the name in the description of what can lie in a cell more than once, and what is in it. A line that is
 # less like it could be the same one, misread.
@@ -92,6 +92,19 @@ TOO_BIG = "我只能整格地放，照你说的数量，没有哪一格放得进
 TOO_LONG = "时间太久了，我先停下来。"
 COLLECTED = "从浮士德那里收了 {orders} 单。"
 NOTHING_THERE = "浮士德那里没有换好的订单。"
+# Cleaning the inventory up: what is said, how long it may take, and what is told then. The scrolls and the Vaal Orbs
+# stay, and so do the maps before one is opened.
+TIDIES = re.compile(
+    r"(?:清理|整理|清|收拾)(?:一下|一?下)?(?:背包|包包|包)|"
+    r"clean(?: up)? (?:my |the )?inventory|tidy (?:my |the )?inventory",
+    re.IGNORECASE,
+)
+TIDY_SECONDS = 120
+TIDIED = "清理背包：{what}。"
+TIDY_NOTHING = "清理背包：没有要放回去的，传送卷轴、知识卷轴和瓦尔宝珠留着。"
+TIDY_KEPT = "留着 {cells} 格没认出或不是暗金的装备"
+TIDY_FAILED = "清理背包没做成（{why}），先继续。"
+UNIDENTIFIED = "Unidentified"
 
 
 class Tip(NamedTuple):
@@ -112,6 +125,8 @@ def hear(text: str, brought: str = "") -> Wish | None:
 
     `brought` is what the last orders have brought.
     """
+    if TIDIES.search(text):
+        return Wish(what="clean", text=text)
     collects, plain = wishes.collected(re.sub(POLITE, " ", _english(text)))
     found = STORES.search(plain)
     if not found or re.search(ELSE, plain[: found.start()] + plain[found.end() :]):
@@ -231,6 +246,8 @@ class Stower:
         said = ""
         try:
             async with asyncio.timeout(MOST_SECONDS):
+                if wish.what == "clean":
+                    return await self.clean()
                 if wish.what == "collect":
                     said = await self.collect()
                 return said + await self.store(wish)
@@ -295,6 +312,104 @@ class Stower:
             stay = "、".join(_spoken(name) for name in lots if left[name])
             text += LEFT.format(cells=len(full), names=stay)
         return text
+
+    async def clean(self, maps: bool = True) -> str:
+        """Puts the loot in the inventory away, identifying unique items first. Gives a report.
+
+        The scrolls and the Vaal Orbs stay, and so do the maps if one is about to be opened (`maps` false). What is
+        not a unique item and does not stack stays too: it can be gear the player means to wear. Nothing here may keep
+        a map from being opened, so a failure is only reported.
+        """
+        try:
+            async with asyncio.timeout(TIDY_SECONDS):
+                return await self._clean(maps)
+        except (Trouble, TimeoutError) as trouble:
+            why = str(trouble) if isinstance(trouble, Trouble) else TOO_LONG
+            self.note(f"清理背包停下来了：{why} 最后的画面：{self.trader.keep()}")
+            return TIDY_FAILED.format(why=why)
+
+    async def _clean(self, maps: bool) -> str:
+        trader = self.trader
+        self.show("清理背包……")
+        await self.reach()
+        bag = await trader.bag()
+        if bag is None:
+            raise Trouble(NO_BAG)
+        if bag.bag_free:
+            await trader.put_down(bag)
+            bag = await trader.bag() or bag
+        image = Image.open(io.BytesIO(trader.hands.jpeg)).convert("RGB")
+        kinds = await asyncio.to_thread(grouped, image, bag.bag, bag.bag_cell)
+        icons = [kind.icon for kind in kinds]
+        known = await asyncio.to_thread(lambda: list(map(self.icons.find, icons)))
+        names = await self.names(image, kinds, known)
+        lots: dict[str, list[Point]] = {}
+        wisdom = next(
+            (
+                kind.cells[0]
+                for kind, name in zip(kinds, names, strict=True)
+                if name and same(name.name, "Scroll of Wisdom")
+            ),
+            None,
+        )
+        identified, kept = 0, 0
+        for kind, name in zip(kinds, names, strict=True):
+            what = _tidy(name, maps)
+            if what == "stow":
+                lots.setdefault(name.name, []).extend(kind.cells)
+            elif what == "keep":
+                continue
+            else:  # Gear, or something nobody could name: look at what the game says about it.
+                for cell in kind.cells:
+                    gear = await self.gear(cell)
+                    if gear is None or gear[0] != cards.UNIQUE:
+                        kept += 1
+                        continue
+                    if gear[1] and wisdom is not None:
+                        if await self.identify(wisdom, cell):
+                            identified += 1
+                            gear = await self.gear(cell) or gear
+                    lots.setdefault(gear[2] or "暗金装备", []).append(cell)
+        if not lots:
+            return TIDY_NOTHING
+        self.show(f"清理背包，放回仓库：{'、'.join(map(_spoken, lots))}")
+        full = await self.move(lots)
+        done = [
+            f"{len(cells) - sum(at in full for at in cells)} 格{_spoken(name)}"
+            for name, cells in lots.items()
+            if len(cells) > sum(at in full for at in cells)
+        ]
+        parts = ([f"鉴定了 {identified} 件暗金"] if identified else []) + done
+        if kept:
+            parts.append(TIDY_KEPT.format(cells=kept))
+        if full:
+            parts.append(f"还有 {len(full)} 格没放进去")
+        return TIDIED.format(what="、".join(parts))
+
+    async def gear(self, cell: Point) -> tuple[str, bool, str] | None:
+        """What the game says about the thing in a cell that does not stack: how rare it is, whether nobody knows
+        its properties yet, and its name. None if that could not be read."""
+        for tries in range(TRIES):
+            self.trader.hands.move(cell, tries)
+            await asyncio.sleep(control.SETTLE_SECONDS)
+            image = await self.trader.hands.look()
+            if found := await asyncio.to_thread(gear_of, image, cell):
+                return found
+        return None
+
+    async def identify(self, wisdom: Point, cell: Point) -> bool:
+        """Uses a Scroll of Wisdom on the thing in a cell. Whether it is known afterwards."""
+        hands = self.trader.hands
+        await hands.click(wisdom, right=True)
+        await asyncio.sleep(control.SETTLE_SECONDS)
+        await hands.click(cell)
+        await asyncio.sleep(control.SETTLE_SECONDS)
+        gear = await self.gear(cell)
+        if gear is None or gear[1]:
+            # The scroll can still hang on the pointer. A click with the right button puts it back.
+            await hands.click(wisdom, right=True)
+            return False
+        return True
 
     async def reach(self) -> None:
         """Opens the stash, whatever is open now."""
@@ -408,6 +523,45 @@ class Stower:
                 raise Trouble(NO_BAG)
             full = [at for at in full if bag.item(at)]
         return set(full)
+
+
+
+def _tidy(known: Known | None, maps: bool) -> str:
+    """What cleaning the inventory does with a thing: "keep" it, "stow" it, or look at it as "gear"."""
+    if known is None:
+        return "gear"
+    if _tier(known.name):
+        return "stow" if maps else "keep"
+    if not known.stacks:
+        return "gear"
+    return "keep" if any(same(known.name, kept) for kept in KEPT) else "stow"
+
+
+def gear_of(image: Image.Image, at: Point) -> tuple[str, bool, str] | None:
+    """How rare the thing at a point is, whether it is unidentified, and its name, from its description. The pointer
+    rests on it. None if no description could be read."""
+    x, high = at[0] * image.width, image.height
+    for where in (ABOVE, AROUND):
+        left, top, right, bottom = (side * high for side in where)
+        words = scan(image, (x + left, at[1] * high + top, x + right, at[1] * high + bottom), high)
+        lines = scene.description(words, high)
+        if not lines or any(alike(re.sub(r"[\d.,/]", "", line), STACK) >= STACK_ALIKE for line in lines):
+            # What stacks is known by its name already, and is no gear.
+            continue
+        rows = cards._rows(words, x, high)
+        named = [
+            row
+            for row in rows
+            if " ".join(word.text.strip() for word in row) in lines
+        ]
+        if not named:
+            continue
+        return (
+            cards._rarity(image, named[0]),
+            any(alike(line, UNIDENTIFIED) >= cards.LINE_ALIKE for line in lines),
+            lines[0],
+        )
+    return None
 
 
 def _chosen(

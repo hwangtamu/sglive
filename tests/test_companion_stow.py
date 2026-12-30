@@ -609,3 +609,73 @@ def test_the_whole_way_is_read_from_the_screen(
         game.carried or game.lost or game.dropped
     )
     assert set(game.filled.values()) == {(HATRED, 9), SCROLLS, BOOTS}
+
+
+# ---- Cleaning the inventory up
+
+
+@pytest.mark.parametrize(
+    "words", ["清理背包", "整理一下背包", "帮我清背包", "clean my inventory"]
+)
+def test_cleaning_the_inventory_is_understood(words: str) -> None:
+    assert hear(words).what == "clean"
+
+
+@pytest.mark.parametrize(
+    "known, maps, meant",
+    [
+        (Known("Portal Scroll"), True, "keep"),
+        (Known("Scroll of Wisdom"), True, "keep"),
+        (Known("Vaal Orb"), True, "keep"),
+        (Known(CHAOS), True, "stow"),
+        (Known("Map (Tier 6)", stacks=False), True, "stow"),
+        # Before a map is opened, the maps in the bag stay: one of them can be the next.
+        (Known("Map (Tier 6)", stacks=False), False, "keep"),
+        (Known("Boots", stacks=False), True, "gear"),
+        (Known("", stacks=False), True, "gear"),
+        (None, True, "gear"),
+    ],
+)
+def test_what_cleaning_does_with_a_thing(known, maps: bool, meant: str) -> None:
+    assert stow._tidy(known, maps) == meant
+
+
+def test_cleaning_puts_loot_away_and_keeps_what_is_needed(
+    bag: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bag.stash_open = bag.inventory = True
+    bag.filled |= {10: ("Map (Tier 6)", 1), 11: ("Vaal Orb", 7)}
+
+    async def gear(self, cell):
+        return ("rare", False, "Boots")
+
+    monkeypatch.setattr(stow.Stower, "gear", gear)
+    porter = Porter(bag)
+    said = porter.says("清理背包")
+    assert said.startswith("清理背包："), "\n".join(porter.log)
+    assert bag.stored == {
+        CHAOS: 53,
+        HATRED: 12,
+        DIVINE: 2,
+        "Map (Tier 6)": 1,
+    }
+    # The scrolls, the Vaal Orbs and gear that is no unique item stay.
+    assert set(bag.filled.values()) == {SCROLLS, PORTAL, BOOTS, ("Vaal Orb", 7)}
+
+
+def test_cleaning_before_a_map_keeps_the_maps(
+    bag: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bag.stash_open = bag.inventory = True
+    bag.filled |= {10: ("Map (Tier 6)", 1)}
+
+    async def gear(self, cell):
+        return ("rare", False, "Boots")
+
+    monkeypatch.setattr(stow.Stower, "gear", gear)
+    porter = Porter(bag)
+    porter.trader.attach(GAME[0])
+    said = asyncio.run(porter.stower.clean(maps=False))
+    assert said.startswith("清理背包："), "\n".join(porter.log)
+    assert bag.filled[10] == ("Map (Tier 6)", 1)
+    assert CHAOS in bag.stored
