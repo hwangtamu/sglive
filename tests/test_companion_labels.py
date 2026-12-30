@@ -25,7 +25,8 @@ from tests.ground import (
 )
 from tests.hideout import font
 
-LOOKS = [BEST, UNIQUE, MONEY, (WHITE, ORANGE), SCRAP, DIM]
+# A ground that is nearly black is written as black.
+LOOKS = [BEST, UNIQUE, MONEY, (WHITE, ORANGE), SCRAP, (DIM[0], BLACK)]
 SIZES = [(1280, 720), (1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)]
 
 
@@ -123,7 +124,7 @@ def test_dark_plates_in_the_dark() -> None:
     for row in range(10):
         # At even and odd places.
         x, y = 0.5 + 0.0007 * row, 0.12 + 0.0607 * row
-        put(image, "SCROLL OF WISDOM", DIM, x, y, 0.0345)
+        put(image, "SCROLL OF WISDOM", (DIM[0], BLACK), x, y, 0.0345)
     assert len(seen(image)) == 10
 
 

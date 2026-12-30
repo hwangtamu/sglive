@@ -44,10 +44,10 @@ def test_each_look_says_what_it_is_for() -> None:
         # This rule names no class, but all that it names is currency.
         (WHITE, ORANGE): [CURRENCY],
         SCRAP: [CURRENCY, OTHER],
-        DIM: [CURRENCY],
+        (DIM[0], BLACK): [CURRENCY],
         # Gold shares the colours of the maps.
-        (WHITE, DIM[1]): [MAP, OTHER],
-        ((255, 255, 119), DIM[1]): [OTHER],
+        (WHITE, BLACK): [MAP, OTHER],
+        ((255, 255, 119), BLACK): [OTHER],
         # The world shines through the ground of the last one.
         None: [CURRENCY],
     }
@@ -103,7 +103,7 @@ def test_a_rule_without_colours_of_its_own() -> None:
         "Minimal\n Class Currency\n SetTextColor 9 9 9\n"
     ).rules
     # The letters of a unique item have the usual colour then.
-    assert unique.look == (BROWN, (1, 2, 3))
+    assert unique.look == (BROWN, (0, 0, 0))
     # And here the world shines through the ground.
     assert orb.ink == (9, 9, 9) and orb.look is None
 

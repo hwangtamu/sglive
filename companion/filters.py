@@ -53,7 +53,11 @@ class Rule(NamedTuple):
     def look(self) -> Look | None:
         """How to know it again. None if its colours do not tell it from the world around it."""
         ink = self.ink or USUAL_INK.get(self.kind)
-        return (ink, self.ground) if ink and self.ground else None
+        if not ink or not self.ground:
+            return None
+        # The game writes a ground that is nearly black as black, as (20, 20, 0) for the maps of low tiers.
+        ground = (0, 0, 0) if max(self.ground) <= 20 else self.ground
+        return ink, ground
 
 
 class Filter(NamedTuple):

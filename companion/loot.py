@@ -580,15 +580,27 @@ class Looter:
         if not found:
             return [], False
         cuts = [image.crop(_pixels(label.box, image)) for label in found]
+        # A map is written in two lines, its name and "Map (Tier 6)" below it. Only the first line is a plate that
+        # is found, so for a look that a map can have, what stands below it is read as well.
+        below = [
+            image.crop(_pixels(_below(label.box), image))
+            if label.look in self.map_looks
+            else None
+            for label in found
+        ]
         titles = [image.crop(box) for box in _titles(image)] if sure else []
-        texts = ocr.rows([*cuts, *titles])
+        read = ocr.rows([*cuts, *[cut for cut in below if cut], *titles])
+        texts, rest = read[: len(found)], read[len(found) :]
+        for at, cut in enumerate(below):
+            if cut:
+                texts[at] = f"{texts[at]} {rest.pop(0)}"
         drops = [
             drop
             for label, text in zip(found, texts)
             if (drop := self.what(label._replace(text=text)))
             and taste.wants(drop.kind, drop.name)
         ]
-        return drops, any(map(_covers, texts[len(found) :]))
+        return drops, any(map(_covers, rest))
 
     def labels(self, image: Image.Image, looks: Iterable[Look]) -> list[Label]:
         """The names on the ground with one of these looks."""
@@ -673,10 +685,16 @@ class Looter:
         return self.read[seen]
 
 
+def _below(box: Box) -> Box:
+    """Where the second line of a name stands, below the plate that was found."""
+    left, top, right, bottom = box
+    down = 0.85 * (bottom - top)
+    return left, top + down, right, bottom + down
+
+
 def _called_a_map(text: str) -> bool:
-    """Whether a name on the ground is the name of a map, as \"Strand Map\"."""
-    letters = ocr.letters(text)
-    return letters.endswith("map") and len(letters) > len("map")
+    """Whether a name on the ground is the name of a map, as \"Dusk Nexus Map (Tier 6)\"."""
+    return bool(re.search(r"map(tier\d*)?$", ocr.letters(text)))
 
 
 def _surely(rules: Counter[str], look: Look) -> str:
