@@ -266,7 +266,8 @@ def plate(pen: ImageDraw.ImageDraw, text: str, look: Look, box, lit=False) -> No
         ground = tuple(min(255, round(1.04 * level + 37)) for level in ground)
     left, top, right, bottom = box
     pen.rectangle((left - 1, top - 1, right + 1, bottom + 1), BLACK)
-    pen.rectangle((left, top, right, bottom), ground)
+    # The game writes a ground that is nearly black as black.
+    pen.rectangle((left, top, right, bottom), BLACK if max(ground) <= 20 else ground)
     size = LETTERS / PLATE * (bottom - top)
     middle = (left + right) / 2, (top + bottom) / 2
     pen.text(middle, text, ink, font(size), "mm")

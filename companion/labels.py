@@ -28,7 +28,7 @@ FINE = 1000
 NEAR_GROUND, NEAR_DARK, NEAR_INK, DARK = 24, 10, 60, 64
 # How high a plate is, in heights of the picture, and how much wider than high at least. The filter says how large the
 # letters are, and the largest ones that it can ask for need 0.035.
-LOWEST, HIGHEST, WIDER = 0.013, 0.043, 1.5
+LOWEST, HIGHEST, WIDER = 0.013, 0.05, 1.5
 # A bare strip is at least so high and so long, and at most such a part of the plate. The two of a plate end at the same
 # places, more or less. Something can cover a part of one of them, but not more than half of it.
 STRIP, RUN, PART, ENDS, HALF = 0.0028, 0.03, 0.4, 0.004, 0.5

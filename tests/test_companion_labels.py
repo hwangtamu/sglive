@@ -25,7 +25,8 @@ from tests.ground import (
 )
 from tests.hideout import font
 
-LOOKS = [BEST, UNIQUE, MONEY, (WHITE, ORANGE), SCRAP, DIM]
+# A ground that is nearly black is written as black.
+LOOKS = [BEST, UNIQUE, MONEY, (WHITE, ORANGE), SCRAP, (DIM[0], BLACK)]
 SIZES = [(1280, 720), (1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)]
 
 
@@ -123,7 +124,7 @@ def test_dark_plates_in_the_dark() -> None:
     for row in range(10):
         # At even and odd places.
         x, y = 0.5 + 0.0007 * row, 0.12 + 0.0607 * row
-        put(image, "SCROLL OF WISDOM", DIM, x, y, 0.0345)
+        put(image, "SCROLL OF WISDOM", (DIM[0], BLACK), x, y, 0.0345)
     assert len(seen(image)) == 10
 
 
@@ -162,7 +163,7 @@ def test_grounds_that_are_much_alike(turn: int) -> None:
     assert [label.look for label in found] == looks
 
 
-@pytest.mark.parametrize("look", [MONEY, SCRAP, DIM, BEST, (WHITE, BLACK)])
+@pytest.mark.parametrize("look", [MONEY, SCRAP, (DIM[0], BLACK), BEST, (WHITE, BLACK)])
 def test_the_plate_under_the_pointer_is_brighter(look) -> None:
     image = ground((2560, 1440))
     left, top, right, bottom = box = put(image, "CHAOS ORB", look, 0.6, 0.4, 0.0345)
