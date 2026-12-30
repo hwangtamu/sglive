@@ -31,7 +31,7 @@ FRAME = (40.0, 60.0, 1728.0, 1000.0)
 WIDTH, HEIGHT, BAR = 1728, 1000, 28
 # The character stands here, and the game shows what is around it.
 CENTRE = WIDTH / 2, 480
-LEFT_CTRL, LEFT_ALT = 59, 58
+LEFT_CTRL, LEFT_ALT, LEFT_SHIFT = 59, 58, 56
 KEYS = {code: key for key, code in KEY_CODES.items()}
 # From a name to the thing below it, and how far from it the character stops.
 BODY, NEAR = 70, 60

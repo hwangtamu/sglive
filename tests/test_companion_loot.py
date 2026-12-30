@@ -19,17 +19,20 @@ from tests.ground import (
     BLACK,
     BROWN,
     DIM,
+    GOOD_MAP,
+    MAP,
     MONEY,
     NIGHT,
     PLAIN,
     SCRAP,
+    THREAD,
     UNIQUE,
     Ground,
     at,
     lies,
     outside,
 )
-from tests.hideout import GAME, WIDTH
+from tests.hideout import GAME, HEIGHT, WIDTH
 from test_companion_exchange import reader  # noqa: F401
 from test_companion_trade import Evening, quick  # noqa: F401
 
@@ -126,6 +129,10 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("auto loot", FOLLOW, BOTH),
         ("start auto pickup", FOLLOW, BOTH),
         ("keep picking up currency and uniques", FOLLOW, BOTH),
+        ("自动捡通货和地图", FOLLOW, "通货"),
+        ("只捡地图和丝线", ONCE, "地图和丝线"),
+        ("自动捡地图和混沌石", FOLLOW, "混沌石和地图"),
+        ("pick up maps and threads", ONCE, "地图和丝线"),
     ],
 )
 def test_words_that_ask_to_pick_up(text: str, what: str, taste: str) -> None:
@@ -151,7 +158,9 @@ def test_words_that_ask_what_was_picked_up(text: str) -> None:
     "text",
     "怎么自动拾取,哪些值得捡,要不要捡这个,收拾一下背包,把捡来的东西放回仓库,捡完地上的通货放进仓库,不要捡混沌石,"
     "有什么捡漏的机会,我背包满了捡不了,捡稀有装备,把捡到的混沌石换成神圣石,去捡地上那个戒指,打开仓库,把混沌石换成神圣石,"
-    "捡起任务物品,停,go to the stash,拿一张地图".split(","),
+    "捡起任务物品,停,go to the stash,拿一张地图,不要捡地图,除了地图都捡,捡地图里的通货,从仓库捡地图".split(
+        ","
+    ),
 )
 def test_words_about_something_else(text: str) -> None:
     assert hear(text) is None
@@ -250,6 +259,28 @@ def test_only_what_is_named_is_picked_up(wild) -> None:
     assert player.once("捡暗金") == "捡起来的有：1 件暗金 Leather Belt。"
     assert player.once("捡暗金") == "地上没看到暗金装备。"
     assert player.game.done == ["CHAOS ORB", "LEATHER BELT"]
+
+
+def test_a_pile_is_picked_up_with_the_pointer_on_it(wild) -> None:
+    """A name is brighter while the pointer is on it. It is no other name then, and it is not gone."""
+    names = "WAILING ESSENCE OF DOUBT", "WAILING ESSENCE OF RAGE", "CHAOS ORB"
+    player = wild(
+        *(lies(name, MONEY, 0.1, 0.05 * row) for row, name in enumerate(names))
+    )
+    # The pointer rests on one of them before anything is clicked.
+    player.game.pointer = WIDTH / 2 + 0.1 * HEIGHT, HEIGHT / 2 + 0.05 * HEIGHT
+    # The first click does nothing.
+    player.game.deaf = 1
+    said = player.once("捡一下")
+    assert sorted(player.game.taken) == sorted(names)
+    # Each of them is told once.
+    assert said.count("1 个") == 3 and "2 个" not in said
+
+
+def test_a_name_under_the_pointer_is_not_gone(wild) -> None:
+    player = wild(lies("CHAOS ORB", MONEY, 0.1, 0.05))
+    player.game.deaf = 9
+    assert player.once("捡一下") == "混沌石捡不起来，背包可能放不下了。"
 
 
 def test_several_of_the_same_are_counted(wild) -> None:
@@ -357,6 +388,34 @@ def test_what_goes_out_of_view_was_not_picked_up(wild) -> None:
 def test_which_of_the_same_things_is_gone(known, seen, left) -> None:
     hands = SimpleNamespace(frame=(0, 0, 1600, 900))
     assert loot.without_partner(known, seen, hands) == left
+
+
+def test_maps_and_what_goes_with_them_are_currency_too(wild) -> None:
+    player = wild(
+        lies("MAP (TIER 7)", GOOD_MAP, 0.3, 0.1),
+        # That is how the reader has seen it at times.
+        lies("MAP (ER 5)", MAP, 0.1, 0.2),
+        lies("3X LEGION THREAD", THREAD, -0.1, 0.1),
+        lies("VAAL REGALIA", THREAD, -0.2, -0.1),
+        lies("FATED CLAW (TIER 4)", MAP, 0.2, -0.2),
+    )
+    said = player.once("捡一下")
+    assert sorted(player.game.taken) == [
+        "3X LEGION THREAD",
+        "MAP (ER 5)",
+        "MAP (TIER 7)",
+    ]
+    assert "3 个Legion Thread" in said and "1 张 T7 地图" in said
+
+
+def test_only_maps_are_picked_up(wild) -> None:
+    player = wild(
+        lies("MAP (TIER 7)", GOOD_MAP, 0.3, 0.1),
+        lies("LEGION THREAD", THREAD, -0.1, 0.1),
+        lies("CHAOS ORB", MONEY, 0.1, 0.2),
+    )
+    assert player.once("只捡地图") == "捡起来的有：1 张 T7 地图。"
+    assert player.game.taken == ["MAP (TIER 7)"]
 
 
 def test_names_that_nobody_knows(wild) -> None:

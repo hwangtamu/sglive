@@ -23,8 +23,9 @@ Box = tuple[float, float, float, float]
 FINE = 1000
 # How much a level can differ from what the filter says, for the ground and for the middle of a letter. Letters are
 # thin, and their edges mix with the ground. Much of the world is dark, so less is allowed for a ground that is no
-# brighter than this.
-NEAR_GROUND, NEAR_DARK, NEAR_INK, DARK = 14, 10, 60, 64
+# brighter than this. The game does not show every colour as the filter says: what should be (249, 150, 25) is
+# (247, 151, 15), with a few levels more or less from one pixel to the next.
+NEAR_GROUND, NEAR_DARK, NEAR_INK, DARK = 24, 10, 60, 64
 # How high a plate is, in heights of the picture, and how much wider than high at least. The filter says how large the
 # letters are, and the largest ones that it can ask for need 0.035.
 LOWEST, HIGHEST, WIDER = 0.013, 0.043, 1.5
@@ -34,6 +35,8 @@ STRIP, RUN, PART, ENDS, HALF = 0.0028, 0.03, 0.4, 0.004, 0.5
 # So much of a plate has to be ink at least, without the border, which is so wide. In the game it was never less than
 # 0.075, and hardly anything where something else was taken for a plate.
 INKED, BORDER = 0.05, 0.0035
+# The plate under the pointer is lit up: each level is about so many times what it was, and so much more.
+LIT, LIFT = 1.04, 37
 # Where nothing is clicked, because buttons and the small map lie over the world there: above, below, and so far to the
 # left and below the upper right corner. The name of a monster that is looked at stands at the top too, on such a plate.
 ABOVE, BELOW, MAP_WIDTH, MAP_BOTTOM = 0.1, 0.81, 0.27, 0.27
@@ -53,13 +56,48 @@ class Label(NamedTuple):
         left, top, right, bottom = self.box
         return (left + right) / 2, (top + bottom) / 2
 
+    def covers(self, at: Point) -> bool:
+        left, top, right, bottom = self.box
+        return left <= at[0] <= right and top <= at[1] <= bottom
 
-def find(pixels: np.ndarray, looks: Iterable[Look]) -> list[Label]:
-    """The plates with one of these looks in a picture of the window."""
+
+def find(
+    pixels: np.ndarray, looks: Iterable[Look], pointer: Point | None = None
+) -> list[Label]:
+    """The plates with one of these looks in a picture of the window. The one under the pointer is found too, if it is
+    said where that is."""
+    looks = [*looks]
+    found = _find(pixels, looks)
+    if pointer is None or not all(0 <= share <= 1 for share in pointer):
+        return found
+    if any(label.covers(pointer) for label in found):
+        # A white one does not change.
+        return found
+    high = pixels.shape[0]
+    # No more than the rows that a plate there can take up. An even number is above them, as half of them are looked at.
+    above = max(0, round((pointer[1] - HIGHEST) * high)) // 2 * 2
+    rows = pixels[above : round((pointer[1] + HIGHEST) * high)]
+    lit = {(ink, _lit(ground)): (ink, ground) for ink, ground in looks}
+    for label in _find(rows, lit, high):
+        left, top, right, bottom = label.box
+        box = left, top + above / high, right, bottom + above / high
+        label = Label(box, lit[label.look])
+        found += [label] * label.covers(pointer)
+    return found
+
+
+def _lit(colour: Colour) -> Colour:
+    return tuple(min(255, round(LIT * level + LIFT)) for level in colour)
+
+
+def _find(
+    pixels: np.ndarray, looks: Iterable[Look], high: int | None = None
+) -> list[Label]:
+    """The plates in some rows of a picture that is so high."""
     import cv2
     import numpy as np
 
-    high, wide = pixels.shape[:2]
+    high, wide = high or pixels.shape[0], pixels.shape[1]
     step = 2 if high >= FINE else 1
     small = np.ascontiguousarray(pixels[::step, ::step])
     inks: dict[Colour, list[Colour]] = {}
@@ -81,8 +119,17 @@ def find(pixels: np.ndarray, looks: Iterable[Look]) -> list[Label]:
             ]
             if colour := ink(plate, those):
                 share = left / wide, top / high, right / wide, bottom / high
-                found.append(Label(share, (colour, ground)))
+                label = Label(share, (colour, ground))
+                # Two grounds can be so much alike that one plate is found with both.
+                twins = [one for one in found if one.covers(label.at)]
+                shown = np.median(plate[: strip[0]].reshape(-1, 3), axis=0)
+                if all(_off(ground, shown) < _off(one.look[1], shown) for one in twins):
+                    found = [one for one in found if one not in twins] + [label]
     return found
+
+
+def _off(colour: Colour, shown: Sequence[float]) -> float:
+    return max(abs(one - other) for one, other in zip(colour, shown))
 
 
 def _pairs(strips: Sequence[list[int]], high: float) -> Iterator[tuple[int, ...]]:

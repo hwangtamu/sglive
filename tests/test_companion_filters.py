@@ -14,11 +14,14 @@ from tests.ground import (
     BLACK,
     BROWN,
     DIM,
+    GOOD_MAP,
+    MAP,
     FILTER,
     MONEY,
     ORANGE,
     SCRAP,
     SETTINGS,
+    THREAD,
     WHITE,
 )
 
@@ -45,6 +48,10 @@ def test_each_look_says_what_it_is_for() -> None:
         (WHITE, ORANGE): [CURRENCY],
         SCRAP: [CURRENCY, OTHER],
         DIM: [CURRENCY],
+        # Maps, and what goes into the map device with them. Some armour looks like the latter.
+        GOOD_MAP: [CURRENCY],
+        MAP: [CURRENCY],
+        THREAD: [CURRENCY, OTHER],
         ((255, 255, 119), DIM[1]): [OTHER],
         # The world shines through the ground of the last one.
         None: [CURRENCY],
@@ -59,6 +66,8 @@ def test_names_of_currency_are_collected() -> None:
         "Orb # of Tests",
         "Armourer's Scrap",
         "Scroll of Wisdom",
+        "Legion Thread",
+        "Sacred Blossom",
     }
 
 
@@ -78,7 +87,10 @@ def test_names_of_currency_are_collected() -> None:
         ("Rarity ! Normal Magic Rare", UNIQUE),
         ('Class "Currency"', CURRENCY),
         ('Class "Stackable Currency" "Delve Stackable Socketable Currency"', CURRENCY),
-        ('Class "Stackable Currency" "Map Fragments"', OTHER),
+        ('Class "Stackable Currency" "Map Fragments"', CURRENCY),
+        ('Class "Maps"', CURRENCY),
+        ('Class == "Vault Keys"', CURRENCY),
+        ('Class "Stackable Currency" "Rings"', OTHER),
         ('Class != "Stackable Currency"', OTHER),
         ('BaseType "Chaos Orb"', CURRENCY),
         ('BaseType "Chaos Orb" "Iron Ring"', OTHER),

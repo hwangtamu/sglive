@@ -35,6 +35,12 @@ ENDS = f"(?:{OFF}|别再?|不要再?|不用再?|不再?)(?:{ALWAYS})?{PICKS}|{PI
 SO_FAR = f"{PICKS}(?:起来|到|了)+些?(?:什么|啥|多少|哪些)"
 UNIQUES = "(?:暗金|传奇|橙装|橙色)(?:的|色)?(?:装备|物品|东西|道具)?"
 MONEY = "通货|货币"
+# What is currency here too, but no item that wishes.py knows: what players call it, and what is in all of its names.
+GOODS = {
+    "地图": ("(?:异界)?地图(?![里中内上装])", r"\bMap\b"),
+    "丝线": (r"丝线|threads?(?![a-z])", r"\bThread\b"),
+    "地图碎片": ("(?:地图)?碎片", r"\bFragment\b"),
+}
 # These say nothing about what is to be picked up.
 FILLERS = (
     "(?:地上|地面上?|地下|脚下|附近|周围|旁边|身边|眼前|屏幕上?|掉落?|落|爆)(?:出来|出|下来|下)?(?:的|了)?|"
@@ -42,7 +48,7 @@ FILLERS = (
     "(?:到|进|放进|放到)?(?:我的?)?背?包里?|有用的?|值钱的?|只(?:要|用)?|就|(?<!除)了|吧|啊|呢"
 )
 # With one of these the words are about something else, or a part of them would be left undone.
-ELSE = f"仓库|金币|黄金|任务|地图|{wishes.TURN}|{wishes.ASKED}"
+ELSE = f"仓库|金币|黄金|任务|地图(?=[里中内上装])|{wishes.TURN}|{wishes.ASKED}"
 ENGLISH = (
     (
         r"\b(?:auto(?:matic(?:ally)?)?|keep(?:\s+on)?)[\s-]*(?:loot|pick)(?:ing)?(?:[\s-]*up)?\b",
@@ -54,19 +60,22 @@ ENGLISH = (
     (r"\b(?:from|off|on)\s+the\s+(?:ground|floor)\b", "地上的"),
     (r"\buniques?(?:\s+(?:items?|gear|equipment))?\b", "暗金"),
     (r"\bcurrency\b", "通货"),
+    (r"\bmaps?\b(?!\s+device)", "地图"),
     (r"\b(?:the|items?|stuff|things?|everything|drops?)\b", " "),
     (r"\s*(?:\band\b|&)\s*", "和"),
 )
 
 # "4X CHAOS ORB"
 COUNT = re.compile(r"^\W*(\d[\d.,]*)\s*[xX×]\s*")
+# "MAP (TIER 7)". Its letters are small, and "TIER" is misread at times.
+A_MAP = re.compile(r"\bmap\W*[a-z]{0,5}\W*(\d{1,2})\b", re.IGNORECASE)
 # Nothing that can be picked up has a shorter name.
 SHORTEST = 4
 # If so many of the rules with one look are for unique items, a name with this look is one.
 MOSTLY = 0.8
 # What the game's own colours mean, on their ground that lets the world shine through. Those of currency are those of
 # much else.
-BLACK = 0, 0, 0
+BLACK, WHITE = (0, 0, 0), (255, 255, 255)
 USUAL = {(USUAL_INK[UNIQUE], BLACK): UNIQUE, (USUAL_INK[CURRENCY], BLACK): ""}
 # The title of the inventory is so far from the right edge and from the top, and those of windows over the whole screen
 # stand in the middle. So much of the picture around them is read: to both sides, and above and below. A window on a Mac
@@ -127,6 +136,8 @@ class Taste(NamedTuple):
     # All currency, or else only what the wish names.
     currency: bool = True
     wish: Wish = Wish("name", "")
+    # Which of GOODS it names.
+    goods: tuple[str, ...] = ()
 
     def wants(self, kind: str, name: str) -> bool:
         if kind == UNIQUE:
@@ -135,13 +146,18 @@ class Taste(NamedTuple):
             return False
         return (
             self.currency
+            or any(re.search(GOODS[one][1], name) for one in self.goods)
             or not wishes.names_nothing(self.wish)
             and self.wish.means(name)
         )
 
     def __str__(self) -> str:
         """What to call it."""
-        named = [*map(wishes.spoken, self.wish.items), *self.wish.kinds]
+        named = [
+            *map(wishes.spoken, self.wish.items),
+            *self.wish.kinds,
+            *self.goods,
+        ]
         if self.currency:
             named = ["通货"]
         elif not (named or wishes.names_nothing(self.wish)):
@@ -194,15 +210,22 @@ def hear(text: str) -> Order | None:
     rest = re.sub(f"{ALWAYS}|{FILLERS}", " ", rest)
     rest, uniques = re.subn(UNIQUES, " ", rest)
     rest, currency = re.subn(MONEY, " ", rest)
+    goods = []
+    # The longest first, because one of them is a part of another.
+    for one in sorted(GOODS, key=len, reverse=True):
+        rest, found = re.subn(GOODS[one][0], " ", rest, flags=re.IGNORECASE)
+        goods += [one] * bool(found)
     wish = wishes.about(rest)
     if wish.rest:
         return None
-    named = not wishes.names_nothing(wish)
+    named = bool(goods) or not wishes.names_nothing(wish)
     if ends:
         # "不要捡混沌石" is about nothing but these.
         return None if named or uniques or currency else Order(STOP)
     everything = not (uniques or currency or named)
-    taste = Taste(bool(uniques) or everything, bool(currency) or everything, wish)
+    taste = Taste(
+        bool(uniques) or everything, bool(currency) or everything, wish, tuple(goods)
+    )
     return Order(FOLLOW if always else ONCE, taste)
 
 
@@ -233,6 +256,8 @@ class Looter:
         # What was read is kept too, because the same name is seen many times.
         self.filter: filters.Filter | None = None
         self.learnt = -math.inf
+        # Where the pointer was in the last picture. The name under it looks different.
+        self.over: Point | None = None
         self.looks: dict[Look, str] = {}
         # The looks of everything that the filter shows.
         self.every: list[Look] = []
@@ -465,6 +490,7 @@ class Looter:
         """Where to click to go that way, so far in heights of the window. On a name, the click would pick something
         up, so another place close by is taken then."""
         image = await hands.glance()
+        self.over = hands.pointer
         labels = await asyncio.to_thread(self.labels, image, self.every)
         wide = hands.frame[2] / hands.frame[3]
         first = HERE[0] + way[0] / wide, HERE[1] + way[1]
@@ -502,6 +528,7 @@ class Looter:
         """What lies on the ground and is wanted, the nearest first. With `sure`, something is to be clicked next, and a
         window that is in the way is an error."""
         image = await hands.glance()
+        self.over = hands.pointer
         drops, covered = await asyncio.to_thread(self.seen, image, taste, sure)
         if drops and covered:
             raise Trouble(COVERED)
@@ -582,7 +609,7 @@ class Looter:
 
         if not self.looks:
             return self.usual(image)
-        return plates.find(np.asarray(image), looks)
+        return plates.find(np.asarray(image), looks, self.over)
 
     def usual(self, image: Image.Image) -> list[Label]:
         """The names of items if the player has no filter. All that is on the screen has to be read then."""
@@ -620,6 +647,10 @@ class Looter:
             for look, rules in kinds.items()
             if rules[UNIQUE] or rules[CURRENCY]
         }
+        if self.looks:
+            # The game shows some maps like that, whatever the filter says about their ground.
+            self.looks.setdefault((WHITE, BLACK), "")
+            self.every.append((WHITE, BLACK))
         names = [*wishes.ITEMS, *now.money]
         self.names, self.read = {ocr.letters(name): name for name in names}, {}
         self.note(
@@ -648,6 +679,8 @@ class Looter:
         if seen not in self.read:
             alike = (name for name in self.names.values() if ocr.same(name, text))
             name = self.names.get(seen[0]) or next(alike, "")
+            if tier := A_MAP.search(text):
+                name = f"Map (Tier {int(tier[1])})"
             if not name and (surely or scene.meaning(wishes.written(text))):
                 name = wishes.written(text)
             self.read[seen] = name
@@ -772,6 +805,10 @@ def called(kind: str, name: str) -> str:
 def listed(got: Mapping[tuple[str, str], int]) -> str:
     """What was picked up, in words."""
     return "、".join(
-        f"{count} {'件' if kind == UNIQUE else '个'}{called(kind, name)}"
+        (
+            f"{count} 张 T{tier[1]} 地图"
+            if kind == CURRENCY and (tier := A_MAP.search(name))
+            else f"{count} {'件' if kind == UNIQUE else '个'}{called(kind, name)}"
+        )
         for (kind, name), count in got.items()
     )

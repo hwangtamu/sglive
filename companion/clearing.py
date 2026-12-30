@@ -79,6 +79,13 @@ MOST_RETREATS, LATELY = 3, 60.0
 DASHES, FREE_AHEAD, COMPANY = 3.5, 0.29, 0.6
 # How often it is looked for things on the ground, how far away they may be, and how often the same thing is tried.
 LOOTS, LOOT_REACH, MOST_TRIES = 2.5, 0.8, 2
+# What monsters have dropped lies there a moment after the last of them has died, and the names move about until all of
+# it has come down. For so long the character stays there and looks, after a fight, after one with a monster that
+# essences held, and after something was picked up.
+STAYS, STAYS_LONG, LOOKS_AGAIN = 0.8, 2.0, 0.6
+# If monsters come while something lies there, the character goes back to it after the fight, but for no longer than
+# this.
+GOES_BACK = 25.0
 
 # So close the character goes to a monster that essences hold, or rather to a place a little above it. What the game
 # says about it stands over its head, and from farther below a long list does not fit into the window. Six essences and
@@ -118,13 +125,14 @@ IS_SHRINE = re.compile(r"([a-z]*?)\W*[sg5]?hr[il1]ne\b", re.IGNORECASE)
 # So long the small map is looked at before there is none.
 NO_SHRINE = 3.0
 
+MONSTERS_COME = "有怪来了，先不捡"
 LEFT_OVER = re.compile(r"(more than )?(\d+) monsters? remain", re.IGNORECASE)
 NOBODY = "没看到佣兵，W 没有人可以链接，我先停下来。"
 NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣兵在不在，处理好再叫我。"
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
 SET_OUT = (
-    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，激活神龛，精华怪也放出来打。{remnants}"
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货、地图和暗金，激活神龛，精华怪也放出来打。{remnants}"
     "先别动鼠标，轻按一下键我就停。"
 )
 USES_REMNANTS = "碰到带紫精华的，背包里有腐化宝珠（Remnant of Corruption）就用一颗。"
@@ -231,7 +239,10 @@ class Clearing(Walk):
         # The search for things on the ground, when it began, and how often each of them was tried.
         self.search: asyncio.Task[list[loot.Drop]] | None = None
         self.searched = 0.0
-        self.tried: dict[str, int] = {}
+        self.tried: dict[str, tuple[int, float]] = {}
+        # Until when the character stays where it is because more can lie there, and where something was left, and when.
+        self.stays_until = 0.0
+        self.left: tuple[Place, float] | None = None
         # Whether a remnant may be used, how many were, and which monsters had purple essences when there was none.
         self.remnants = remnants
         self.used, self.missed = 0, 0
@@ -276,6 +287,8 @@ class Clearing(Walk):
                 self.halt()
                 # What they have dropped lies there now.
                 self.searched = 0.0
+                tough = clock() < self.tough_until
+                self.stays_until = clock() + (STAYS_LONG if tough else STAYS)
             return True
         if shrine := self.beside_shrine():
             await self.touch(shrine)
@@ -455,7 +468,12 @@ class Clearing(Walk):
         else:
             self.chasing = None
         # What a shrine gives helps against the monsters that essences hold.
-        return self.to_shrine(ways) or self.to_held(ways) or super().choose(ways)
+        return (
+            self.to_left(ways)
+            or self.to_shrine(ways)
+            or self.to_held(ways)
+            or super().choose(ways)
+        )
 
     # ---- Shrines
 
@@ -952,16 +970,18 @@ class Clearing(Walk):
     # ---- What lies on the ground
 
     async def collect(self) -> bool:
-        """Picks up what lies there, if there is something. It is looked for while the character walks on."""
+        """Picks up what lies there, if there is something. It is looked for while the character walks on, but right
+        after a fight it stays. Gives whether it has to stand still."""
         looter = self.p.companion.looter
+        stays = clock() < self.stays_until
         if self.search is None:
-            if clock() - self.searched > LOOTS:
+            if stays or clock() - self.searched > LOOTS:
                 self.searched = clock()
                 look = looter.look(self.hands, looter.taste or loot.Taste())
                 self.search = asyncio.create_task(look)
-            return False
+            return stays
         if not self.search.done():
-            return False
+            return stays
         done, self.search = self.search, None
         if error := done.exception():
             if not isinstance(error, Trouble):
@@ -971,23 +991,61 @@ class Clearing(Walk):
         drops = [
             drop
             for drop in done.result()
-            if self.tried.get(drop.name, 0) < MOST_TRIES
-            and loot.far(drop.at, self.hands) < LOOT_REACH
+            if self.worth_a_try(drop) and loot.far(drop.at, self.hands) < LOOT_REACH
         ]
         if not drops:
-            return False
+            return stays
         self.halt()
         looter.trader.attach(self.p.process)
         said = await self.alongside(looter.clear(looter.taste or loot.Taste()))
         self.p.note(f"拾取：{said}")
-        picked = said.startswith(loot.PICKED.split("{")[0])
-        failed = said.partition("。")[2] if picked else said
-        for drop in drops:
-            # What could be picked up can lie there again. Of the rest nobody knows why it stays.
-            if not picked or loot.called(drop.kind, drop.name) in failed:
-                self.tried[drop.name] = self.tried.get(drop.name, 0) + 1
-        self.shown, self.planned, self.searched = "", 0.0, clock()
+        now = clock()
+        if said == MONSTERS_COME:
+            # That says nothing about the things. The farthest of them is where the rest is, too.
+            self.left = self.lies_at(drops[-1]), now
+        else:
+            self.left = None
+            picked = said.startswith(loot.PICKED.split("{")[0])
+            failed = said.partition("。")[2] if picked else said
+            for drop in drops:
+                # What could be picked up can lie there again. Of the rest nobody knows why it stays.
+                if picked and loot.called(drop.kind, drop.name) not in failed:
+                    self.tried.pop(drop.name, None)
+                else:
+                    tries, _ = self.tried.get(drop.name, (0, 0.0))
+                    self.tried[drop.name] = tries + 1, now
+            if picked:
+                self.stays_until = max(self.stays_until, now + LOOKS_AGAIN)
+        self.shown, self.planned, self.searched = "", 0.0, now
         return True
+
+    def worth_a_try(self, drop: loot.Drop) -> bool:
+        """Whether something was not tried too often lately. Another one with the same name can lie elsewhere."""
+        tries, last = self.tried.get(drop.name, (0, 0.0))
+        return tries < MOST_TRIES or clock() - last > LEFT_ALONE
+
+    def lies_at(self, drop: loot.Drop) -> Place:
+        """The place of something on the chart."""
+        wide = self.p.view.size[0] / self.p.view.size[1]
+        across, down = places.ground(drop.at, wide, 0)
+        return self.chart.at[0] + across * UNIT, self.chart.at[1] + down * UNIT
+
+    def to_left(self, ways: Ways) -> Goal | None:
+        """The way back to what was left on the ground when monsters came."""
+        if self.left:
+            place, when = self.left
+            if clock() - when > GOES_BACK:
+                self.left = None
+            elif math.dist(place, self.chart.at) < BESIDE * UNIT:
+                self.left, self.searched = None, 0.0
+                self.stays_until = clock() + STAYS
+            else:
+                return ways.to(place, BESIDE / 2)
+        return None
+
+    def begin_again(self, why: str) -> None:
+        super().begin_again(why)
+        self.left = None
 
     async def alongside(self, work: Coroutine[None, None, str]) -> str:
         """Lets something be done, and follows on the small map where the character goes. If monsters come, that is more
@@ -998,7 +1056,7 @@ class Clearing(Walk):
                 self.check_area()
                 await self.look()
                 if await self.glance() and (self.low > 1 or self.prey()):
-                    return "有怪来了，先不捡"
+                    return MONSTERS_COME
                 await asyncio.sleep(TICK)
             return task.result()
         except Trouble as trouble:

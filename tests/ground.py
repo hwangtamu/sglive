@@ -86,6 +86,28 @@ Show
 	SetBackgroundColor 20 20 0 255
 
 Show
+	Class "Maps"
+	MapTier >= 6
+	SetTextColor 0 0 0 255
+	SetBackgroundColor 235 235 235 255
+
+Show
+	Class "Maps"
+	SetTextColor 255 255 255 255
+	SetBackgroundColor 20 20 0 255
+
+Show
+	Class "Map Fragments" "Misc Map Items"
+	BaseType "Legion Thread" "Sacred Blossom"
+	SetTextColor 255 255 255 255
+	SetBackgroundColor 180 0 255 255
+
+Show
+	Class "Body Armours"
+	SetTextColor 255 255 255 255
+	SetBackgroundColor 180 0 255 255
+
+Show
 	Class "Rings" "Amulets"
 	Rarity Rare
 	SetTextColor 255 255 119 255
@@ -107,6 +129,8 @@ ORANGE, SAND, NIGHT, PLAIN = (
 # people.
 BEST, UNIQUE, MONEY = (BROWN, WHITE), (WHITE, BROWN), (BLACK, ORANGE)
 SCRAP, DIM = (BLACK, SAND), (PLAIN, NIGHT)
+# Maps, and what goes into the map device with them. A good body armour looks like the latter.
+GOOD_MAP, MAP, THREAD = (BLACK, (235, 235, 235)), (WHITE, NIGHT), (WHITE, (180, 0, 255))
 
 # How large the letters are, and how high a plate is, in heights of the window. The filter asks for 45.
 LETTERS, PLATE = 0.021, 0.0345
@@ -209,7 +233,10 @@ class Ground(Hideout):
             pen.text((x, y), text, ink, font(size), anchor)
 
         for thing, box in self.plates():
-            plate(pen, thing.text, thing.look, box)
+            left, top, right, bottom = box
+            x, y = self.pointer
+            lit = left <= x <= right and top <= y <= bottom
+            plate(pen, thing.text, thing.look, box, lit)
             words.append(Word(thing.text, *box))
         if self.bag_open:
             self.draw_bag(pen, write)
@@ -223,9 +250,11 @@ def scenery() -> np.ndarray:
     return np.repeat(rough, 3, 2) // np.array((1, 1, 2), np.uint8)
 
 
-def plate(pen: ImageDraw.ImageDraw, text: str, look: Look, box) -> None:
-    """A name as the game writes it, with a thin border."""
+def plate(pen: ImageDraw.ImageDraw, text: str, look: Look, box, lit=False) -> None:
+    """A name as the game writes it, with a thin border. It is brighter while the pointer is on it."""
     ink, ground = look
+    if lit:
+        ground = tuple(min(255, round(1.04 * level + 37)) for level in ground)
     left, top, right, bottom = box
     pen.rectangle((left - 1, top - 1, right + 1, bottom + 1), BLACK)
     pen.rectangle((left, top, right, bottom), ground)

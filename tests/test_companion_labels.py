@@ -143,6 +143,35 @@ def test_letters_tell_two_rules_with_one_ground_apart() -> None:
     assert [label.look for label in found] == looks
 
 
+def test_the_game_shows_another_colour_than_the_filter_says() -> None:
+    image = ground((2560, 1440))
+    put(image, "SHRIEKING ESSENCE", (BLACK, (247, 151, 15)), 0.5, 0.3, 0.0345)
+    noise = np.random.default_rng(5).integers(-6, 7, (1440, 2560, 3))
+    pixels = (np.asarray(image) + noise).clip(0, 255).astype(np.uint8)
+    look = BLACK, (249, 150, 25)
+    assert [label.look for label in find(pixels, [look])] == [look]
+
+
+@pytest.mark.parametrize("turn", [1, -1])
+def test_grounds_that_are_much_alike(turn: int) -> None:
+    image = ground((2560, 1440))
+    looks = [(BLACK, (235, 220, 245)), (BLACK, (235, 235, 235))][::turn]
+    for row, look in enumerate(looks):
+        put(image, "SOME MAP", look, 0.5, 0.3 + 0.1 * row, 0.0345)
+    found = sorted(find(np.asarray(image), looks), key=lambda label: label.box[1])
+    assert [label.look for label in found] == looks
+
+
+@pytest.mark.parametrize("look", [MONEY, SCRAP, DIM, BEST, (WHITE, BLACK)])
+def test_the_plate_under_the_pointer_is_brighter(look) -> None:
+    image = ground((2560, 1440))
+    left, top, right, bottom = box = put(image, "CHAOS ORB", look, 0.6, 0.4, 0.0345)
+    plate(ImageDraw.Draw(image), "CHAOS ORB", look, box, True)
+    pointer = (left + right) / 2 / 2560, (top + bottom) / 2 / 1440
+    [label] = find(np.asarray(image), [*LOOKS, (WHITE, BLACK)], pointer)
+    assert label.look == look and label.covers(pointer)
+
+
 def test_a_click_goes_to_the_world_only() -> None:
     wide = 16 / 9
     assert reachable((0.5, 0.5), wide) and reachable((0.95, 0.4), wide)

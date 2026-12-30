@@ -18,6 +18,7 @@ import httpx
 from companion import (
     arbitrage,
     atlas,
+    batch,
     chart,
     control,
     landmarks,
@@ -149,6 +150,7 @@ class Companion:
         self.mapper = maps.Mapper(
             self.trader, self.stower, speaker.show, note, journal.last_tier
         )
+        self.batcher = batch.Batcher(self.mapper)
         # Where the stash and Faustus are, as the small map tells.
         self.places = places.Places()
         # The chart of the last walk through unknown land, and in which area that was.
@@ -412,6 +414,10 @@ class Companion:
                 )
             if said is None:
                 self.arbitrage.attentive = 0.0
+                said = await self.batcher.answer(
+                    question.question, process, self.begin_trade
+                )
+            if said is None:
                 said = await self.stower.answer(
                     question.question, process, self.begin_trade
                 )

@@ -582,22 +582,27 @@ class Mapper:
             )
         return last if last.aim else more
 
-    async def do(self, order: Order) -> str:
-        """Does what is asked for. Gives a report."""
+    async def arrive(self) -> None:
+        """Notes what the player looks at, and closes the exchange."""
         trader = self.trader
         await trader.hands.look()
         self.pointed = trader.hands.pointer
         self.looked_at = await asyncio.to_thread(
             _shown, trader.hands.jpeg, trader.hands.frame[3], self.pointed
         )
-        if order.enters and not order.aim:
-            await self.close()
-            return await self.enter()
         if await trader.is_open():
             # The exchange and its lists stand in front of everything else.
             if not await self.desk.leave():
                 raise Trouble(IN_THE_WAY)
             trader.near, self.free = None, True
+
+    async def do(self, order: Order) -> str:
+        """Does what is asked for. Gives a report."""
+        if order.enters and not order.aim:
+            await self.trader.hands.look()
+            await self.close()
+            return await self.enter()
+        await self.arrive()
         if order.aim == ATLAS:
             await self.device()
             return SHOWN
@@ -714,10 +719,13 @@ class Mapper:
         return bag
 
     async def turned(self, fits: Callable[[Panels], object]) -> Panels:
-        """What is open, once it is as it should be, or after the time that a page of the stash needs to load."""
-        deadline = clock() + LOADS
-        while not fits(found := await self.bag()) and clock() < deadline:
-            pass
+        """What is open, once it is as it should be, or after the time that a page of the stash needs to load. A slow
+        computer needs all of it for a single look, so there are always several."""
+        deadline, looks = clock() + LOADS, 1
+        while not fits(found := await self.bag()):
+            if clock() > deadline and looks >= TRIES:
+                break
+            looks += 1
         return found
 
     async def stash(self) -> None:
@@ -1483,8 +1491,12 @@ def _tier(known: Known | None) -> int:
 
 def _new(bag: Panels, before: Sequence[Point]) -> list[Point]:
     """The filled cells of the inventory that were not filled before."""
+    return _new_in(bag.bag, before)
+
+
+def _new_in(cells: Sequence[Point], before: Sequence[Point]) -> list[Point]:
     return [
         cell
-        for cell in bag.bag
+        for cell in cells
         if not any(math.dist(cell, other) < SAME_CELL for other in before)
     ]

@@ -372,6 +372,35 @@ def test_things_are_picked_up_on_the_way(field: Battle) -> None:
     assert looter.cleared == 1
 
 
+class Pile(NoLoot):
+    """So many essences with one name, of which one can be picked up at a time. Then something comes in between."""
+
+    def __init__(self, lying: int, says: str) -> None:
+        label = SimpleNamespace(at=(0.55, 0.5))
+        super().__init__(Drop(label, "currency", "Wailing Essence of Rage"))
+        self.lying, self.says = lying, says
+
+    async def look(self, hands, taste) -> list[Drop]:
+        return self.drops if self.lying else []
+
+    async def clear(self, taste) -> str:
+        self.cleared += 1
+        self.lying -= 1
+        return self.says
+
+
+def test_all_of_a_pile_is_picked_up_although_monsters_come(field: Battle) -> None:
+    pile = Pile(5, clearing.MONSTERS_COME)
+    clear(field, looter=pile)
+    assert pile.lying == 0
+
+
+def test_what_cannot_be_picked_up_is_left_for_a_while(field: Battle) -> None:
+    pile = Pile(99, loot.STAYED.format(what="狂怒之哀嚎精华"))
+    clear(field, looter=pile)
+    assert 2 <= pile.cleared <= 6
+
+
 # ---- The bars
 
 

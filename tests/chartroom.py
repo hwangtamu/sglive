@@ -46,6 +46,7 @@ from tests.hideout import (
     COLUMNS,
     GOLD,
     HEIGHT,
+    LEFT_SHIFT,
     PANEL,
     ROWS,
     WIDTH,
@@ -366,16 +367,18 @@ class Chartroom(Hideout):
         return None
 
     def spend(self) -> None:
-        """One orb less, in the inventory or in the stash."""
+        """One orb less, in the inventory or in the stash. With Shift held, the next one is on the pointer at once."""
         orb, self.orb = self.orb, ""
         for cell, thing in self.bag.items():
             if thing.name == orb:
                 if thing.count > 1:
                     self.bag[cell] = thing._replace(count=thing.count - 1)
+                    self.orb = orb if LEFT_SHIFT in self.held else ""
                 else:
                     del self.bag[cell]
                 return
         self.purse[orb] -= 1
+        self.orb = orb if self.purse[orb] and LEFT_SHIFT in self.held else ""
 
     def free(self) -> int | None:
         return min(set(range(COLUMNS * ROWS)) - set(self.bag), default=None)

@@ -28,8 +28,10 @@ CHOSEN = re.compile(
 # What a rule can be about, as far as it matters here.
 UNIQUE, CURRENCY, OTHER = "unique", "currency", "other"
 RARITIES = "Normal", "Magic", "Rare", "Unique"
-# "Stackable Currency", "Delve Stackable Socketable Currency", "Currency".
-MONEY = "currency"
+# "Stackable Currency", "Delve Stackable Socketable Currency", "Currency". For a player maps are currency too, and so is
+# what goes into the map device with them: "Maps", "Map Fragments" with all threads and scarabs, "Misc Map Items", and
+# "Vault Keys".
+MONEY = "currency", "map", "vault key"
 # How the game writes something if no rule gives it a colour. Its ground lets the world shine through then.
 USUAL_INK = {UNIQUE: (175, 96, 37), CURRENCY: (170, 158, 130)}
 # A ground that lets no more of the world through than this has a colour of its own. From 0 to 255.
@@ -190,7 +192,9 @@ def _values(lines: dict[str, tuple[str, ...]], word: str) -> tuple[str, ...]:
 
 def _about_money(lines: dict[str, tuple[str, ...]]) -> bool:
     classes = _values(lines, "Class")
-    return bool(classes) and all(MONEY in name.casefold() for name in classes)
+    return bool(classes) and all(
+        any(word in name.casefold() for word in MONEY) for name in classes
+    )
 
 
 def _kind(lines: dict[str, tuple[str, ...]], money: set[str]) -> str:
