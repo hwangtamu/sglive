@@ -184,6 +184,12 @@ class Order(NamedTuple):
     taste: Taste = Taste()
 
 
+PRECIOUS = re.compile(
+    r"divine|mirror|exalted|annulment|fracturing|hinekora|tainted|essence|thread",
+    re.IGNORECASE,
+)
+
+
 class Drop(NamedTuple):
     """Something on the ground that is wanted."""
 
@@ -281,6 +287,8 @@ class Looter:
         # What was picked up since then, and what stayed on the ground of this area.
         self.got: Counter[tuple[str, str]] = Counter()
         self.area, self.refused = "", set[str]()
+        # What was picked up by the last `clear`.
+        self.just: Counter[tuple[str, str]] = Counter()
         # Where the pointer was in the last look, and since when it is there.
         self.pointer, self.rests = (0.0, 0.0), 0.0
 
@@ -433,7 +441,8 @@ class Looter:
     async def clear(self, taste: Taste) -> str:
         """Picks up all that can be seen. Gives a report."""
         hands, until = self.trader.hands, clock() + MOST_SECONDS
-        got: Counter[tuple[str, str]] = Counter()
+        # Whoever ends this early can still see what there is so far.
+        got = self.just = Counter[tuple[str, str]]()
         failed: Counter[str] = Counter()
         refused: dict[str, str] = {}
         # What was seen before, by where it has to be now.
@@ -544,7 +553,14 @@ class Looter:
         drops, covered = await asyncio.to_thread(self.seen, image, taste, sure)
         if drops and covered:
             raise Trouble(COVERED)
-        return sorted(drops, key=lambda drop: far(drop.at, hands))
+        # There can be no room for all of it, so what is worth the most comes first.
+        return sorted(
+            drops,
+            key=lambda drop: (
+                sure and not PRECIOUS.search(drop.name),
+                far(drop.at, hands),
+            ),
+        )
 
     async def gone(
         self,
@@ -608,9 +624,11 @@ class Looter:
         # A map is written in two lines, its name and "Map (Tier 6)" below it. Only the first line is a plate that
         # is found, so for a look that a map can have, what stands below it is read as well.
         below = [
-            image.crop(_pixels(_below(label.box), image))
-            if label.look in self.map_looks
-            else None
+            (
+                image.crop(_pixels(_below(label.box), image))
+                if label.look in self.map_looks
+                else None
+            )
             for label in found
         ]
         titles = [image.crop(box) for box in _titles(image)] if sure else []

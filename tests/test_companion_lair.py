@@ -111,6 +111,15 @@ def test_no_fates_if_the_player_wants_none(field: Battle) -> None:
     assert field.pots and not field.own and field.land is field.lands[MAP]
 
 
+def test_those_that_guard_a_cauldron_come_first(field: Battle) -> None:
+    field.pots = {there(field, MAP, 3, 1): [("Rot", (THREADS,)), ("Omen", (GOLD,))]}
+    field.cauldrons, field.guards_pots = 1, True
+    for x, y in ((3, 3), (4.5, 3)):
+        field.monsters.append(Monster(there(field, MAP, x, y), life=0.8, moves=False))
+    clear(field, "清图，别打首领")
+    assert [name for name, _ in field.own] == ["Rot"] and field.killed == 2
+
+
 def test_with_all_fates_the_boss_is_next(field: Battle, monkeypatch) -> None:
     """There is a lot of the map left then, but nobody walks through all of that, or goes after a monster that is
     not in the way."""
@@ -356,3 +365,19 @@ def test_a_card_that_was_taken_is_not_read_again(monkeypatch) -> None:
     ] * 2
     asked.unsure.add("Rot")
     assert asyncio.run(asked.read([one]))[0].rewards == (THREADS,)
+
+
+def test_a_window_that_opens_late_is_no_conversation() -> None:
+    word = SimpleNamespace(text="Fates", centre=(500, 60))
+    work = lair.Lair.__new__(lair.Lair)
+    work.p = SimpleNamespace(
+        view=SimpleNamespace(size=(1000, 600), words=[word]), note=lambda text: None
+    )
+
+    async def take() -> str:
+        return "Rot"
+
+    work.fates, work.chosen = SimpleNamespace(take=take), []
+    work.time, work.valued_at, work.counted_at = lambda: 5.0, 0.0, 3.0
+    assert asyncio.run(work.hush())
+    assert work.chosen == ["Rot"] and work.valued_at == 5.0

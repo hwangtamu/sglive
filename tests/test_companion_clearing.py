@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,7 @@ from tests.battle import (
     Monster,
     Prisoner,
 )  # noqa: E402
-from tests.hideout import eyes, plugged_in  # noqa: E402
+from tests.hideout import HEIGHT, WIDTH, eyes, plugged_in  # noqa: E402
 from tests.test_companion_play import Played, request  # noqa: E402
 from tests.wilds import CELL, Land  # noqa: E402
 
@@ -436,6 +437,114 @@ def test_nobody_leaves_before_the_essences_are_there(field: Battle, words) -> No
     field.let_out, looter = let_out, Dropped(field, away, 2)
     clear(field, words, looter)
     assert not looter.lying and left == [2, 0] and field.killed == 2
+
+
+def test_a_monster_out_of_sight_is_looked_for(field: Battle, monkeypatch) -> None:
+    """Nothing of it can be seen from where it was."""
+    held(field, 3, 1, "Wailing Essence of Fear")
+    first = field.land.spots["S"]
+    away = first[0] + 5.5 * CELL, first[1] + 3 * CELL
+
+    def let_out(one: Prisoner) -> None:
+        field.prisoners.remove(one)
+        field.monsters.append(Monster(away, life=0.8, moves=False))
+
+    field.let_out, looter = let_out, Dropped(field, away, 1)
+    clear(field, "清图", looter)
+    assert not looter.lying
+
+
+def test_the_picture_of_an_orb_can_be_hidden_for_a_moment(
+    field: Battle, monkeypatch
+) -> None:
+    held(field, 3, 1, "Shrieking Essence of Misery")
+    field.vaal_orbs, looks, glows = 1, [], clearing.Clearing.glows
+    monkeypatch.setattr(
+        clearing.Clearing,
+        "glows",
+        staticmethod(
+            lambda image, at: (looks.append(at), len(looks) > 1 and glows(image, at))[1]
+        ),
+    )
+    clear(field, "清图")
+    assert field.vaal_orbs_used == 1 and len(looks) == 2
+
+
+def test_something_in_the_way_does_not_end_a_retreat(
+    field: Battle, monkeypatch
+) -> None:
+    """The small map does not show it, and the character cannot slide along it."""
+    for x in (7.4, 7.8):
+        at(field, x, 3.2, life=2.5, bite=0.45, moves=False)
+    free, post, went = field.land.free, [], []
+
+    def hurt(x: float, y: float) -> bool:
+        if not post and field.lowest < 0.5:
+            post.append((*field.place, field.clock()))
+        if post:
+            left, middle, since = post[0]
+            if not went and math.dist(field.place, (left, middle)) > 0.6 * wander.UNIT:
+                went.append(field.clock() - since)
+            off, down = math.hypot(x - left, y - middle), y - middle
+            # It is only open below.
+            if 8 < off < 14 and down < 0.7 * off:
+                return False
+        return free(x, y)
+
+    monkeypatch.setattr(field.land, "free", hurt)
+    clear(field)
+    assert went and went[0] < 3
+
+
+def test_a_death_is_noticed_while_it_gets_away(field: Battle, monkeypatch) -> None:
+    for x in (7.4, 7.8):
+        at(field, x, 3.2, life=9, bite=0.6, moves=False)
+    shown, died = field.shown, []
+
+    def dead() -> dict[str, tuple[float, float]]:
+        if field.lowest > 0.45:
+            return shown()
+        died.append(field.clock())
+        field.pace, field.shield = 0.0, 0.05
+        return {"RESURRECT AT CHECKPOINT": (WIDTH / 2, HEIGHT / 2)}
+
+    monkeypatch.setattr(field, "shown", dead)
+    assert "角色死了" in clear(field).said
+    # It does not try to walk for long.
+    assert field.clock() - died[0] < 6
+
+
+def bare(monkeypatch) -> clearing.Clearing:
+    """Only what these tests need of it."""
+    monkeypatch.setattr(clearing, "clock", lambda: 100.0)
+    work = clearing.Clearing.__new__(clearing.Clearing)
+    work.p = SimpleNamespace(note=lambda text: None)
+    work.no_room, work.tried, work.prize, work.low = [], {}, None, 0
+    return work
+
+
+def test_what_there_is_no_room_for_is_not_tried_again(monkeypatch) -> None:
+    work, label = bare(monkeypatch), SimpleNamespace(at=(0.5, 0.5))
+    divine = Drop(label, "currency", "Divine Orb")
+    chaos = Drop(label, "currency", "Chaos Orb")
+    map_ = Drop(label, "map", "Map (Tier 7)")
+    one = loot.STAYED.format(what=loot.called("currency", "Divine Orb"))
+    work.find_no_room([divine, map_], one)
+    assert work.worth_a_try(divine) and not work.no_room
+    both = "、".join(loot.called(drop.kind, drop.name) for drop in (divine, map_))
+    work.find_no_room([divine, map_], loot.STAYED.format(what=both))
+    assert len(work.no_room) == 2
+    assert not work.worth_a_try(divine) and not work.worth_a_try(map_)
+    assert work.worth_a_try(chaos)
+
+
+@pytest.mark.parametrize("many, low", [(0, 0), (2, 0), (5, 1)])
+def test_who_has_many_essences_is_dangerous(monkeypatch, many: int, low: int) -> None:
+    work = bare(monkeypatch)
+    work.best = bars.Own(1.0, 1.0)
+    work.prize = clearing.Prize((0, 0), many, 90.0, (0, 0), 90.0)
+    work.feel(bars.Own(1.0, 0.6))
+    assert work.low == low
 
 
 def test_how_many_essences_were_picked_up() -> None:

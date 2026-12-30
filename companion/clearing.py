@@ -15,7 +15,7 @@ import asyncio
 import math
 import re
 from collections.abc import AsyncIterator, Coroutine, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 
@@ -35,13 +35,14 @@ from companion.chart import (
 )
 from companion.essences import Essence
 from companion.journal import MAP
-from companion.lair import PAUSE, Lair
+from companion.lair import NEAR, PAUSE, Lair
 from companion.play import Stopped
 from companion.trade import Hands, Trouble
 from companion.wander import (
     HIGHEST,
     LONGEST,
     LOWEST,
+    SMALL,
     TICK,
     Explored,
     Wanderer,
@@ -64,6 +65,9 @@ class Prize:
     # How many were picked up, and how many looks at the ground have found nothing.
     picked: int = 0
     empty: int = 0
+    # Whether the monster is looked for, and where nobody has to look any more.
+    searching: bool = False
+    looked: list[Place] = field(default_factory=list)
 
 
 class Skills(NamedTuple):
@@ -126,6 +130,19 @@ ITS_GROUND, AT_PRIZE, EMPTY_LOOKS, PRIZE_LASTS = 1.5, 0.4, 3, 75.0
 # But these looks can be quick, and the monster can be out of sight for a moment. So it waits this long at least after
 # it has seen the last monster there, and longer if nothing at all was picked up.
 PATIENT, MORE_PATIENT = 3.0, 6.0
+# If nothing at all was there, the monster lives somewhere out of sight. So far away in each direction it is looked
+# for, in UNITs. The same goes for those that guard a cauldron.
+# These four windows show all around it. So close to the middle of each is enough.
+AROUND_IT, ENOUGH = (0.85, 0.5), 0.35
+# With so many essences a monster is dangerous. The character gets away earlier from that one, more often, and for
+# longer.
+DANGEROUS, WEAK_THEN, RETREATS_THEN, MOST_THEN = 4, 0.7, 14.0, 6
+# So often the picture of a Vaal Orb is looked for.
+ORB_LOOKS = 3
+# When so many different things cannot be picked up, there is no room for them.
+NO_ROOM = 2
+# After the last monster in the room of the boss nothing more is to be found there after so long.
+BOSS_DEAD = 6.0
 # How often the same thing is tried there.
 PRIZE_TRIES = 4
 A_FEW = re.compile(r"(\d+) 个([^、。]+)")
@@ -253,6 +270,8 @@ async def clear(
     minutes = max(1, round((clock() - begin) / 60))
     left = await work.remaining()
     done = ALL_WALKED if every else ALL_OF_VALUE
+    if work.no_room:
+        left = f"背包满了，留在地上的有：{'、'.join(work.no_room)}。{left}"
     return f"{done}，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
 
 
@@ -327,6 +346,9 @@ class Clearing(Lair):
         self.search: asyncio.Task[list[loot.Drop]] | None = None
         self.searched = 0.0
         self.tried: dict[str, tuple[int, float]] = {}
+        # What there was no room for.
+        self.no_room: list[str] = []
+        self.entered = 0.0
         # Until when the character stays where it is because more can lie there, and where something was left, and when.
         self.stays_until = 0.0
         self.left: tuple[Place, float] | None = None
@@ -434,7 +456,13 @@ class Clearing(Lair):
         if own is None:
             return
         self.best = bars.Own(*map(max, self.best, own))
-        self.low = self.low + 1 if self.health(own) < WEAK else 0
+        least = WEAK_THEN if self.in_danger() else WEAK
+        self.low = self.low + 1 if self.health(own) < least else 0
+
+    def in_danger(self) -> bool:
+        """Whether a monster that had many essences is still around."""
+        prize = self.prize
+        return prize is not None and prize.many >= DANGEROUS and not prize.picked
 
     def health(self, own: bars.Own) -> float:
         """What is left of the life or of the shield, whichever has lost more, compared with the most there was."""
@@ -563,6 +591,7 @@ class Clearing(Lair):
         now = clock()
         if those := self.wanted():
             chases = self.every or self.inside or self.only_shrines or self.prize
+            chases = chases or self.guarded
             if chases and self.away(those[0]) >= REACH and now > self.no_chase:
                 self.far_prey = now, self.stands_at(those[0])
 
@@ -583,6 +612,12 @@ class Clearing(Lair):
             self.chasing = None
         if self.prize:
             return self.to_left(ways) or self.to_prize(ways)
+        if guarded := self.guarded:
+            # Those that guard it are somewhere around it.
+            goal = self.to_left(ways)
+            goal = goal or self.look_around(ways, guarded.at, guarded.seen)
+            if goal := goal or ways.to(guarded.at, NEAR):
+                return goal
         if not self.every:
             return self.to_value(ways)
         # What a shrine gives helps against the monsters that essences hold. The boss is the last one.
@@ -637,6 +672,7 @@ class Clearing(Lair):
                 continue
             if math.dist(at, prize.was) < ITS_GROUND * UNIT:
                 prize.at, prize.seen, prize.empty = at, now, 0
+                prize.searching = False
                 break
         if now - prize.since > PRIZE_LASTS:
             self.end_prize()
@@ -644,6 +680,11 @@ class Clearing(Lair):
     def to_prize(self, ways: Ways) -> Goal | None:
         """The way to where that monster was at last."""
         prize = self.prize
+        if prize.searching:
+            if goal := self.look_around(ways, prize.was, prize.looked):
+                return goal
+            self.end_prize()
+            return None
         goal = ways.to(prize.at, AT_PRIZE / 2)
         if goal is None and prize.at != prize.was:
             prize.at = prize.was
@@ -652,9 +693,29 @@ class Clearing(Lair):
             self.end_prize()
         return goal
 
+    def look_around(
+        self, ways: Ways, middle: Place, looked: list[Place]
+    ) -> Goal | None:
+        """The way to the next place around this one from where something could be seen that is out of sight there."""
+        across, down = AROUND_IT[0] * UNIT, AROUND_IT[1] * UNIT
+        for x, y in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+            at = middle[0] + x * across, middle[1] + y * down
+            if at in looked:
+                continue
+            if math.dist(at, self.chart.at) > ENOUGH * UNIT:
+                goal = ways.to(at, ENOUGH)
+                # Closer than that it does not get.
+                if goal and goal.distance > BESIDE * UNIT:
+                    return goal
+            looked.append(at)
+        return None
+
+    def sees_far(self) -> bool:
+        return self.far_prey is not None
+
     def at_prize(self) -> bool:
         """Whether the character is where the essences have to be, and nobody has to be killed for them any more."""
-        if not self.prize or self.far_prey:
+        if not self.prize or self.far_prey or self.prize.searching:
             return False
         return math.dist(self.prize.at, self.chart.at) < AT_PRIZE * UNIT
 
@@ -672,6 +733,10 @@ class Clearing(Lair):
             if not prize.picked and math.dist(prize.at, prize.was) > AT_PRIZE * UNIT:
                 # The monster there was another one.
                 prize.at, prize.empty = prize.was, 0
+                return
+            if not prize.picked:
+                self.p.note("精华怪的东西还没见到，在附近找一圈")
+                prize.searching, self.planned = True, 0.0
                 return
             self.end_prize()
 
@@ -713,7 +778,14 @@ class Clearing(Lair):
     def time(self) -> float:
         return clock()
 
+    def get_going(self) -> Place:
+        dead = self.last_prey > self.entered and clock() - self.last_prey > BOSS_DEAD
+        if self.inside and not self.every and dead:
+            raise Explored(ALL_OF_VALUE)
+        return super().get_going()
+
     def boss_comes(self) -> None:
+        self.entered = clock()
         self.last_change, self.tough_until = clock(), clock() + TOUGH_FOR
         self.ignored.clear()
 
@@ -1118,8 +1190,16 @@ class Clearing(Lair):
         """Uses a Vaal Orb on the monster. If the player has one, there is a picture of it below what the game says
         about the monster, and a click on that is enough."""
         p = self.p
-        image, at = await self.picture(), self.orb
-        if image is None or not self.glows(image, at):
+        for looks in range(ORB_LOOKS):
+            # What flies through the picture can hide it, and what the game says moves with the character.
+            if looks and await self.find_held(sign) is None:
+                return
+            image, at = await self.picture(), self.orb
+            if image is None or self.glows(image, at):
+                break
+        else:
+            image = None
+        if image is None:
             p.note("名牌下面没有瓦尔宝珠的图标，这只先不瓦")
             self.missed += 1
             return
@@ -1228,25 +1308,41 @@ class Clearing(Lair):
         p, now = self.p, clock()
         self.halt()
         self.fled = [when for when in self.fled if now - when < LATELY] + [now]
-        if len(self.fled) > MOST_RETREATS:
+        danger = self.in_danger()
+        if len(self.fled) > (MOST_THEN if danger else MOST_RETREATS):
             raise Stopped(TOO_HARD)
         p.companion.show("护盾不到一半，先退开……")
         self.shown = ""
         p.note("护盾低，退开")
-        here, until = self.chart.at, now + RETREATS
+        # This is what the jump is for.
+        self.dashed = 0.0
+        here, until = self.chart.at, now + (RETREATS_THEN if danger else RETREATS)
         far = (
             at for at in reversed(self.chart.trail) if math.dist(at, here) > BACK * UNIT
         )
         back = next(far, self.chart.trail[0])
-        self.ways = self.chart.ways()
-        self.goal = self.ways.to(back, BESIDE)
-        self.way = self.ways.way(self.goal.cell) if self.goal else [back]
+        self.head_for(back)
         while clock() < until:
             self.check_area()
+            if self.stands():
+                # Something is in the way, or the character is dead.
+                way, here = self.going, self.chart.at
+                self.halt()
+                self.moments.clear()
+                await self.read_now()
+                self.learn(self.p.view, here)
+                self.chart.block(way, SMALL * 2, here)
+                back = self.farthest() or back
+                self.head_for(back)
+                self.dashed = 0.0
             if self.goal and math.dist(self.chart.at, back) > BESIDE * UNIT:
                 # Nothing else is chosen in the meantime.
                 self.planned = clock()
                 await self.steer()
+            elif self.wanted() and (other := self.farthest()):
+                # They have come after the character.
+                back = other
+                self.head_for(back)
             elif self.down:
                 self.halt()
             await asyncio.sleep(TICK)
@@ -1259,6 +1355,25 @@ class Clearing(Lair):
         self.planned = 0.0
         if self.low:
             raise Stopped(IN_TROUBLE)
+
+    def head_for(self, place: Place) -> None:
+        self.ways = self.chart.ways()
+        self.goal = self.ways.to(place, BESIDE)
+        self.way = self.ways.way(self.goal.cell) if self.goal else [place]
+
+    def farthest(self) -> Place | None:
+        """Where the character was before, not too far from here, and as far as possible from all monsters."""
+        here, those = self.chart.at, [self.stands_at(bar) for bar in self.wanted()]
+        if not those:
+            return None
+        ways = self.chart.ways()
+        found = [
+            (min(math.dist(at, one) for one in those), at)
+            for at in list(self.chart.trail)[::10]
+            if BESIDE * UNIT < math.dist(at, here) < 2 * BACK * UNIT
+            and ways.to(at, BESIDE)
+        ]
+        return max(found, default=(0.0, None))[1]
 
     # ---- What lies on the ground
 
@@ -1294,15 +1409,17 @@ class Clearing(Lair):
         said = await self.alongside(looter.clear(looter.taste or loot.Taste()))
         self.p.note(f"拾取：{said}")
         now = clock()
+        just = getattr(looter, "just", {})
         if said == MONSTERS_COME:
+            if self.prize:
+                self.took(sum(n for (_, name), n in just.items() if "Essence" in name))
             # That says nothing about the things. The farthest of them is where the rest is, too.
             self.left = self.lies_at(drops[-1]), now
         else:
             self.left = None
             picked = said.startswith(loot.PICKED.split("{")[0])
             if picked and self.prize:
-                self.prize.picked += essences_in(said.partition("。")[0])
-                self.prize.empty = 0
+                self.took(essences_in(said.partition("。")[0]))
             failed = said.partition("。")[2] if picked else said
             for drop in drops:
                 # What could be picked up can lie there again. Of the rest nobody knows why it stays.
@@ -1311,13 +1428,42 @@ class Clearing(Lair):
                 else:
                     tries, _ = self.tried.get(drop.name, (0, 0.0))
                     self.tried[drop.name] = tries + 1, now
+            self.find_no_room(drops, failed)
             if picked:
                 self.stays_until = max(self.stays_until, now + LOOKS_AGAIN)
         self.shown, self.planned, self.searched = "", 0.0, now
         return True
 
+    def took(self, many: int) -> None:
+        """Takes in that so many essences of that monster were picked up. The rest lies around here."""
+        if many:
+            prize = self.prize
+            prize.picked, prize.empty = prize.picked + many, 0
+            if prize.searching:
+                prize.searching, prize.at, prize.seen = False, self.chart.at, clock()
+
+    def find_no_room(self, drops: list[loot.Drop], failed: str) -> None:
+        """Takes in what there is no room for. Nobody tries that again."""
+        names = {
+            drop.name: loot.called(drop.kind, drop.name).strip()
+            for drop in drops
+            if loot.called(drop.kind, drop.name) in failed
+        }
+        if loot.STAYED.format(what="") in failed and (
+            self.no_room or len(names) >= NO_ROOM
+        ):
+            if not self.no_room:
+                self.p.note("背包满了，捡不起来的不再试")
+            for name, called in names.items():
+                self.tried[name] = MOST_TRIES + PRIZE_TRIES, math.inf
+                if called not in self.no_room:
+                    self.no_room.append(called)
+
     def worth_a_try(self, drop: loot.Drop) -> bool:
         """Whether something was not tried too often lately. Another one with the same name can lie elsewhere."""
+        if self.no_room and drop.kind != loot.CURRENCY:
+            # Only that can still go to where there is some of it.
+            return False
         tries, last = self.tried.get(drop.name, (0, 0.0))
         most = PRIZE_TRIES if self.prize else MOST_TRIES
         return tries < most or clock() - last > LEFT_ALONE
@@ -1349,6 +1495,8 @@ class Clearing(Lair):
             self.prize.at = self.prize.was = self.chart.at
         else:
             self.prize = None
+        if self.prize:
+            self.prize.looked.clear()
         # These places mean nothing on another chart.
         self.left = self.held = self.shrine = self.far_prey = None
         self.too_low = None

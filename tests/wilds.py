@@ -191,7 +191,10 @@ class Wilds(Hideout):
             across, down = (a - b for a, b in zip(self.goal, self.place, strict=True))
             far = math.hypot(across, down)
             self.go(across, down, min(far, gone * self.pace))
-            if math.dist(self.place, self.goal) < NEAR:
+            # A wall has ended it.
+            if self.goal is None:
+                pass
+            elif math.dist(self.place, self.goal) < NEAR:
                 self.goal, arrival, self.arrival = None, self.arrival, None
                 if arrival:
                     self.soon(arrival)

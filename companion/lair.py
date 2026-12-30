@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from companion import places
@@ -33,6 +34,20 @@ COUNTS, LOOKS_ON, LOOKS_ON_FOR_POTS = 10.0, 25.0, 75.0
 ELSEWHERE = 6
 # When nobody has asked for the way for so long, something else was done meanwhile, like a fight.
 PAUSE = 3.0
+# Nothing is written over a cauldron before the monsters that guard it are dead. So often it is looked for that, for so
+# long at most, and for so long nobody goes to look for those that are not in sight.
+READS_AGAIN, GUARDS, AT_FIRST = 1.5, 30.0, 4.0
+
+
+@dataclass
+class Guarded:
+    """A cauldron that is still guarded."""
+
+    at: Place
+    since: float
+    read: float
+    # Where around it nobody has to look any more.
+    seen: list[Place] = field(default_factory=list)
 
 
 class Lair(Walk):
@@ -46,6 +61,7 @@ class Lair(Walk):
         self.pot: tuple[Place, float] | None = None
         self.pot_tries = 0
         self.chosen: list[str] = []
+        self.guarded: Guarded | None = None
         # Where the witch is, once that was read, how often that was tried, and what she has invoked.
         self.witch: Place | None = None
         self.witch_tries, self.witch_since = 0, 0.0
@@ -99,7 +115,7 @@ class Lair(Walk):
         super().begin_again(why)
         self.pots.clear()
         self.no_doors.clear()
-        self.pot, self.witch = None, None
+        self.pot, self.witch, self.guarded = None, None, None
 
     async def count_cards(self, image: Image.Image) -> None:
         """Reads now and then how many cards the player has, until that is one from each cauldron."""
@@ -169,7 +185,7 @@ class Lair(Walk):
         if why:
             self.p.note(f"{why}，先不管它")
         self.pots.append(sign.at)
-        self.pot, self.pot_tries = None, 0
+        self.pot, self.pot_tries, self.guarded = None, 0, None
 
     def to_door(self, ways: Ways) -> Goal | None:
         """The way to the room of the boss. Everything else in the map comes first."""
@@ -202,6 +218,14 @@ class Lair(Walk):
                 and math.dist(sign.at, self.pot[0]) < BESIDE * UNIT
             )
             if math.dist(sign.at, here) < (CLOSER if again else REACH) * UNIT:
+                if self.is_guarded(sign):
+                    guarded, now = self.guarded, self.time()
+                    if self.sees_far() or now - guarded.since > AT_FIRST:
+                        if now - guarded.read < READS_AGAIN:
+                            return False
+                    elif now - guarded.read < READS_AGAIN:
+                        self.halt()
+                        return True
                 await self.take_card(sign)
                 return True
         if self.boss and not self.inside:
@@ -210,6 +234,24 @@ class Lair(Walk):
                     await self.go_inside(sign)
                     return True
         return False
+
+    def is_guarded(self, sign: Sign) -> bool:
+        one = self.guarded
+        return one is not None and math.dist(one.at, sign.at) < BESIDE * UNIT
+
+    def sees_far(self) -> bool:
+        """Whether there is a monster to go to."""
+        return False
+
+    def still_guarded(self, sign: Sign) -> bool:
+        """Takes in that nothing is written over a cauldron. False if that takes too long."""
+        now = self.time()
+        if not self.is_guarded(sign):
+            self.p.note("坩埚上还没有字，先清掉守着它的怪")
+            self.guarded = Guarded(sign.at, now, now)
+            self.pot = sign.at, now
+        self.guarded.read = now
+        return now - self.guarded.since < GUARDS
 
     async def press_word(self, what: str) -> bool:
         """Clicks what is written over something here. False if that cannot be read."""
@@ -232,8 +274,15 @@ class Lair(Walk):
     async def take_card(self, sign: Sign) -> None:
         self.p.companion.show("选命运……")
         self.shown = ""
-        name = await self.press_word(POT) and await self.fates.take()
+        pressed = await self.press_word(POT)
         self.planned = 0.0
+        if not pressed and self.written(POT) is None and self.still_guarded(sign):
+            return
+        name = pressed and await self.fates.take()
+        self.planned = 0.0
+        if not name:
+            why = "点了坩埚，但没选到牌" if pressed else "坩埚上的字没读到，或者点不到"
+            self.p.note(why)
         if name:
             self.chosen.append(name)
             self.valued_at, self.counted_at = self.time(), 0.0
@@ -242,6 +291,20 @@ class Lair(Walk):
         self.pot_tries += 1
         if self.pot_tries > TRIES:
             self.leave_pot(sign, "没选成命运")
+
+    async def hush(self) -> bool:
+        """The window of a cauldron can open after nobody has waited for it any longer. That is no conversation."""
+        wide, high = self.p.view.size
+        for word in self.p.view.words:
+            x, y = word.centre[0] / wide, word.centre[1] / high
+            if letters(word.text) == "fates" and abs(x - 0.5) < 0.1 and y < 0.5:
+                self.p.note("命运的窗口现在才打开")
+                if name := await self.fates.take():
+                    self.chosen.append(name)
+                    self.valued_at, self.counted_at = self.time(), 0.0
+                self.planned = 0.0
+                return True
+        return await super().hush()
 
     async def call_witch(self) -> None:
         self.p.companion.show("召唤命运……")

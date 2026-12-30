@@ -85,6 +85,8 @@ class Battle(Wilds):
         self.own, self.placed, self.window = [], [], ""
         # How many cauldrons the game says there are in the map.
         self.cauldrons = 0
+        # Whether nothing is written over them while there are monsters around.
+        self.guards_pots = False
         self.pot, self.picked = None, None
         # Where the witch is in the room of the boss, who waits there, and what was invoked.
         self.witch: Place | None = None
@@ -237,6 +239,13 @@ class Battle(Wilds):
         signs = [("SELECT A FATE", at) for at in self.pots_here() if not self.window]
         if self.witch and self.invoked is None and self.land is self.lands.get("arena"):
             signs += [("INVOKE FATES", self.witch)] * (not self.window)
+        if self.guards_pots:
+            signs = [
+                (name, at)
+                for name, at in signs
+                if name != "SELECT A FATE"
+                or all(math.dist(one.at, at) > 1.2 * UNIT for one in self.monsters)
+            ]
         for name, at in signs:
             if self.off(at) < 0.8 * UNIT and self.clock() >= self.loaded:
                 way = ((a - b) / UNIT for a, b in zip(at, self.place, strict=True))

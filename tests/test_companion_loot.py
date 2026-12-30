@@ -446,7 +446,7 @@ def test_names_that_nobody_knows(wild) -> None:
         lies("WAILING ESSENCE OF DOUBT", DIM, -0.2, -0.1),
     )
     said = player.once("捡一下")
-    assert said == "捡起来的有：1 个知识卷轴、1 个疑惑之哀嚎精华、1 个Orb of Novelty。"
+    assert said == "捡起来的有：1 个疑惑之哀嚎精华、1 个知识卷轴、1 个Orb of Novelty。"
 
 
 def test_an_inventory_without_room(wild) -> None:
