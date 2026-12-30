@@ -78,7 +78,7 @@ def at(game: Battle, x: float, y: float, **more) -> None:
 
 
 def clear(
-    game: Battle, words: str = "打怪清图", looter: NoLoot | None = None
+    game: Battle, words: str = "把怪打光", looter: NoLoot | None = None
 ) -> Played:
     looter = looter or NoLoot()
     return request(
@@ -105,8 +105,75 @@ def test_a_map_is_cleared(field: Battle) -> None:
 
 
 @pytest.mark.parametrize("words", ["清图", "打怪，清图", "clear the map"])
-def test_other_words_for_it(field: Battle, words: str) -> None:
-    assert "能走到的地方都走过了" in clear(field, words).said
+def test_only_what_is_of_value(field: Battle, words: str) -> None:
+    """One monster is in the way."""
+    at(field, 2, 1, life=0.8)
+    held(field, 9, 3, "Wailing Essence of Fear")
+    played = clear(field, words)
+    assert not field.prisoners and "放出来 1 只精华怪" in played.said
+    assert field.killed == 2
+    assert clearing.ALL_OF_VALUE in played.said and clearing.FOR_VALUE in played.said
+
+
+@pytest.mark.parametrize(
+    "words, every",
+    [
+        ("清图", False),
+        ("打怪清图", False),
+        ("只打精华和坩埚", False),
+        ("clear the map", False),
+        ("清图 别打首领", False),
+        ("把怪打光", True),
+        ("把这张图清干净", True),
+        ("全清", True),
+        ("打光所有怪", True),
+        ("clear the whole map", True),
+        ("kill all monsters", True),
+    ],
+)
+def test_the_words_for_both(words: str, every: bool) -> None:
+    plain = wander.NOT_THE_BOSS.sub("", words)
+    assert wander.FIGHTS.fullmatch(plain)
+    assert bool(wander.ALL_OF_IT.search(plain)) == every
+
+
+@pytest.mark.parametrize("words", ["打开地图", "洗地图", "把精华放回仓库"])
+def test_that_is_something_else(words: str) -> None:
+    assert not wander.FIGHTS.fullmatch(words)
+
+
+@pytest.mark.parametrize("begins", [wander.SPEED, wander.FASTEST])
+def test_the_speed_is_measured_right(monkeypatch, begins: float) -> None:
+    """The character jumps every few seconds, and what was much too fast comes down again."""
+    now, at = [100.0], [0.0]
+    monkeypatch.setattr(wander, "clock", lambda: now[0])
+    monkeypatch.setattr(wander.chart, "square", lambda corner: None)
+    monkeypatch.setattr(wander.chart, "read", lambda square: None)
+    monkeypatch.setattr(wander.chart, "shown", lambda square, marks: True)
+    walk = wander.Walk.__new__(wander.Walk)
+    walk.known, walk.down, walk.free_since, walk.planned = None, True, 0.0, 1e9
+    walk.speed, walk.moments, walk.counted = begins, [], 0.0
+
+    class Known:
+        @property
+        def at(self) -> tuple[float, float]:
+            return at[0], 0.0
+
+        def add(self, marks, steps) -> bool:
+            at[0] += moved[0]
+            return True
+
+    walk.chart, moved, speeds = Known(), [0.0], []
+    for look in range(100):
+        now[0] += 0.3
+        moved[0] = wander.SPEED * wander.UNIT * 0.3
+        if look % 12 == 5:
+            walk.free_since = now[0]
+            moved[0] += 0.5 * wander.UNIT
+        walk.steps = walk.speed * wander.UNIT * 0.3, 0.0
+        walk.take(None)
+        speeds.append(walk.speed)
+    assert speeds[-1] < 1.2 * wander.SPEED and max(speeds) <= begins + 0.01
 
 
 def test_outside_of_a_map_nobody_fights(field: Battle) -> None:
@@ -200,7 +267,7 @@ def held(game: Battle, x: float, y: float, *names: str, **more) -> Prisoner:
 def test_a_monster_that_essences_hold_is_freed_and_killed(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Woe", "Wailing Essence of Contempt")
     field.vaal_orbs = 2
-    played = clear(field)
+    played = clear(field, "清图")
     assert not field.prisoners and not field.monsters and field.killed == 1
     assert "放出来 1 只精华怪" in played.said
     # These are not worth a Vaal Orb.
@@ -211,7 +278,7 @@ def test_a_monster_that_essences_hold_is_freed_and_killed(field: Battle) -> None
 def test_a_vaal_orb_is_used_on_purple_ones(field: Battle, becomes) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery", becomes=becomes)
     field.vaal_orbs = 2
-    played = clear(field)
+    played = clear(field, "清图")
     assert field.vaal_orbs_used == 1
     assert not field.prisoners and field.killed == 1
     assert "用了 1 颗瓦尔宝珠" in played.said
@@ -219,7 +286,7 @@ def test_a_vaal_orb_is_used_on_purple_ones(field: Battle, becomes) -> None:
 
 def test_without_a_vaal_orb_it_is_freed_as_it_is(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery")
-    played = clear(field)
+    played = clear(field, "清图")
     assert field.killed == 1 and "没有瓦尔宝珠的图标" in played.said
 
 
@@ -227,14 +294,14 @@ def test_essences_hold_it_until_its_sign_is_gone(field: Battle) -> None:
     held(field, 3, 1, "Wailing Essence of Fear")
     # That is one time at each place where the monster can be.
     field.unreadable = len(clearing.ON_HELD)
-    played = clear(field)
+    played = clear(field, "清图")
     assert not field.unreadable and not field.prisoners and field.killed == 1
     assert "放出来 1 只精华怪" in played.said
 
 
 def test_what_the_game_says_about_them_can_cover_the_small_map(field: Battle) -> None:
     field.then[25] = lambda: setattr(field, "covered", True)
-    assert "能走到的地方都走过了" in clear(field).said
+    assert clearing.ALL_OF_VALUE in clear(field, "清图").said
     assert not field.covered and not field.tabs_pressed
 
 
@@ -267,7 +334,7 @@ def test_the_monsters_around_it_come_first(field: Battle) -> None:
     field.let_out, out = lambda one: (left.append(len(field.monsters)), out(one)), (
         field.let_out
     )
-    clear(field)
+    clear(field, "清图")
     assert left == [0] and field.killed == 2
 
 
@@ -301,6 +368,32 @@ def test_the_monsters_around_it_come_first(field: Battle) -> None:
 def test_what_the_game_says_about_them(lines, found, worth) -> None:
     assert essences.told(lines) == found
     assert essences.worth_a_vaal_orb(essences.told(lines) or []) == worth
+
+
+def test_two_readings_have_more_than_one() -> None:
+    first = essences.told(["ESSENCE OF ANGER", "MONSTER IS IMPRISONED"])
+    second = essences.told(
+        ["SCREAMING ESSENCE OF ANGER", "SHRIEKING ESSENCE OF MISERY", "IS IMPRISONED"]
+    )
+    both = essences.together(first, second)
+    assert both == [("Screaming", "Anger"), ("Shrieking", "Misery")]
+    assert essences.worth_a_vaal_orb(both) and not essences.worth_a_vaal_orb(first)
+
+
+def test_a_purple_one_that_was_missed_at_first(field: Battle, monkeypatch) -> None:
+    """The first reading lacks a line, the larger picture has it."""
+    held(field, 3, 1, "Shrieking Essence of Misery", "Wailing Essence of Fear")
+    field.vaal_orbs = 1
+    above = clearing.Clearing.said_above
+    monkeypatch.setattr(
+        clearing.Clearing,
+        "said_above",
+        staticmethod(
+            lambda image, at: [w for w in above(image, at) if "MISERY" not in w.text]
+        ),
+    )
+    clear(field, "清图")
+    assert field.vaal_orbs_used == 1 and field.killed == 1
 
 
 # ---- The link

@@ -1,5 +1,6 @@
 """The room of the boss, and the cards that make the boss stronger."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -9,9 +10,12 @@ pytest.importorskip("cv2")
 from companion import clearing, fates, lair, wander  # noqa: E402
 from companion.fates import Card, Reward, best, pick, said, value  # noqa: E402
 from companion.ocr import Word  # noqa: E402
+from PIL import Image  # noqa: E402
 from tests.battle import Battle, Monster  # noqa: E402
 from tests.hideout import eyes, plugged_in  # noqa: E402
-from tests.test_companion_clearing import MAP, clear  # noqa: E402
+from tests.test_companion_clearing import MAP, NoLoot  # noqa: E402
+from tests.test_companion_clearing import clear as clear_with  # noqa: E402
+from tests.test_companion_play import Played  # noqa: E402
 from tests.wilds import CELL, Land  # noqa: E402
 
 FIELD = """
@@ -48,6 +52,10 @@ def field(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Battle:
     return game
 
 
+def clear(game: Battle, words: str = "清图") -> Played:
+    return clear_with(game, words, NoLoot())
+
+
 def there(game: Battle, area: str, x: float, y: float):
     first = game.lands[area].spots["S"]
     return first[0] + x * CELL, first[1] + y * CELL
@@ -55,7 +63,7 @@ def there(game: Battle, area: str, x: float, y: float):
 
 def test_the_boss_comes_last(field: Battle) -> None:
     field.monsters.append(Monster(there(field, MAP, 3, 1), life=0.8))
-    played = clear(field)
+    played = clear(field, "把怪打光")
     assert field.land is field.lands["arena"] and field.killed == 2
     assert "进过首领房" in played.said and not played.asked
 
@@ -101,6 +109,65 @@ def test_no_fates_if_the_player_wants_none(field: Battle) -> None:
     field.pots = {there(field, MAP, 3, 1): [("Rot", (GOLD,))]}
     clear(field, "清图，不选命运，别打首领")
     assert field.pots and not field.own and field.land is field.lands[MAP]
+
+
+def test_with_all_fates_the_boss_is_next(field: Battle, monkeypatch) -> None:
+    """There is a lot of the map left then, but nobody walks through all of that, or goes after a monster that is
+    not in the way."""
+    plan = """
+    S......
+    .......
+     ..B...
+     .......................
+     .......................
+    """
+    lines = "\n".join(line[4:] for line in plan.split("\n"))
+    land = Land("Strand", lines, B=("ARENA", "arena"))
+    field.land = field.lands[MAP] = land
+    field.place = land.spots["S"]
+    land.uncover(field.place)
+    field.pots = {there(field, MAP, 3, 1): [("Rot", (THREADS,)), ("Omen", (GOLD,))]}
+    field.cauldrons = 1
+    field.monsters.append(Monster(there(field, MAP, 7.5, 3), moves=False))
+    farthest, go = [0.0], field.go
+    first = land.spots["S"][0]
+
+    def went(*step) -> None:
+        go(*step)
+        if field.land is land:
+            farthest[0] = max(farthest[0], (field.place[0] - first) / CELL)
+
+    monkeypatch.setattr(field, "go", went)
+    clear(field)
+    assert field.land is field.lands["arena"] and field.killed == 1
+    assert [name for name, _ in field.own] == ["Rot"] and farthest[0] < 12
+
+
+@pytest.mark.parametrize(
+    "count, since, enough",
+    [
+        ((3, 3), 0, True),
+        ((2, 3), lair.LOOKS_ON + 1, False),
+        ((2, 3), lair.LOOKS_ON_FOR_POTS + 1, True),
+        (None, 1, False),
+        (None, lair.LOOKS_ON + 1, True),
+    ],
+)
+def test_how_long_it_is_looked_for_more(count, since: float, enough: bool) -> None:
+    work = lair.Lair.__new__(lair.Lair)
+    work.fates, work.count_of, work.valued_at = True, count, 100.0
+    work.time, work.all_pots = lambda: 100.0 + since, list
+    assert work.enough() == enough
+    work.all_pots = lambda: [1]
+    assert not work.enough()
+
+
+@pytest.mark.parametrize(
+    "text, count", [("2/3", (2, 3)), ("4/4", (4, 4)), ("5/4", None), ("x", None)]
+)
+def test_how_many_fates_the_player_has(monkeypatch, text: str, count) -> None:
+    monkeypatch.setattr(fates.ocr, "read", lambda image: [Word(text, 0, 0, 1, 1)])
+    assert fates.held(Image.new("RGB", (2560, 1440))) == count
 
 
 def test_a_fight_is_no_time_on_the_way() -> None:
@@ -180,6 +247,23 @@ def test_what_the_game_says_about_an_icon(lines, reward) -> None:
     assert said(lines) == reward
 
 
+def test_other_text_beside_the_box_is_no_reward() -> None:
+    """The chat goes on behind the window, and the button is below the box."""
+    words = [
+        Word("Empowered Monster has massively", 500, 0, 700, 10),
+        Word("someone: this is bliss", 20, 5, 300, 15),
+        Word("increased Item Rarity", 520, 12, 680, 22),
+        Word("CONFIRM", 560, 30, 640, 40),
+    ]
+    lines = fates.in_line(words, 1440)
+    assert lines == ["Empowered Monster has massively", "increased Item Rarity"]
+
+
+def test_rare_equipment_is_worth_next_to_nothing() -> None:
+    assert Reward("Rare Boots").worth < GOLD.worth < THREADS.worth
+    assert Reward("Rare Boots").worth < Reward("massively increased Item Rarity").worth
+
+
 def test_what_the_boss_will_do_is_no_reward() -> None:
     lines = [
         "Empowered Monster will have 40% increased Maximum Life",
@@ -219,3 +303,51 @@ def test_the_names_of_the_cards_are_told_from_the_rest() -> None:
 
 def test_what_is_written_there() -> None:
     assert lair.ARENA == "arena" and fates.POT == "selectafate"
+
+
+class Asked(fates.Fates):
+    """The game says something about an icon only when it is asked for the so-manieth time."""
+
+    def __init__(self, monkeypatch, silent: int) -> None:
+        self.notes, self.moves, self.silent = [], [], silent
+        view = SimpleNamespace(image=None)
+        super().__init__(
+            SimpleNamespace(
+                desktop=SimpleNamespace(view=lambda process: view),
+                process=1,
+                in_front=lambda: None,
+                on_screen=lambda at: at,
+                note=self.notes.append,
+            )
+        )
+        monkeypatch.setattr(
+            fates.control, "move_pointer", lambda *at: self.moves.append(at)
+        )
+        monkeypatch.setattr(fates, "SAYS_IN", 0)
+        monkeypatch.setattr(fates, "icons", lambda image, card: [(0.4, 0.4)])
+
+    def lines(self, image, card=None, at=(0.5, 0.5)) -> list[str]:
+        asked = sum(move == (0.4, 0.4) for move in self.moves)
+        return ["Empowered Monster will drop Threads"] if asked > self.silent else []
+
+
+@pytest.mark.parametrize("silent, brings", [(0, 1), (2, 1), (9, 0)])
+def test_an_icon_is_asked_again(monkeypatch, silent: int, brings: int) -> None:
+    asked = Asked(monkeypatch, silent)
+    (read,) = asyncio.run(asked.read([Card("Rot", (0.5, 0.3))]))
+    assert read.rewards == (THREADS,) * brings and bool(asked.notes) != bool(brings)
+    # Nothing that the game has said before covers the icons when they are looked for.
+    assert asked.moves[0] == fates.ASIDE
+
+
+def test_a_card_that_was_taken_is_not_read_again(monkeypatch) -> None:
+    asked = Asked(monkeypatch, 0)
+    asked.taken = [Card("Rot", (0.5, 0.3), (GOLD,))]
+    one, other = Card("Rot", (0.4, 0.6)), Card("Rot", (0.5, 0.6))
+    assert asyncio.run(asked.read([one]))[0].rewards == (GOLD,)
+    # With two of the same name nobody knows which is which.
+    assert [card.rewards for card in asyncio.run(asked.read([one, other]))] == [
+        (THREADS,)
+    ] * 2
+    asked.unsure.add("Rot")
+    assert asyncio.run(asked.read([one]))[0].rewards == (THREADS,)

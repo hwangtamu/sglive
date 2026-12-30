@@ -70,8 +70,10 @@ RESTS = 1.5
 # How fast the character is until that was measured, in a second, and what cannot be true. It is measured whenever the
 # character should have come so many pixels of the small map. What stands in the way only makes it slower, so a higher
 # speed counts for more than a lower one.
-SPEED, SLOWEST, FASTEST = 0.8, 0.3, 4.0
+SPEED, SLOWEST, FASTEST = 0.8, 0.3, 2.0
 MEASURED, FASTER, SLOWER = 4, 0.3, 0.06
+# After the button went up, or after a jump, the character moves in a way of its own for so long, and that says nothing.
+OWN_WAY = 1.0
 # So near to its sign the character has arrived. If its name can be read, it can be clicked from farther away. And from
 # so far away it is worth a try to read the name.
 BESIDE, READABLE, NOTICED = 0.45, 0.75, 0.95
@@ -182,7 +184,11 @@ FIGHTS = re.compile(
     rf"{POLITE}(?: ?(?:打|杀|清|刷|击杀|攻击|消灭)(?:掉|完|光|一?下)*(?:所有|全部|这些|附近的?)*"
     r"(?:小?怪物?|图|地图|boss|首领))+"
     r"(?:去|吧|呗|了|一下|完)*[。.!！]?|"
-    r"(?:please )?(?:clear|farm)(?: (?:the|this|my))? map[.!]?|kill (?:the )?monsters[.!]?",
+    rf"{POLITE} ?(?:把|将)?(?:这张|整张|所有|全部|的)*(?:小?怪物?|图|地图)(?:都|全部?)*(?:打|杀|清|刷)(?:光|完|干净|掉)+(?:吧|了)?[。.!！]?|"
+    rf"{POLITE} ?全清(?:这张)?(?:地?图)?(?:吧|了)?[。.!！]?|"
+    rf"{POLITE} ?只?(?:打|刷|清|做)(?:一下)?(?:高价值|值钱|精华|怪|坩埚|命运|首领|boss|目标|和|跟|、|与|的| )+(?:吧|就行)?[。.!！]?|"
+    r"(?:please )?(?:fully )?(?:clear|farm)(?: (?:the|this|my))?(?: whole)? map[.!]?|"
+    r"kill (?:(?:all|every) )?(?:the )?monsters?[.!]?",
     re.IGNORECASE,
 )
 SHRINES = re.compile(
@@ -208,6 +214,11 @@ NO_FATES = re.compile(
     re.IGNORECASE,
 )
 LEFT_OUT = SPARED, NOT_THE_BOSS, NO_FATES
+# Every monster, and not only what is worth the way: "把怪打光", "清光地图", "全清".
+ALL_OF_IT = re.compile(
+    r"光|干净|所有|全部|全清|每[一只个]|\b(?:all|every|whole|full(?:y)?)\b",
+    re.IGNORECASE,
+)
 # Where the character stands in the window.
 CHARACTER = 0.5, 0.5
 TOWN_NAMES = {
@@ -298,6 +309,8 @@ class Walk:
         # How fast it is, and how far it should have come since the last look, in pixels of the small map. That is
         # counted up to a moment.
         self.speed, self.steps, self.counted = SPEED, (0.0, 0.0), 0.0
+        # When the character has moved without the button at last.
+        self.free_since = 0.0
         # When the last way was chosen.
         self.planned = 0.0
         # Whether the button is held, and where the pointer was put, on the screen and in the window.
@@ -423,7 +436,10 @@ class Walk:
         before, should = self.chart.at, math.hypot(*self.steps)
         if self.chart.add(marks, self.steps):
             share = math.dist(before, self.chart.at) / max(should, 1)
-            if should > MEASURED and 0.5 < share < 3:
+            # Something in the way makes it slower for a while. But what is far too high has to come down again.
+            least = 0.15 if self.speed > 1.5 * SPEED else 0.5
+            walks = self.down and clock() - self.free_since > OWN_WAY
+            if walks and should > MEASURED and least < share < 3:
                 speed = self.speed * (
                     1 + (FASTER if share > 1 else SLOWER) * (share - 1)
                 )
@@ -880,6 +896,7 @@ class Walk:
 
     def halt(self) -> None:
         """Lets go of the button, and of the key for the names."""
+        self.free_since = clock()
         if self.down:
             self.down = False
             control.let_go(*self.spot)
@@ -1079,7 +1096,9 @@ class Wanderer(Navigator):
     async def answer(self, words: str) -> str | None:
         # "清图，别用宝珠" keeps the Vaal Orbs.
         plain, spared = re.sub(r"[\s,，]+", " ", words.strip()), set()
-        while found := next(filter(None, (one.search(plain) for one in LEFT_OUT)), None):
+        while found := next(
+            filter(None, (one.search(plain) for one in LEFT_OUT)), None
+        ):
             spared.add(found.re)
             plain = plain[: found.start()]
         if FIGHTS.fullmatch(plain):
@@ -1087,7 +1106,8 @@ class Wanderer(Navigator):
             from companion import clearing
 
             orbs, boss, fates = (one not in spared for one in LEFT_OUT)
-            return await clearing.clear(self, orbs, boss, fates)
+            every = ALL_OF_IT.search(plain) is not None
+            return await clearing.clear(self, orbs, boss, fates, every)
         if SHRINES.fullmatch(plain):
             from companion import clearing
 

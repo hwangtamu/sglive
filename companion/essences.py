@@ -47,6 +47,15 @@ def told(lines: Iterable[str]) -> list[Essence] | None:
     return found
 
 
+def together(*readings: Sequence[Essence]) -> list[Essence]:
+    """All essences of the same monster that any of these readings has. No monster has two of the same kind."""
+    found: dict[str, Essence] = {}
+    for one in (one for reading in readings for one in reading):
+        if one.mood not in found or not found[one.mood].tier:
+            found[one.mood] = one
+    return list(found.values())
+
+
 def is_last(line: str) -> bool:
     """Whether this is the last line of what the game says about such a monster."""
     return HELD.search(re.sub("[^a-z]", "", line.lower())) is not None

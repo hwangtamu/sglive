@@ -35,12 +35,17 @@ HALF_CARD, OFF, ICONS = 0.0599, 0.012, 0.281
 ICON, DISC, BRIGHT = 0.0236, 0.009, 105
 # So much of the disc of an icon is light at least.
 FILLED = 0.12
+# How many cards the player has, out of how many cauldrons in this map, is written above a picture of cards beside the
+# skills: so far from the right edge of the window, and between these heights. It is not there before the first card.
+COUNTER, COUNTER_HIGH, LARGER = (0.639, 0.5), (0.8333, 0.9167), 4
 # The places in the window for invoking.
 PLACES, PLACES_UP = (-0.36, 0.0, 0.36), -0.245
 MOST = 3
 # Where nothing says anything about itself, and how long the game takes to say something and to open a window.
 ASIDE = 0.23, 0.5
 SAYS_IN, OPENS_IN, TRIES = 0.25, 3.0, 2
+# How often the game is asked what an icon stands for.
+ASKS = 3
 
 COUNT = re.compile(r"^(\d)\s*/\s*(\d)$")
 NUMBERS = {"two": 2, "three": 3, "four": 4, "2": 2, "3": 3, "4": 4}
@@ -55,15 +60,18 @@ WORTH = (
     (r"valuable currency|currency.*valuable", 12),
     (r"exceptional", 10),
     (r"threads?\b", 7),
+    (r"quantity", 7),
+    (r"item rarity", 5),
     (r"currency", 7),
     (r"stacked deck|divination", 5),
     (r"gems?\b", 3),
     (r"maps?\b", 2.5),
     (r"unique", 2),
+    (r"\brare\b", 0.7),
     (r"gold", 1),
 )
 # What nobody has thought of is a surprise, and more than so many of something is better.
-SURPRISE, MANY = 4, 1.6
+SURPRISE, MANY = 2.5, 1.6
 # How much half a set is worth while there are cauldrons left, for each part of it that is there.
 HOPE = 0.5
 
@@ -166,7 +174,8 @@ def shown(words: Sequence[Word], size: tuple[int, int]) -> Shown:
             steps = round(aside / HALF_CARD)
             down = (word.centre[1] - y) / height
             if (
-                least < down < most
+                letters(word.text) not in (POT, WITCH)
+                and least < down < most
                 and abs(steps) <= 5
                 and abs(aside - steps * HALF_CARD) < OFF
                 and re.fullmatch(r"[A-Za-z][A-Za-z' -]+", word.text)
@@ -209,6 +218,21 @@ def icons(image: Image.Image, card: Card) -> list[Point]:
     return [((x + one * ICON * height) / width, y / height) for one in steps]
 
 
+def held(image: Image.Image) -> tuple[int, int] | None:
+    """How many cards the player has, and out of how many. None if that is not written there."""
+    width, height = image.size
+    left, right = (round(width - at * height) for at in COUNTER)
+    top, bottom = (round(at * height) for at in COUNTER_HIGH)
+    part = image.crop((left, top, right, bottom)).convert("RGB")
+    size = part.width * LARGER, part.height * LARGER
+    for word in ocr.read(part.resize(size, Image.Resampling.BICUBIC)):
+        if found := COUNT.match(word.text.strip()):
+            many, all_ = int(found[1]), int(found[2])
+            if many <= all_:
+                return many, all_
+    return None
+
+
 def said(lines: Sequence[str], begins: re.Pattern = SAYS) -> Reward | None:
     """What the game says about an icon: "Empowered Monster will drop an additional Exceptional Gem", and below that "To
     claim this reward, invoke three copies of it"."""
@@ -222,8 +246,21 @@ def said(lines: Sequence[str], begins: re.Pattern = SAYS) -> Reward | None:
     return Reward(_plain(lines[first]))
 
 
+def in_line(words: Sequence[Word], height: int) -> list[str]:
+    """What the game says about an icon has all its lines in the middle of one box. The chat goes on beside that, and
+    the button is below."""
+    first = next((word for word in words if SAYS.search(word.text)), None)
+    return [
+        word.text
+        for word in words
+        if letters(word.text) != BUTTON
+        and (not first or abs(word.centre[0] - first.centre[0]) < 0.03 * height)
+    ]
+
+
 def _plain(what: str) -> str:
-    what = re.sub(r"^.*?\bwill\s+(?:drop\s+)?", "", what.strip(), flags=re.IGNORECASE)
+    start = r"^.*?\b(?:will\s+(?:drop\s+)?|has\s+(?=massively|increased))"
+    what = re.sub(start, "", what.strip(), flags=re.IGNORECASE)
     return re.sub(r"^(?:an?\s+)?additional\s+", "", what, flags=re.IGNORECASE).strip()
 
 
@@ -235,6 +272,10 @@ class Fates:
 
     def __init__(self, player: Player) -> None:
         self.p = player
+        # The cards that were taken and what they bring, so that nobody has to read that again. And the names of those
+        # of which not everything could be read.
+        self.taken: list[Card] = []
+        self.unsure: set[str] = set()
 
     async def look(self) -> Shown:
         """What is open. The pointer goes away first, because what the game says about a card covers the names."""
@@ -256,23 +297,53 @@ class Fates:
     async def read(self, cards: Sequence[Card]) -> list[Card]:
         """The same cards with what they bring."""
         p, found = self.p, []
+        if not cards:
+            return found
+        # What the game says about the last icon would cover others.
+        await self.aside()
         view = await asyncio.to_thread(p.desktop.view, p.process)
         for card in cards:
-            brings = []
-            for at in icons(view.image, card):
-                p.in_front()
-                control.move_pointer(*p.on_screen(at))
-                await asyncio.sleep(SAYS_IN)
-                now = await asyncio.to_thread(p.desktop.view, p.process)
-                reward = said(await asyncio.to_thread(self.lines, now.image, card, at))
-                if reward is None:
-                    # There may be no room for it below the icon.
-                    lines = await asyncio.to_thread(self.lines, now.image)
-                    reward = said(lines, DROPS)
-                if reward:
-                    brings.append(reward)
+            if known := self.known(card, cards):
+                found.append(card._replace(rewards=known))
+                continue
+            there = icons(view.image, card)
+            brings = [reward for at in there if (reward := await self.ask(card, at))]
+            if not there or len(brings) < len(there):
+                p.note(f"{card.name}：{len(there)} 个奖励图标，读出 {len(brings)} 个")
+                self.unsure.add(card.name)
             found.append(card._replace(rewards=tuple(brings)))
         return found
+
+    def known(self, card: Card, cards: Sequence[Card]) -> tuple[Reward, ...]:
+        """What one of the player's cards brings, if it was read before and no other one has its name."""
+        same = [one for one in self.taken if one.name == card.name]
+        alone = sum(one.name == card.name for one in cards) == 1
+        alone = alone and card.name not in self.unsure
+        return same[0].rewards if alone and len(same) == 1 else ()
+
+    async def aside(self) -> None:
+        self.p.in_front()
+        control.move_pointer(*self.p.on_screen(ASIDE))
+        await asyncio.sleep(SAYS_IN)
+
+    async def ask(self, card: Card, at: Point) -> Reward | None:
+        """What an icon stands for. The game can take a while to say so, and then it is asked again."""
+        p = self.p
+        for tries in range(ASKS):
+            if tries:
+                await self.aside()
+            p.in_front()
+            control.move_pointer(*p.on_screen(at))
+            await asyncio.sleep(SAYS_IN * (1 + tries))
+            now = await asyncio.to_thread(p.desktop.view, p.process)
+            lines = await asyncio.to_thread(self.lines, now.image, card, at)
+            if reward := said(lines):
+                return reward
+            # There may be no room for it below the icon.
+            lines = await asyncio.to_thread(self.lines, now.image)
+            if reward := said(lines, DROPS):
+                return reward
+        return None
 
     @staticmethod
     def lines(
@@ -290,7 +361,7 @@ class Fates:
                 min(height, (at[1] + 0.13) * height),
             )
         words = ocr.read(image.crop(tuple(map(round, box))))
-        return [word.text for word in sorted(words, key=lambda word: word.top)]
+        return in_line(sorted(words, key=lambda word: word.top), height)
 
     async def press(self, at: Point) -> None:
         self.p.in_front()
@@ -317,7 +388,10 @@ class Fates:
             await self.close()
             return ""
         own = await self.read(now.own)
+        # A card that is offered can have the name of one of the player's and bring something else.
+        taken, self.taken = self.taken, []
         offered = await self.read(now.offered)
+        self.taken = taken
         for card in offered:
             self.p.note(f"命运：{told(card)}")
         card = pick(offered, own, now.left)
@@ -325,6 +399,7 @@ class Fates:
             await self.press(card.at[:1] + (card.at[1] + ICONS / 2,))
             if await self.confirm(now):
                 self.p.note(f"选了命运：{told(card)}")
+                self.taken.append(card)
                 return card.name
         await self.close()
         return ""
@@ -355,6 +430,7 @@ class Fates:
         at = card.at[0], card.at[1] + ICONS / 2
         await self.press(at)
         if len((await self.look()).own) < before:
+            p.note(f"{card.name}：点一下就放上去了")
             return True
         # It may have to be drawn there.
         width, height = p.view.size
@@ -362,7 +438,10 @@ class Fates:
         p.in_front()
         await control.drag_to(*p.on_screen(at), *p.on_screen(to))
         await asyncio.sleep(control.SETTLE_SECONDS)
-        return len((await self.look()).own) < before
+        if len((await self.look()).own) < before:
+            p.note(f"{card.name}：拖过去放上的")
+            return True
+        return False
 
 
 def told(card: Card) -> str:

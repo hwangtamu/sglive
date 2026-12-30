@@ -20,10 +20,21 @@ from typing import NamedTuple
 
 from companion import bars, control, essences, loot, ocr, places, scene
 from companion.bars import Bar
-from companion.chart import ESSENCE, MIDDLE, SHRINE, UNIT, Goal, Place, Sign, Ways
+from companion.chart import (
+    ESSENCE,
+    EXIT,
+    FATE,
+    MIDDLE,
+    SHRINE,
+    UNIT,
+    Goal,
+    Place,
+    Sign,
+    Ways,
+)
 from companion.essences import Essence
 from companion.journal import MAP
-from companion.lair import Lair
+from companion.lair import PAUSE, Lair
 from companion.play import Stopped
 from companion.trade import Hands, Trouble
 from companion.wander import (
@@ -56,6 +67,11 @@ SIGN_EVERY, UNLINKED = 0.5, 2
 # How long it takes until the sign is there, how long until the next try, after how many tries it is given up, and after
 # how long without anybody to link to. So long the character waits for the mercenary at the beginning.
 LINKS, LINK_AGAIN, MOST_LINKS, ALONE, ARRIVES = 1.2, 1.0, 8, 8.0, 3.0
+
+# On the way to something of value only monsters that are so close are hit. They are in the way, or about to be. Where
+# the character has to stay for a while it hits all that it can reach, and it counts as there from so far away. A shrine
+# is worth no longer way than this. The last two are in UNITs.
+IN_THE_WAY, AT_WORK, SHRINE_DETOUR = 0.28, 1.0, 1.5
 
 # All of these are in heights of the window. The bar of the character is here. So close a monster is hit, so far away
 # somebody can be linked to, and so high the bar is above the ground.
@@ -116,6 +132,8 @@ ON_HELD = (
     (0, 0.05),
 )
 SAID_ASIDE = 0.45
+# The second time only so much beside and above that place is read, so many times as large.
+AGAIN_ASIDE, AGAIN_ABOVE, AGAIN = 0.3, 0.45, 1.5
 # The pale blue of those monsters, as hue, saturation and value, and how far around a place it is looked for.
 PALE, PALE_HALF = ((112, 70, 105), (125, 165, 255)), 0.02
 # The third click sets it free, but a click can miss. How long the game takes for one, and how long the fight with it
@@ -139,12 +157,16 @@ NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
 SET_OUT = (
-    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货、地图和暗金，激活神龛，精华怪也放出来打。{more}"
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货、地图和暗金，激活神龛，精华怪也放出来打。{more}{every}"
     "先别动鼠标，轻按一下键我就停。"
 )
 USES_VAAL_ORBS = "碰到带紫精华的，名牌下面有瓦尔宝珠（Vaal Orb）的图标就点一下。"
 TAKES_FATES = "碰到命运坩埚就选奖励最好的一张，到首领旁边召唤。"
 FIGHTS_BOSS = "最后进首领房。"
+FOR_VALUE = "只追值钱的，普通的怪挡路才打；要全部清光就说“把怪打光”。"
+EVERYTHING = "能走到的地方都走一遍，怪都打掉。"
+# What the player is told at the end.
+ALL_WALKED, ALL_OF_VALUE = "能走到的地方都走过了", "找到的值钱目标都处理过了"
 NOT_HERE = "先进到地图里再说“清图”，我只在异界地图里打。"
 
 
@@ -172,7 +194,11 @@ async def shrines(guide: Wanderer) -> str:
 
 
 async def clear(
-    guide: Wanderer, vaal_orbs: bool = True, boss: bool = True, fates: bool = True
+    guide: Wanderer,
+    vaal_orbs: bool = True,
+    boss: bool = True,
+    fates: bool = True,
+    every: bool = False,
 ) -> str:
     """Clears the map that the character is in. Gives what the player is told then."""
     p = guide.p
@@ -184,10 +210,13 @@ async def clear(
     await guide.clear()
     p.companion.begin_trade(
         SET_OUT.format(
-            more=USES_VAAL_ORBS * vaal_orbs + TAKES_FATES * fates + FIGHTS_BOSS * boss
+            more=USES_VAAL_ORBS * vaal_orbs + TAKES_FATES * fates + FIGHTS_BOSS * boss,
+            every=EVERYTHING if every else FOR_VALUE,
         )
     )
-    begin, work = clock(), Clearing(guide, vaal_orbs=vaal_orbs, boss=boss, fates=fates)
+    begin, work = clock(), Clearing(
+        guide, vaal_orbs=vaal_orbs, boss=boss, fates=fates, every=every
+    )
     try:
         await work.go()
     except Explored:
@@ -195,7 +224,8 @@ async def clear(
     p.changed = True
     minutes = max(1, round((clock() - begin) / 60))
     left = await work.remaining()
-    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
+    done = ALL_WALKED if every else ALL_OF_VALUE
+    return f"{done}，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
 
 
 def over(sign: Sign) -> Place:
@@ -216,12 +246,17 @@ class Clearing(Lair):
         only_shrines: bool = False,
         boss: bool = True,
         fates: bool = True,
+        every: bool = True,
     ) -> None:
         # No sign on the small map ends this walk.
         super().__init__(
             guide, (), boss=boss and not only_shrines, fates=fates and not only_shrines
         )
         self.skills = skills
+        # Whether every monster is wanted, or only what is of value.
+        self.every = every
+        # When it was asked last for the way to a shrine and to a monster that essences hold.
+        self.asked: dict[str, float] = {}
         # When there is nowhere left to go to, the map is done. Nobody has to look for an exit everywhere once more.
         self.again = True
         self.hands = Hands(self.p.desktop, self.p.process)
@@ -342,6 +377,7 @@ class Clearing(Lair):
         self.seen = await asyncio.to_thread(bars.read, image)
         self.feel(self.seen.own)
         self.note_far()
+        await self.count_cards(image)
         if clock() - self.sign_at > SIGN_EVERY:
             self.sign_at = clock()
             self.linked = await asyncio.to_thread(self.signed, image)
@@ -417,10 +453,25 @@ class Clearing(Lair):
 
     def prey(self) -> Bar | None:
         """The monster that is hit next, if one is close enough."""
+        reach = REACH if self.stays_here() else IN_THE_WAY
         for bar in self.wanted():
-            if self.away(bar) < REACH and HIGHEST / 2 < bar.body[1] < LOWEST:
+            if self.away(bar) < reach and HIGHEST / 2 < bar.body[1] < LOWEST:
                 return bar
         return None
+
+    def stays_here(self) -> bool:
+        """Whether the character fights with all monsters around it, and does not only pass them."""
+        if self.every or self.inside or self.only_shrines:
+            return True
+        now, own = clock(), self.seen.own
+        if now < self.tough_until or self.left:
+            return True
+        if own and self.health(own) < STRONG:
+            return True
+        things = [*self.all_pots(), *self.all_held(), *self.near_shrines()]
+        return any(
+            math.dist(sign.at, self.chart.at) < AT_WORK * UNIT for sign in things
+        )
 
     async def strike(self, prey: Bar) -> None:
         """Holds the right button on a monster. The character goes to it and hits it for as long as that is so."""
@@ -468,7 +519,8 @@ class Clearing(Lair):
         """Notes where the nearest monster is that is too far away to be hit."""
         now = clock()
         if those := self.wanted():
-            if self.away(those[0]) >= REACH and now > self.no_chase:
+            chases = self.every or self.inside or self.only_shrines
+            if chases and self.away(those[0]) >= REACH and now > self.no_chase:
                 self.far_prey = now, self.stands_at(those[0])
 
     def choose(self, ways: Ways) -> Goal | None:
@@ -486,6 +538,8 @@ class Clearing(Lair):
             self.far_prey = None
         else:
             self.chasing = None
+        if not self.every:
+            return self.to_value(ways)
         # What a shrine gives helps against the monsters that essences hold. The boss is the last one.
         return (
             self.to_left(ways)
@@ -495,6 +549,64 @@ class Clearing(Lair):
             or super().choose(ways)
             or self.to_door(ways)
         )
+
+    def to_value(self, ways: Ways) -> Goal | None:
+        """The way to what is worth it: things on the ground, the nearest of the cauldrons, of the monsters that
+        essences hold and of the shrines close by, and then the boss. Only for those the character goes where nobody has
+        been.
+        """
+        if goal := self.to_left(ways):
+            return goal
+        if self.witch and self.invoked is None and (goal := self.to_lair(ways)):
+            return goal
+        found = []
+        for signs, reach, way_there in (
+            (self.all_pots(), BESIDE_HELD, self.to_lair),
+            (self.all_held(), BESIDE_HELD, self.to_held),
+            (self.near_shrines(), BESIDE_SHRINE, self.to_shrine),
+        ):
+            goals = filter(None, (ways.to(sign.at, reach) for sign in signs))
+            if goal := min(goals, key=lambda goal: goal.distance, default=None):
+                if way_there != self.to_shrine or goal.distance < SHRINE_DETOUR * UNIT:
+                    found.append((goal.distance, len(found), way_there))
+        for _, _, way_there in sorted(found, key=lambda one: one[:2]):
+            if goal := way_there(ways):
+                self.valued_at = clock()
+                return goal
+        door = self.to_door(ways)
+        if door and self.enough():
+            return door
+        return super().choose(ways) or door
+
+    def near_shrines(self) -> list[Sign]:
+        return [
+            sign
+            for sign in self.all_shrines()
+            if math.dist(sign.at, self.chart.at) < SHRINE_DETOUR * UNIT
+        ]
+
+    def hints(self) -> list[tuple[int, Sign]]:
+        """Of what is of value and cannot be reached yet, the sign tells where to look for a way."""
+        if self.every or self.only_shrines or self.inside:
+            return super().hints()
+        signs = [*self.all_pots(), *self.all_held()]
+        for kind, done in ((FATE, self.pots), (ESSENCE, self.done_with)):
+            if kind == ESSENCE or self.fates:
+                signs += [
+                    hint
+                    for hint in self.chart.hinted(kind)
+                    if all(math.dist(hint.at, at) > BESIDE * UNIT for at in done)
+                ]
+        if not signs and self.boss and self.enough():
+            signs = [*self.doors(), *self.chart.hinted(EXIT)]
+        return [(3, sign) for sign in signs]
+
+    def pause(self, what: str) -> float:
+        """For how long nobody has asked for this way, if that was because of something else, like a fight. That does
+        not count as time on the way."""
+        now = clock()
+        gone, self.asked[what] = now - self.asked.get(what, now), now
+        return gone if gone > PAUSE else 0.0
 
     def time(self) -> float:
         return clock()
@@ -519,7 +631,9 @@ class Clearing(Lair):
 
     def to_shrine(self, ways: Ways) -> Goal | None:
         """The way to the nearest of them, if there is one."""
-        now = clock()
+        now, pause = clock(), self.pause(SHRINE)
+        if self.shrine:
+            self.shrine = self.shrine[0], self.shrine[1] + pause
         for sign in self.all_shrines():
             goal = ways.to(sign.at, BESIDE_SHRINE)
             if goal is None:
@@ -635,7 +749,9 @@ class Clearing(Lair):
 
     def to_held(self, ways: Ways) -> Goal | None:
         """The way to the nearest of them, if there is one."""
-        now = clock()
+        now, pause = clock(), self.pause(ESSENCE)
+        if self.held:
+            self.held = self.held[0], self.held[1] + pause
         for sign in self.all_held():
             low = self.is_too_low(sign)
             goal = ways.to(sign.at, LEVEL / 2) if low else None
@@ -690,6 +806,9 @@ class Clearing(Lair):
             await self.look_after(sign)
             return
         at, names = found
+        if not essences.worth_a_vaal_orb(names):
+            # A line that was missed can be the one that matters.
+            names = essences.together(names, await self.read_again(at))
         p.note(
             "精华怪：" + ("、".join(one.spoken for one in names) or "没读出是什么精华")
         )
@@ -717,6 +836,21 @@ class Clearing(Lair):
             self.leave_alone(sign, "点了好几下，精华怪还没出来")
             return
         await self.look_after(sign)
+
+    async def read_again(self, at: scene.Point) -> list[Essence]:
+        """Reads the essences of the monster below the pointer once more, in a new picture and larger."""
+        if (image := await self.picture()) is None:
+            return []
+        width, height = image.size
+        x, y, aside = at[0] * width, at[1] * height, AGAIN_ASIDE * height
+        box = max(0, x - aside), max(0, y - AGAIN_ABOVE * height)
+        part = image.crop(
+            tuple(map(round, (*box, min(width, x + aside), y + 0.06 * height)))
+        )
+        size = round(part.width * AGAIN), round(part.height * AGAIN)
+        part = part.resize(size, Image.Resampling.BICUBIC)
+        words = await asyncio.to_thread(ocr.read, part)
+        return essences.told([word.text for word in words]) or []
 
     async def look_after(self, sign: Sign) -> None:
         """The monster is not found any more, or others came. Only its sign on the small map tells whether it is free.
@@ -973,7 +1107,7 @@ class Clearing(Lair):
         across, down = places.ground(self.pointed, width / height, above=0)
         company = any(self.away(bar) < COMPANY for bar in self.seen.allies)
         if math.hypot(across, down) > FREE_AHEAD and (company or self.low > 1):
-            self.dashed = now
+            self.dashed = self.free_since = now
             await control.press_key(self.skills.dash)
 
     def check(self, state: str) -> None:

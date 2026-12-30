@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import asyncio
 import math
+from typing import TYPE_CHECKING
 
 from companion import places
 from companion.chart import EXIT, FATE, UNIT, Goal, Place, Sign, Ways
-from companion.fates import POT, WITCH, Fates, shown
+from companion.fates import POT, WITCH, Fates, held, shown
 from companion.ocr import Word, letters
 from companion.play import Action, View
 from companion.wander import BESIDE, LABEL_DELAY, LOWEST, OFTEN, READABLE, TICK, Walk
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 # What is written on the door to the room of a boss. That is a part of the same area, so the log says nothing about it.
 ARENA = "arena"
@@ -22,6 +26,9 @@ NEAR, REACH, WAY, TRIES = 0.25, 0.5, 45.0, 2
 CLOSER = 0.32
 # How long it takes at most until the character is behind the door after a click on it.
 THROUGH = 8.0
+# How often it is looked how many cards the player has. Once the door to the boss is known, it is looked for more of
+# value for so many seconds after the last thing of value, and for so many if there are still cauldrons for sure.
+COUNTS, LOOKS_ON, LOOKS_ON_FOR_POTS = 10.0, 25.0, 75.0
 # How wrong the small map has to be for so many looks, if the door leads elsewhere.
 ELSEWHERE = 6
 # When nobody has asked for the way for so long, something else was done meanwhile, like a fight.
@@ -44,6 +51,10 @@ class Lair(Walk):
         self.witch_tries, self.witch_since = 0, 0.0
         self.asked_at = self.time()
         self.invoked: list[str] | None = None
+        # How many cards the player has, out of how many, when that was read, and when something of value was seen last.
+        self.count_of: tuple[int, int] | None = None
+        self.counted_at = 0.0
+        self.valued_at: float | None = None
         # Whether the character is in the room of the boss, and the doors that are not one to it.
         self.inside, self.no_doors = False, []
 
@@ -89,6 +100,30 @@ class Lair(Walk):
         self.pots.clear()
         self.no_doors.clear()
         self.pot, self.witch = None, None
+
+    async def count_cards(self, image: Image.Image) -> None:
+        """Reads now and then how many cards the player has, until that is one from each cauldron."""
+        count = self.count_of
+        if count and count[0] >= count[1]:
+            return
+        if self.fates and self.time() - self.counted_at > COUNTS:
+            self.counted_at = self.time()
+            count = await asyncio.to_thread(held, image)
+            if count and count != self.count_of:
+                self.count_of = count
+                self.p.note(f"命运：已有 {count[0]} 张，这张图共 {count[1]} 口坩埚")
+
+    def enough(self) -> bool:
+        """Whether it is time to go to the boss once the door is known: there is no cauldron left, or it has taken too
+        long to find anything else of value."""
+        if self.all_pots():
+            return False
+        count = self.count_of
+        if not self.fates or count and count[0] >= count[1]:
+            return True
+        now = self.time()
+        self.valued_at = self.valued_at or now
+        return now - self.valued_at > (LOOKS_ON_FOR_POTS if count else LOOKS_ON)
 
     # ---- The way there
 
@@ -201,6 +236,7 @@ class Lair(Walk):
         self.planned = 0.0
         if name:
             self.chosen.append(name)
+            self.valued_at, self.counted_at = self.time(), 0.0
             self.leave_pot(sign)
             return
         self.pot_tries += 1

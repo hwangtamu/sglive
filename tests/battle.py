@@ -83,6 +83,8 @@ class Battle(Wilds):
         # invoked, which window is open, for which cauldron, and which card was clicked in it.
         self.pots: dict[Place, list[tuple[str, tuple[fates.Reward, ...]]]] = {}
         self.own, self.placed, self.window = [], [], ""
+        # How many cauldrons the game says there are in the map.
+        self.cauldrons = 0
         self.pot, self.picked = None, None
         # Where the witch is in the room of the boss, who waits there, and what was invoked.
         self.witch: Place | None = None
@@ -352,6 +354,16 @@ class Battle(Wilds):
         ]
 
     def read(self, image: Image.Image) -> list[Word]:
+        across, high = (
+            (b - a) * HEIGHT * fates.LARGER
+            for a, b in (fates.COUNTER[::-1], fates.COUNTER_HIGH)
+        )
+        if math.dist(image.size, (across, high)) < 3 * fates.LARGER:
+            # That is not there before the first card.
+            here = self.own and self.cauldrons
+            return (
+                [Word(f"{len(self.own)}/{self.cauldrons}", 0, 0, 1, 1)] if here else []
+            )
         if self.unreadable and any(one.clicks for one in self.prisoners):
             self.unreadable -= 1
             return []
