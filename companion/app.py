@@ -19,6 +19,7 @@ from companion import (
     arbitrage,
     atlas,
     chart,
+    combine,
     control,
     landmarks,
     looks,
@@ -146,6 +147,7 @@ class Companion:
         self.icons = Icons()
         self.stower = stow.Stower(self.trader, speaker.show, note, self.icons)
         self.looter = loot.Looter(self.trader, speaker.show, note, self.playing)
+        self.combiner = combine.Combiner(self.trader, speaker.show, note)
         self.mapper = maps.Mapper(
             self.trader, self.stower, speaker.show, note, journal.last_tier
         )
@@ -417,6 +419,10 @@ class Companion:
                 )
             if said is None:
                 said = await self.looter.answer(
+                    question.question, process, self.begin_trade
+                )
+            if said is None:
+                said = await self.combiner.answer(
                     question.question, process, self.begin_trade
                 )
             if said is None:
