@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 from companion import filters
-from companion.filters import CURRENCY, NONE, OTHER, UNIQUE, Reader, chosen, parse
+from companion.filters import CURRENCY, MAP, NONE, OTHER, UNIQUE, Reader, chosen, parse
 from tests.ground import (
     BEST,
     BLACK,
     BROWN,
     DIM,
     GOOD_MAP,
-    MAP,
+    LOW_MAP,
     FILTER,
     MONEY,
     ORANGE,
@@ -48,9 +48,9 @@ def test_each_look_says_what_it_is_for() -> None:
         (WHITE, ORANGE): [CURRENCY],
         SCRAP: [CURRENCY, OTHER],
         DIM: [CURRENCY],
-        # Maps, and what goes into the map device with them. Some armour looks like the latter.
-        GOOD_MAP: [CURRENCY],
-        MAP: [CURRENCY],
+        # Maps, and what goes into the map device with them. Some armour looks like the latter, and gold like low maps.
+        GOOD_MAP: [MAP],
+        LOW_MAP: [MAP, OTHER],
         THREAD: [CURRENCY, OTHER],
         ((255, 255, 119), DIM[1]): [OTHER],
         # The world shines through the ground of the last one.
@@ -88,7 +88,9 @@ def test_names_of_currency_are_collected() -> None:
         ('Class "Currency"', CURRENCY),
         ('Class "Stackable Currency" "Delve Stackable Socketable Currency"', CURRENCY),
         ('Class "Stackable Currency" "Map Fragments"', CURRENCY),
-        ('Class "Maps"', CURRENCY),
+        ('Class "Maps"', MAP),
+        ('Class == "Maps"', MAP),
+        ('Class "Maps" "Map Fragments"', CURRENCY),
         ('Class == "Vault Keys"', CURRENCY),
         ('Class "Stackable Currency" "Rings"', OTHER),
         ('Class != "Stackable Currency"', OTHER),

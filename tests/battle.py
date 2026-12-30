@@ -51,7 +51,7 @@ class Prisoner(SimpleNamespace):
 
     def __init__(self, at: Place, *names: str, **more) -> None:
         super().__init__(at=at, names=list(names), clicks=0, corrupted=False)
-        # What a remnant does: it adds these names, or it lets the monster out.
+        # What a Vaal Orb does: it adds these names, or it lets the monster out.
         self.becomes: list[str] | None = None
         self.life, self.bite = 1.0, 0.0
         self.__dict__.update(more)
@@ -77,8 +77,8 @@ class Battle(Wilds):
         self.misses = 0
         # Whether nothing hurts the monsters while there is a shrine.
         self.guarded = False
-        # Whether a remnant is on the pointer, and what has become of those that were used.
-        self.using, self.remnants_used = False, 0
+        # Whether a Vaal Orb is on the pointer, and what has become of those that were used.
+        self.using, self.vaal_orbs_used = False, 0
         # Whether something that the game says about what is below the pointer covers the small map, until the pointer
         # is somewhere else, and how often Tab was pressed.
         self.covered, self.tabs_pressed = False, 0
@@ -179,7 +179,7 @@ class Battle(Wilds):
             return
         if self.using:
             self.using, one.corrupted = False, True
-            self.remnants_used += 1
+            self.vaal_orbs_used += 1
             if one.becomes is None:
                 self.let_out(one)
             else:
@@ -200,7 +200,7 @@ class Battle(Wilds):
 
     def use(self, index: int | None) -> None:
         item = self.bag.get(index)
-        if item is None or item.name != "Remnant of Corruption":
+        if item is None or item.name != "Vaal Orb":
             super().use(index)
             return
         self.using = True

@@ -20,7 +20,7 @@ from tests.ground import (
     BROWN,
     DIM,
     GOOD_MAP,
-    MAP,
+    LOW_MAP,
     MONEY,
     NIGHT,
     PLAIN,
@@ -36,7 +36,7 @@ from tests.hideout import GAME, HEIGHT, WIDTH
 from test_companion_exchange import reader  # noqa: F401
 from test_companion_trade import Evening, quick  # noqa: F401
 
-BOTH = "通货和暗金装备"
+BOTH = "通货、地图和暗金装备"
 
 
 class Player:
@@ -103,10 +103,11 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("捡一下", ONCE, BOTH),
         ("拾取", ONCE, BOTH),
         ("把地上的东西捡起来", ONCE, BOTH),
-        ("帮我把地上的通货和暗金装备都捡了", ONCE, BOTH),
+        ("帮我把地上的通货和暗金装备都捡了", ONCE, "通货和暗金装备"),
         ("把地上的通货捡起来。", ONCE, "通货"),
         ("捡起地上的混沌石", ONCE, "混沌石"),
         ("捡暗金", ONCE, "暗金装备"),
+        ("捡地图", ONCE, "地图"),
         ("只捡混沌石和神圣石", ONCE, "混沌石和神圣石"),
         ("捡圣甲虫", ONCE, "圣甲虫"),
         ("所有的精华都捡起来，除了恐惧精华", ONCE, "精华（你说的精华除外）"),
@@ -115,7 +116,7 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("pick up the divine orbs", ONCE, "神圣石"),
         ("自动拾取", FOLLOW, BOTH),
         ("开始自动拾取", FOLLOW, BOTH),
-        ("自动拾取地面上的通货和暗金装备", FOLLOW, BOTH),
+        ("自动拾取地面上的通货和暗金装备", FOLLOW, "通货和暗金装备"),
         ("边打边捡", FOLLOW, BOTH),
         ("打开自动拾取，只捡通货", FOLLOW, "通货"),
         ("看到通货就捡起来", FOLLOW, "通货"),
@@ -128,11 +129,11 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("自动拾取，不要传送卷轴", FOLLOW, f"{BOTH}（传送卷轴除外）"),
         ("auto loot", FOLLOW, BOTH),
         ("start auto pickup", FOLLOW, BOTH),
-        ("keep picking up currency and uniques", FOLLOW, BOTH),
-        ("自动捡通货和地图", FOLLOW, "通货"),
-        ("只捡地图和丝线", ONCE, "地图和丝线"),
+        ("keep picking up currency and uniques", FOLLOW, "通货和暗金装备"),
+        ("自动捡通货和地图", FOLLOW, "通货和地图"),
+        ("只捡地图和丝线", ONCE, "丝线和地图"),
         ("自动捡地图和混沌石", FOLLOW, "混沌石和地图"),
-        ("pick up maps and threads", ONCE, "地图和丝线"),
+        ("pick up maps and threads", ONCE, "丝线和地图"),
     ],
 )
 def test_words_that_ask_to_pick_up(text: str, what: str, taste: str) -> None:
@@ -187,6 +188,24 @@ def test_everything_that_is_wanted_is_picked_up(wild) -> None:
     assert [name for name in game.done if name != "ground"] == game.taken
     assert player.begun == 1
     assert [thing.text for thing in game.lying] == ["BLOATED CORPSE", "FAUSTUS"]
+
+
+def test_maps_are_picked_up(wild) -> None:
+    player = wild(
+        lies("STRAND MAP", ((255, 255, 255), NIGHT), 0.3, 0.1),
+        lies("EXALTED ORB", MONEY, -0.3, 0.1),
+    )
+    assert player.once("捡一下") == "捡起来的有：1 个崇高石、1 张Strand Map 地图。"
+    assert set(player.game.done) == {"STRAND MAP", "EXALTED ORB"}
+
+
+def test_a_map_that_shares_its_colours_with_gold_is_picked_up(wild) -> None:
+    player = wild(
+        lies("STRAND MAP", ((255, 255, 255), NIGHT), 0.3, 0.1),
+        lies("500X GOLD", ((255, 255, 255), NIGHT), -0.3, 0.1),
+    )
+    assert player.once("捡一下") == "捡起来的有：1 张Strand Map 地图。"
+    assert [thing.text for thing in player.game.lying] == ["500X GOLD"]
 
 
 def test_the_character_goes_back_for_what_is_out_of_view(wild) -> None:
@@ -394,10 +413,10 @@ def test_maps_and_what_goes_with_them_are_currency_too(wild) -> None:
     player = wild(
         lies("MAP (TIER 7)", GOOD_MAP, 0.3, 0.1),
         # That is how the reader has seen it at times.
-        lies("MAP (ER 5)", MAP, 0.1, 0.2),
+        lies("MAP (ER 5)", LOW_MAP, 0.1, 0.2),
         lies("3X LEGION THREAD", THREAD, -0.1, 0.1),
         lies("VAAL REGALIA", THREAD, -0.2, -0.1),
-        lies("FATED CLAW (TIER 4)", MAP, 0.2, -0.2),
+        lies("FATED CLAW (TIER 4)", LOW_MAP, 0.2, -0.2),
     )
     said = player.once("捡一下")
     assert sorted(player.game.taken) == [
@@ -456,7 +475,7 @@ def test_nothing_is_clicked_while_the_inventory_is_open(wild) -> None:
     assert player.game.done == player.game.carried == []
     # With nothing to pick up, the window does not matter.
     player.game.lying.clear()
-    assert player.once("捡一下") == "地上没看到通货和暗金装备。"
+    assert player.once("捡一下") == "地上没看到通货、地图和暗金装备。"
 
 
 def test_a_character_on_its_way_arrives_first(wild) -> None:

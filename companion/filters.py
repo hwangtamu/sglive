@@ -26,7 +26,7 @@ CHOSEN = re.compile(
 )
 
 # What a rule can be about, as far as it matters here.
-UNIQUE, CURRENCY, OTHER = "unique", "currency", "other"
+UNIQUE, CURRENCY, MAP, OTHER = "unique", "currency", "map", "other"
 RARITIES = "Normal", "Magic", "Rare", "Unique"
 # "Stackable Currency", "Delve Stackable Socketable Currency", "Currency". For a player maps are currency too, and so is
 # what goes into the map device with them: "Maps", "Map Fragments" with all threads and scarabs, "Misc Map Items", and
@@ -200,6 +200,9 @@ def _about_money(lines: dict[str, tuple[str, ...]]) -> bool:
 def _kind(lines: dict[str, tuple[str, ...]], money: set[str]) -> str:
     if _rarities(lines) == {"Unique"}:
         return UNIQUE
+    classes = _values(lines, "Class")
+    if classes and all(name.casefold() == "maps" for name in classes):
+        return MAP
     bases = _values(lines, "BaseType")
     named = "Class" not in lines and bases and money.issuperset(bases)
     return CURRENCY if named or _about_money(lines) else OTHER

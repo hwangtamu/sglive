@@ -113,6 +113,11 @@ Show
 	SetTextColor 255 255 119 255
 	SetBackgroundColor 20 20 0 255
 
+Show # gold shares the colours of the maps, as in some filters
+	BaseType == "Gold"
+	SetTextColor 255 255 255 255
+	SetBackgroundColor 20 20 0 255
+
 Show
 	Class "Delve Stackable Socketable Currency"
 	SetTextColor 0 0 0 255
@@ -130,7 +135,11 @@ ORANGE, SAND, NIGHT, PLAIN = (
 BEST, UNIQUE, MONEY = (BROWN, WHITE), (WHITE, BROWN), (BLACK, ORANGE)
 SCRAP, DIM = (BLACK, SAND), (PLAIN, NIGHT)
 # Maps, and what goes into the map device with them. A good body armour looks like the latter.
-GOOD_MAP, MAP, THREAD = (BLACK, (235, 235, 235)), (WHITE, NIGHT), (WHITE, (180, 0, 255))
+GOOD_MAP, LOW_MAP, THREAD = (
+    (BLACK, (235, 235, 235)),
+    (WHITE, NIGHT),
+    (WHITE, (180, 0, 255)),
+)
 
 # How large the letters are, and how high a plate is, in heights of the window. The filter asks for 45.
 LETTERS, PLATE = 0.021, 0.0345

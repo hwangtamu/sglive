@@ -199,30 +199,30 @@ def held(game: Battle, x: float, y: float, *names: str, **more) -> Prisoner:
 
 def test_a_monster_that_essences_hold_is_freed_and_killed(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Woe", "Wailing Essence of Contempt")
-    field.bag = {3: Item("Remnant of Corruption", 2)}
+    field.bag = {3: Item("Vaal Orb", 2)}
     played = clear(field)
     assert not field.prisoners and not field.monsters and field.killed == 1
     assert "放出来 1 只精华怪" in played.said
-    # These are not worth a remnant.
-    assert field.bag[3].count == 2 and not field.remnants_used
+    # These are not worth a Vaal Orb.
+    assert field.bag[3].count == 2 and not field.vaal_orbs_used
     assert not field.bag_open and not played.asked
 
 
 @pytest.mark.parametrize("becomes", [None, ["Shrieking Essence of Hysteria"]])
-def test_a_remnant_is_used_on_purple_ones(field: Battle, becomes) -> None:
+def test_a_vaal_orb_is_used_on_purple_ones(field: Battle, becomes) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery", becomes=becomes)
-    field.bag = {1: Item("Chaos Orb", 4), 3: Item("Remnant of Corruption", 2)}
+    field.bag = {1: Item("Chaos Orb", 4), 3: Item("Vaal Orb", 2)}
     played = clear(field)
-    assert field.remnants_used == 1 and field.bag[3].count == 1
+    assert field.vaal_orbs_used == 1 and field.bag[3].count == 1
     assert not field.prisoners and field.killed == 1 and not field.bag_open
-    assert "用了 1 颗腐化宝珠" in played.said
+    assert "用了 1 颗瓦尔宝珠" in played.said
 
 
-def test_without_a_remnant_it_is_freed_as_it_is(field: Battle) -> None:
+def test_without_a_vaal_orb_it_is_freed_as_it_is(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery")
     field.bag = {1: Item("Chaos Orb", 4)}
     played = clear(field)
-    assert field.killed == 1 and "背包里没有腐化宝珠" in played.said
+    assert field.killed == 1 and "背包里没有瓦尔宝珠" in played.said
     assert not field.bag_open and field.bag[1].count == 4
 
 
@@ -241,11 +241,12 @@ def test_what_the_game_says_about_them_can_cover_the_small_map(field: Battle) ->
     assert not field.covered and not field.tabs_pressed
 
 
-def test_the_player_can_keep_the_remnants(field: Battle) -> None:
+@pytest.mark.parametrize("wish", ["清图，别用宝珠", "清图，别用瓦尔宝珠"])
+def test_the_player_can_keep_the_vaal_orbs(field: Battle, wish: str) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery")
-    field.bag = {3: Item("Remnant of Corruption", 2)}
-    played = clear(field, "清图，别用宝珠")
-    assert field.killed == 1 and not field.remnants_used
+    field.bag = {3: Item("Vaal Orb", 2)}
+    played = clear(field, wish)
+    assert field.killed == 1 and not field.vaal_orbs_used
     assert "就用一颗" not in played.said
 
 
@@ -289,7 +290,7 @@ def test_the_monsters_around_it_come_first(field: Battle) -> None:
 )
 def test_what_the_game_says_about_them(lines, found, worth) -> None:
     assert essences.told(lines) == found
-    assert essences.worth_a_remnant(essences.told(lines) or []) == worth
+    assert essences.worth_a_vaal_orb(essences.told(lines) or []) == worth
 
 
 # ---- The link
@@ -399,6 +400,22 @@ def test_what_cannot_be_picked_up_is_left_for_a_while(field: Battle) -> None:
     pile = Pile(99, loot.STAYED.format(what="狂怒之哀嚎精华"))
     clear(field, looter=pile)
     assert 2 <= pile.cleared <= 6
+
+
+def test_loot_interrupted_by_monsters_is_tried_again(field: Battle) -> None:
+    class Interrupted(NoLoot):
+        async def clear(self, taste) -> str:
+            self.cleared += 1
+            if self.cleared < 3:
+                return "有怪来了，先不捡"
+            self.drops = []
+            return loot.PICKED.format(what="1 个 Chaos Orb")
+
+    label = SimpleNamespace(at=(0.55, 0.5))
+    looter = Interrupted(Drop(label, "currency", "Chaos Orb"))
+    clear(field, looter=looter)
+    # Two interruptions do not use up the tries for this name.
+    assert looter.cleared == 3
 
 
 # ---- The bars

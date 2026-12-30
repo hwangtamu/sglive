@@ -356,6 +356,17 @@ def test_maps_come_out_of_the_stash(home) -> None:
     assert not game.used
 
 
+def test_taking_maps_rotates_through_the_page() -> None:
+    # A batch that does not fit in the inventory leaves the rest of the page behind, and putting the batch back fills
+    # the same cells again. The next batch therefore starts with the cells that were not taken from yet.
+    cells = [(at / 10, 0.0) for at in range(5)]
+    cell = (0.1, 0.1)
+    assert maps._rotated(cells, set(), cell) == cells
+    assert maps._rotated(cells, {cells[0], cells[1]}, cell) == cells[2:] + cells[:2]
+    # The grid is found afresh in every picture, so a cell can stand a little differently.
+    assert maps._rotated(cells, {(0.001, 0.002)}, cell) == cells[1:] + cells[:1]
+
+
 def test_there_are_fewer_maps_than_asked_for(home) -> None:
     player = home()
     game = player.game
@@ -857,6 +868,19 @@ def test_through_the_portal(home) -> None:
     game.area, game.portals = "Hideout", [("STRAND (COMPLETED)", (x, y + 60))]
     game.place = 0.0, 0.0
     assert player.says("进图") == "没看到 Strand 的传送门。"
+
+
+def test_through_a_portal_that_was_there_before(home) -> None:
+    """The program was started after the map was opened, or the player has opened another one."""
+    player = home()
+    game = player.game
+    x, y = game.things["MAP DEVICE"]
+    game.portals = [("DUNES (COMPLETED)", (x, y + 60)), ("STRAND", (x + 90, y + 60))]
+    assert player.says("进入传送门") == "进图了。"
+    assert game.area == "MapWorldsStrand"
+    game.area, game.place = "Hideout", (0.0, 0.0)
+    game.portals = [("DUNES", (x, y + 60))]
+    assert player.says("进图") == "进图了。" and game.area == "MapWorldsDunes"
 
 
 def test_the_atlas_is_opened(home) -> None:
