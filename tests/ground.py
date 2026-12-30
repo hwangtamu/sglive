@@ -92,6 +92,11 @@ Show
 	SetBackgroundColor 20 20 0 255
 
 Show
+	Class "Maps"
+	SetTextColor 255 255 255 255
+	SetBackgroundColor 20 20 0 255
+
+Show
 	Class "Delve Stackable Socketable Currency"
 	SetTextColor 0 0 0 255
 	SetBackgroundColor 249 150 25 120

@@ -303,6 +303,22 @@ def test_things_are_picked_up_on_the_way(field: Battle) -> None:
     assert looter.cleared == 1
 
 
+def test_loot_interrupted_by_monsters_is_tried_again(field: Battle) -> None:
+    class Interrupted(NoLoot):
+        async def clear(self, taste) -> str:
+            self.cleared += 1
+            if self.cleared < 3:
+                return "有怪来了，先不捡"
+            self.drops = []
+            return loot.PICKED.format(what="1 个 Chaos Orb")
+
+    label = SimpleNamespace(at=(0.55, 0.5))
+    looter = Interrupted(Drop(label, "currency", "Chaos Orb"))
+    clear(field, looter=looter)
+    # Two interruptions do not use up the tries for this name.
+    assert looter.cleared == 3
+
+
 # ---- The bars
 
 

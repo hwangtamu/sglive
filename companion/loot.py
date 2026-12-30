@@ -1,4 +1,4 @@
-"""Picks up what is worth it from the ground: currency and unique items.
+"""Picks up what is worth it from the ground: currency, maps and unique items.
 
 The player's filter says what that is. It writes the names of such things in colours of their own, by which labels.py
 finds them, and each name is read before anything is clicked. That happens once, when the player asks for it, or for as
@@ -18,7 +18,7 @@ from typing import NamedTuple
 from companion import filters, ocr, scene, wishes
 from companion import labels as plates
 from companion.exchange import ALIKE, Point, alike, number
-from companion.filters import CURRENCY, UNIQUE, USUAL_INK, Look
+from companion.filters import CURRENCY, MAP, UNIQUE, USUAL_INK, Look
 from companion.labels import Box, Label
 from companion.trade import Hands, Trader, Trouble
 from companion.wishes import Wish
@@ -35,6 +35,7 @@ ENDS = f"(?:{OFF}|别再?|不要再?|不用再?|不再?)(?:{ALWAYS})?{PICKS}|{PI
 SO_FAR = f"{PICKS}(?:起来|到|了)+些?(?:什么|啥|多少|哪些)"
 UNIQUES = "(?:暗金|传奇|橙装|橙色)(?:的|色)?(?:装备|物品|东西|道具)?"
 MONEY = "通货|货币"
+MAPS = "地图"
 # These say nothing about what is to be picked up.
 FILLERS = (
     "(?:地上|地面上?|地下|脚下|附近|周围|旁边|身边|眼前|屏幕上?|掉落?|落|爆)(?:出来|出|下来|下)?(?:的|了)?|"
@@ -42,7 +43,7 @@ FILLERS = (
     "(?:到|进|放进|放到)?(?:我的?)?背?包里?|有用的?|值钱的?|只(?:要|用)?|就|(?<!除)了|吧|啊|呢"
 )
 # With one of these the words are about something else, or a part of them would be left undone.
-ELSE = f"仓库|金币|黄金|任务|地图|{wishes.TURN}|{wishes.ASKED}"
+ELSE = f"仓库|金币|黄金|任务|{wishes.TURN}|{wishes.ASKED}"
 ENGLISH = (
     (
         r"\b(?:auto(?:matic(?:ally)?)?|keep(?:\s+on)?)[\s-]*(?:loot|pick)(?:ing)?(?:[\s-]*up)?\b",
@@ -102,7 +103,7 @@ MOST_SECONDS, SETTLES = 90, 3.0
 # After an error it rests so long, and after so many of them in a row it ends.
 PAUSE, MOST_ERRORS = 5.0, 5
 
-BOTH = "通货和暗金装备"
+BOTH = "通货、地图和暗金装备"
 STARTED = (
     "自动拾取开了，我会捡{what}。你站住、手里没按着东西的时候我才动鼠标，你一动我就让开。"
     "不要了就说“停止自动拾取”。"
@@ -124,6 +125,7 @@ class Taste(NamedTuple):
     """What the player wants to have picked up."""
 
     uniques: bool = True
+    maps: bool = True
     # All currency, or else only what the wish names.
     currency: bool = True
     wish: Wish = Wish("name", "")
@@ -131,6 +133,8 @@ class Taste(NamedTuple):
     def wants(self, kind: str, name: str) -> bool:
         if kind == UNIQUE:
             return self.uniques
+        if kind == MAP:
+            return self.maps
         if wishes.stays(name, self.wish.without):
             return False
         return (
@@ -146,6 +150,8 @@ class Taste(NamedTuple):
             named = ["通货"]
         elif not (named or wishes.names_nothing(self.wish)):
             named = ["你说的精华"]
+        if self.maps:
+            named.append("地图")
         if self.uniques:
             named.append("暗金装备")
         without = [
@@ -193,6 +199,7 @@ def hear(text: str) -> Order | None:
     rest, ends = re.subn(ENDS, " ", plain)
     rest = re.sub(f"{ALWAYS}|{FILLERS}", " ", rest)
     rest, uniques = re.subn(UNIQUES, " ", rest)
+    rest, maps = re.subn(MAPS, " ", rest)
     rest, currency = re.subn(MONEY, " ", rest)
     wish = wishes.about(rest)
     if wish.rest:
@@ -200,9 +207,14 @@ def hear(text: str) -> Order | None:
     named = not wishes.names_nothing(wish)
     if ends:
         # "不要捡混沌石" is about nothing but these.
-        return None if named or uniques or currency else Order(STOP)
-    everything = not (uniques or currency or named)
-    taste = Taste(bool(uniques) or everything, bool(currency) or everything, wish)
+        return None if named or uniques or maps or currency else Order(STOP)
+    everything = not (uniques or maps or currency or named)
+    taste = Taste(
+        bool(uniques) or everything,
+        bool(maps) or everything,
+        bool(currency) or everything,
+        wish,
+    )
     return Order(FOLLOW if always else ONCE, taste)
 
 
@@ -618,17 +630,17 @@ class Looter:
         self.looks = {
             look: _surely(rules, look)
             for look, rules in kinds.items()
-            if rules[UNIQUE] or rules[CURRENCY]
+            if rules[UNIQUE] or rules[CURRENCY] or rules[MAP]
         }
         names = [*wishes.ITEMS, *now.money]
         self.names, self.read = {ocr.letters(name): name for name in names}, {}
         self.note(
             f"过滤器：{self.reader.path.name if self.reader.path else '没找到，按游戏原来的颜色认'}，"
-            f"{len(self.looks)} 种颜色可能是通货或暗金"
+            f"{len(self.looks)} 种颜色可能是通货、地图或暗金"
         )
 
     def what(self, label: Label) -> Drop | None:
-        """What a name on the ground says. None if that is neither currency nor a unique item."""
+        """What a name on the ground says. None if that is none of currency, a map or a unique item."""
         many = COUNT.match(label.text)
         text = COUNT.sub("", label.text).strip()
         if len(ocr.letters(text)) < SHORTEST:
@@ -637,8 +649,8 @@ class Looter:
         if name := self.money(text, sure == CURRENCY):
             count = number(many[1]) if many else 1
             return Drop(label, CURRENCY, name, count or 1)
-        if sure == UNIQUE:
-            return Drop(label, UNIQUE, wishes.written(text))
+        if sure in (UNIQUE, MAP):
+            return Drop(label, sure, wishes.written(text))
         return None
 
     def money(self, text: str, surely: bool) -> str:
@@ -659,6 +671,8 @@ def _surely(rules: Counter[str], look: Look) -> str:
     for each kind."""
     if rules[UNIQUE] >= MOSTLY * rules.total():
         return UNIQUE
+    if rules[MAP] == rules.total():
+        return MAP
     # On a dark ground stand the names of people and of gold too, so there a name only counts if it is known.
     bright = max(look[1]) > plates.DARK
     return CURRENCY if bright and rules[CURRENCY] == rules.total() else ""
@@ -766,12 +780,14 @@ def nearest(drops: Iterable[Drop], drop: Drop) -> Drop | None:
 
 
 def called(kind: str, name: str) -> str:
-    return f"暗金 {name}" if kind == UNIQUE else wishes.spoken(name)
+    if kind == UNIQUE:
+        return f"暗金 {name}"
+    return f"{name} 地图" if kind == MAP else wishes.spoken(name)
 
 
 def listed(got: Mapping[tuple[str, str], int]) -> str:
     """What was picked up, in words."""
     return "、".join(
-        f"{count} {'件' if kind == UNIQUE else '个'}{called(kind, name)}"
+        f"{count} {'件' if kind == UNIQUE else '张' if kind == MAP else '个'}{called(kind, name)}"
         for (kind, name), count in got.items()
     )

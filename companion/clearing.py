@@ -79,6 +79,8 @@ MOST_RETREATS, LATELY = 3, 60.0
 DASHES, FREE_AHEAD, COMPANY = 3.5, 0.29, 0.6
 # How often it is looked for things on the ground, how far away they may be, and how often the same thing is tried.
 LOOTS, LOOT_REACH, MOST_TRIES = 2.5, 0.8, 2
+# How often the bag is searched for a Vaal Orb before a purple monster is left as it is.
+VAAL_LOOKS = 3
 
 # So close the character goes to a monster that essences hold, or rather to a place a little above it. What the game
 # says about it stands over its head, and from farther below a long list does not fit into the window. Six essences and
@@ -116,7 +118,7 @@ NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
 SET_OUT = (
-    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，精华怪也放出来打。{vaal_orbs}"
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货、地图和暗金，精华怪也放出来打。{vaal_orbs}"
     "先别动鼠标，轻按一下键我就停。"
 )
 USES_VAAL_ORBS = "碰到带紫精华的，背包里有瓦尔宝珠（Vaal Orb）就用一颗。"
@@ -625,10 +627,19 @@ class Clearing(Walk):
             p.note("没能打开背包找瓦尔宝珠")
             return
         try:
-            cell = await guide.lies_at(is_vaal_orb, guide.area)
+            cell = None
+            for _ in range(VAAL_LOOKS):
+                cell = await guide.lies_at(is_vaal_orb, guide.area)
+                if cell is not None:
+                    break
+                # A cell can be misread once; look again before giving up on this monster.
+                p.in_front()
+                await p.park()
+                p.view = await p.look()
             if cell is None:
-                p.note("背包里没有瓦尔宝珠")
-                self.vaal_orbs, self.missed = False, self.missed + 1
+                # Not found is not the same as none there, so the next purple monster is tried again.
+                p.note("背包里没找到瓦尔宝珠，这只先不瓦")
+                self.missed += 1
                 return
             # Nothing may be on the pointer before it is clear where the monster is by now.
             found = await self.find_held(sign, BAG_SHIFT)
@@ -804,6 +815,11 @@ class Clearing(Walk):
         looter.trader.attach(self.p.process)
         said = await self.alongside(looter.clear(looter.taste or loot.Taste()))
         self.p.note(f"拾取：{said}")
+        if said == "有怪来了，先不捡":
+            # Interrupted by monsters is not a failed try: the same things are looked for again once the fight is
+            # over, however often that takes.
+            self.shown, self.planned, self.searched = "", 0.0, 0.0
+            return True
         picked = said.startswith(loot.PICKED.split("{")[0])
         failed = said.partition("。")[2] if picked else said
         for drop in drops:

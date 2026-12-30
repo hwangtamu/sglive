@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from companion import filters
-from companion.filters import CURRENCY, NONE, OTHER, UNIQUE, Reader, chosen, parse
+from companion.filters import CURRENCY, MAP, NONE, OTHER, UNIQUE, Reader, chosen, parse
 from tests.ground import (
     BEST,
     BLACK,
@@ -45,6 +45,7 @@ def test_each_look_says_what_it_is_for() -> None:
         (WHITE, ORANGE): [CURRENCY],
         SCRAP: [CURRENCY, OTHER],
         DIM: [CURRENCY],
+        (WHITE, DIM[1]): [MAP],
         ((255, 255, 119), DIM[1]): [OTHER],
         # The world shines through the ground of the last one.
         None: [CURRENCY],
@@ -79,6 +80,8 @@ def test_names_of_currency_are_collected() -> None:
         ('Class "Currency"', CURRENCY),
         ('Class "Stackable Currency" "Delve Stackable Socketable Currency"', CURRENCY),
         ('Class "Stackable Currency" "Map Fragments"', OTHER),
+        ('Class "Maps"', MAP),
+        ('Class == "Maps"', MAP),
         ('Class != "Stackable Currency"', OTHER),
         ('BaseType "Chaos Orb"', CURRENCY),
         ('BaseType "Chaos Orb" "Iron Ring"', OTHER),

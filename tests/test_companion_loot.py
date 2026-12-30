@@ -33,7 +33,7 @@ from tests.hideout import GAME, WIDTH
 from test_companion_exchange import reader  # noqa: F401
 from test_companion_trade import Evening, quick  # noqa: F401
 
-BOTH = "通货和暗金装备"
+BOTH = "通货、地图和暗金装备"
 
 
 class Player:
@@ -100,10 +100,11 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("捡一下", ONCE, BOTH),
         ("拾取", ONCE, BOTH),
         ("把地上的东西捡起来", ONCE, BOTH),
-        ("帮我把地上的通货和暗金装备都捡了", ONCE, BOTH),
+        ("帮我把地上的通货和暗金装备都捡了", ONCE, "通货和暗金装备"),
         ("把地上的通货捡起来。", ONCE, "通货"),
         ("捡起地上的混沌石", ONCE, "混沌石"),
         ("捡暗金", ONCE, "暗金装备"),
+        ("捡地图", ONCE, "地图"),
         ("只捡混沌石和神圣石", ONCE, "混沌石和神圣石"),
         ("捡圣甲虫", ONCE, "圣甲虫"),
         ("所有的精华都捡起来，除了恐惧精华", ONCE, "精华（你说的精华除外）"),
@@ -112,7 +113,7 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("pick up the divine orbs", ONCE, "神圣石"),
         ("自动拾取", FOLLOW, BOTH),
         ("开始自动拾取", FOLLOW, BOTH),
-        ("自动拾取地面上的通货和暗金装备", FOLLOW, BOTH),
+        ("自动拾取地面上的通货和暗金装备", FOLLOW, "通货和暗金装备"),
         ("边打边捡", FOLLOW, BOTH),
         ("打开自动拾取，只捡通货", FOLLOW, "通货"),
         ("看到通货就捡起来", FOLLOW, "通货"),
@@ -125,7 +126,7 @@ def wild(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         ("自动拾取，不要传送卷轴", FOLLOW, f"{BOTH}（传送卷轴除外）"),
         ("auto loot", FOLLOW, BOTH),
         ("start auto pickup", FOLLOW, BOTH),
-        ("keep picking up currency and uniques", FOLLOW, BOTH),
+        ("keep picking up currency and uniques", FOLLOW, "通货和暗金装备"),
     ],
 )
 def test_words_that_ask_to_pick_up(text: str, what: str, taste: str) -> None:
@@ -178,6 +179,15 @@ def test_everything_that_is_wanted_is_picked_up(wild) -> None:
     assert [name for name in game.done if name != "ground"] == game.taken
     assert player.begun == 1
     assert [thing.text for thing in game.lying] == ["BLOATED CORPSE", "FAUSTUS"]
+
+
+def test_maps_are_picked_up(wild) -> None:
+    player = wild(
+        lies("STRAND MAP", ((255, 255, 255), NIGHT), 0.3, 0.1),
+        lies("EXALTED ORB", MONEY, -0.3, 0.1),
+    )
+    assert player.once("捡一下") == "捡起来的有：1 个崇高石、1 张Strand Map 地图。"
+    assert set(player.game.done) == {"STRAND MAP", "EXALTED ORB"}
 
 
 def test_the_character_goes_back_for_what_is_out_of_view(wild) -> None:
@@ -397,7 +407,7 @@ def test_nothing_is_clicked_while_the_inventory_is_open(wild) -> None:
     assert player.game.done == player.game.carried == []
     # With nothing to pick up, the window does not matter.
     player.game.lying.clear()
-    assert player.once("捡一下") == "地上没看到通货和暗金装备。"
+    assert player.once("捡一下") == "地上没看到通货、地图和暗金装备。"
 
 
 def test_a_character_on_its_way_arrives_first(wild) -> None:
