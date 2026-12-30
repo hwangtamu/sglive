@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from types import SimpleNamespace
 
@@ -595,11 +596,90 @@ def test_who_is_hurt_gets_away_first(field: Battle) -> None:
     assert not field.right and not field.leading
 
 
-def test_it_stops_if_that_does_not_help(field: Battle) -> None:
+def test_it_stops_if_that_does_not_help(field: Battle, monkeypatch) -> None:
+    # With the usual numbers this takes very many retreats; fewer are enough to see that it does stop.
+    monkeypatch.setattr(clearing, "MOST_RETREATS", 2)
     at(field, 4, 1, life=60, bite=0.12)
     played = clear(field)
     assert played.said.endswith((clearing.IN_TROUBLE, clearing.TOO_HARD))
     assert not field.right and not field.leading
+
+
+class Retreat:
+    """A character getting away, with time passing only when it looks at its bars."""
+
+    def __init__(self, monkeypatch, shield, fled: int = 0) -> None:
+        self.now, self.shield, self.headed = 1000.0, shield, []
+        monkeypatch.setattr(clearing, "clock", lambda: self.now)
+        monkeypatch.setattr(clearing, "TICK", 0)
+        work = clearing.Clearing.__new__(clearing.Clearing)
+        work.p = SimpleNamespace(
+            note=lambda text: None,
+            companion=SimpleNamespace(show=lambda text: None),
+        )
+        work.prize, work.best, work.low = None, bars.Own(1.0, 1.0), 2
+        work.fled = [self.now - number for number in range(fled)]
+        work.shown, work.dashed, work.planned = "", 1.0, 1.0
+        work.goal, work.down = None, False
+        unit = clearing.UNIT
+        work.chart = SimpleNamespace(
+            at=(0.0, 0.0), trail=[(-5 * unit, 0.0), (0.0, 0.0)]
+        )
+        work.seen = SimpleNamespace(own=bars.Own(1.0, shield(self.now)))
+        work.halt = lambda: None
+        work.check_area = lambda: None
+        work.stands = lambda: False
+        work.wanted = lambda: []
+        work.head_for = self.headed.append
+        work.look = self.nothing
+        work.glance = self.glance
+        self.work = work
+
+    async def nothing(self) -> None:
+        return None
+
+    async def glance(self) -> bool:
+        self.now += 0.5
+        self.work.seen = SimpleNamespace(own=bars.Own(1.0, self.shield(self.now)))
+        self.work.feel(self.work.seen.own)
+        return True
+
+    def flee(self) -> float:
+        began = self.now
+        asyncio.run(self.work.flee())
+        return self.now - began
+
+
+def test_retreating_again_and_again_is_no_reason_to_leave_the_map(monkeypatch) -> None:
+    # The shield comes back at once and five retreats are already lately, and still it only stays away longer
+    # and goes farther back, instead of giving the map up.
+    retreat = Retreat(monkeypatch, lambda now: 0.9, fled=5)
+    assert retreat.flee() >= clearing.AWAY_MOST
+    assert math.dist(retreat.headed[0], (0.0, 0.0)) > clearing.BACK * clearing.UNIT
+
+
+def test_it_gives_up_only_after_very_many_retreats(monkeypatch) -> None:
+    retreat = Retreat(monkeypatch, lambda now: 0.9, fled=clearing.MOST_RETREATS)
+    with pytest.raises(clearing.Stopped) as stopped:
+        retreat.flee()
+    assert str(stopped.value) == clearing.TOO_HARD
+
+
+def test_waiting_goes_on_while_the_shield_is_still_down(monkeypatch) -> None:
+    # It comes back only after the usual time away is up, and that is waited for instead of giving up.
+    retreat = Retreat(
+        monkeypatch,
+        lambda now: 0.4 if now - 1000.0 < clearing.RETREATS + 2 else 0.9,
+    )
+    assert clearing.RETREATS < retreat.flee() < clearing.WAITS
+
+
+def test_it_stops_if_the_shield_never_comes_back(monkeypatch) -> None:
+    retreat = Retreat(monkeypatch, lambda now: 0.4)
+    with pytest.raises(clearing.Stopped) as stopped:
+        retreat.flee()
+    assert str(stopped.value) == clearing.IN_TROUBLE
+    assert retreat.now - 1000.0 >= clearing.WAITS
 
 
 def test_a_monster_that_cannot_be_hurt_is_left_alone(field: Battle) -> None:

@@ -107,9 +107,16 @@ QUIET, STUBBORN, LEFT_ALONE, BESIDE = 0.4, 6.0, 30.0, 0.4
 CHASED, CHASES, NO_CHASES = 4.0, 12.0, 15.0
 
 # With less of its life or shield than this the character gets away from the monsters, along the way that it came, so
-# far and for so long. With this much it goes on. After so many retreats in so many seconds the player has to do it.
+# far and for so long. With this much it goes on. Retreating is cheap and the mercenary keeps fighting meanwhile, so
+# it takes many retreats in a short while before the player has to do it: a strong pack can force several in a row,
+# the shield coming back each time, and that alone is no reason to leave the map. Each retreat in a row stays away so
+# much longer, at most this much, and goes so much farther back, at most so many times as far, so that the pack thins
+# out instead of the character running straight back into it. If the shield is still not back when the time is up, it
+# waits at the safe place for up to this long altogether before the player has to do it: not recovering at all means
+# something keeps hitting it even there.
 WEAK, STRONG, BACK, RETREATS = 0.5, 0.8, 1.8, 8.0
-MOST_RETREATS, LATELY = 3, 60.0
+MOST_RETREATS, LATELY = 10, 120.0
+AWAY_LONGER, AWAY_MOST, BACK_MORE, BACK_MOST, WAITS = 1.5, 6.0, 0.5, 2.5, 45.0
 # How often the character jumps ahead, and how far ahead there has to be free ground. Nobody else jumps with it, so
 # somebody has to be this close.
 DASHES, FREE_AHEAD, COMPANY = 3.5, 0.29, 0.6
@@ -136,7 +143,7 @@ PATIENT, MORE_PATIENT = 3.0, 6.0
 AROUND_IT, ENOUGH = (0.85, 0.5), 0.35
 # With so many essences a monster is dangerous. The character gets away earlier from that one, more often, and for
 # longer.
-DANGEROUS, WEAK_THEN, RETREATS_THEN, MOST_THEN = 4, 0.7, 14.0, 6
+DANGEROUS, WEAK_THEN, RETREATS_THEN, MOST_THEN = 4, 0.7, 14.0, 14
 # So often the picture of a Vaal Orb is looked for.
 ORB_LOOKS = 3
 # When so many different things cannot be picked up, there is no room for them.
@@ -1313,12 +1320,20 @@ class Clearing(Lair):
             raise Stopped(TOO_HARD)
         p.companion.show("护盾不到一半，先退开……")
         self.shown = ""
-        p.note("护盾低，退开")
+        p.note(f"护盾低，退开（最近第 {len(self.fled)} 次）")
         # This is what the jump is for.
         self.dashed = 0.0
-        here, until = self.chart.at, now + (RETREATS_THEN if danger else RETREATS)
+        # The more often it had to get away lately, the longer it stays away and the farther back it goes, even if
+        # the shield is back sooner: going straight back in only spends it again, and the mercenary needs the time
+        # to thin the pack out.
+        again = len(self.fled) - 1
+        stays = min(AWAY_LONGER * again, AWAY_MOST)
+        here = self.chart.at
+        until = now + (RETREATS_THEN if danger else RETREATS) + stays
         far = (
-            at for at in reversed(self.chart.trail) if math.dist(at, here) > BACK * UNIT
+            at
+            for at in reversed(self.chart.trail)
+            if math.dist(at, here) > BACK * min(1 + BACK_MORE * again, BACK_MOST) * UNIT
         )
         back = next(far, self.chart.trail[0])
         self.head_for(back)
@@ -1349,8 +1364,14 @@ class Clearing(Lair):
             self.planned = clock()
             await self.look()
             await self.glance()
-            if self.seen.own and self.health(self.seen.own) > STRONG:
+            well = self.seen.own and self.health(self.seen.own) > STRONG
+            if well and clock() - now >= stays:
                 break
+            if clock() >= until and self.low and clock() < now + WAITS:
+                # It is still too weak. Waiting here goes on instead of giving up at once, as long as altogether
+                # no more than WAITS passes: only then is something still hitting it even here.
+                until = min(clock() + RETREATS, now + WAITS)
+                p.note("护盾还没回上来，再等一会儿")
         self.halt()
         self.planned = 0.0
         if self.low:

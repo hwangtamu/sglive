@@ -6,9 +6,11 @@ One tap on the companion's key opens the box. While the companion is at work, th
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -66,6 +68,9 @@ def keep_log() -> None:
             old.replace(new)
     file = LOG.open("w", encoding="utf-8", buffering=1)
     sys.stdout, sys.stderr = Both(sys.stdout, file), Both(sys.stderr, file)
+    # A crash in native code, a ctypes callback say, ends the process without a Python error. This way the log
+    # at least holds where it happened, instead of just stopping.
+    faulthandler.enable(file=file)
 
 
 def listen(take: Callable[[str], None]) -> None:
@@ -174,7 +179,14 @@ async def run(settings: Settings, wishes: Sequence[str] = ()) -> None:
                     # A portal can change the area during a command-line request too.
                     for wish in wishes:
                         companion.write(wish)
-                        await asyncio.gather(companion.question, return_exceptions=True)
+                        # What went wrong is written down, not swallowed: an end without a word in the log
+                        # looks like a crash, and nobody can tell afterwards what it was.
+                        for error in await asyncio.gather(
+                            companion.question, return_exceptions=True
+                        ):
+                            if isinstance(error, Exception):
+                                note(f"这件事没做成：{error!r}")
+                                traceback.print_exception(error)
                     following.cancel()
                 else:
                     tasks.create_task(companion.injected())

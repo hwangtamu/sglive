@@ -322,7 +322,10 @@ def _windows() -> list[tuple[int, int, Frame]]:
                 found.append((window, pid.value, frame))
         return True
 
-    user32.EnumWindows(WindowSeen(seen), 0)
+    # The callback is kept in a variable for as long as the call lasts. Handed over inline, nothing of ours holds
+    # it, and if it is collected while Windows is still calling it the process ends without a word.
+    callback = WindowSeen(seen)
+    user32.EnumWindows(callback, 0)
     return found
 
 
@@ -354,7 +357,10 @@ def bring_to_front(pid: int) -> bool:
     try:
         window, _ = largest_window(pid)
     except RuntimeError:
-        user32.EnumWindows(WindowSeen(seen), 0)
+        # Kept in a variable for the call, as in _windows: inline, nothing holds the callback while Windows
+        # calls it.
+        callback = WindowSeen(seen)
+        user32.EnumWindows(callback, 0)
         if not minimized:
             return False
         window = minimized[0]
