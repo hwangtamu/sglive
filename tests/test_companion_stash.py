@@ -664,6 +664,30 @@ def test_an_item_beside_the_frame_does_not_hide_the_inventory(
     assert panels.read(output.getvalue(), 1000, (0.5, 0.9)).bag is None
 
 
+def test_a_full_inventory_is_counted(tab: MapTab) -> None:
+    """Full of maps, the items hide the left line of the frame and the lines between them are dark.
+
+    Measured in the game: the left line stood out by 13 of the 15 a line needs, and 0.27 of the lines between the
+    cells stood out by 8. The inventory was not counted at all, and rolling and stowing stopped.
+    """
+    tab.bag = [16] * 60
+    window = Image.open(io.BytesIO(tab.picture()))
+    draw = ImageDraw.Draw(window)
+    left, top, right, bottom = BAG_FRAME
+    draw.rectangle((left - 4, top, left + 8, bottom), fill=(30, 30, 34))
+    for column in range(11):
+        x = (BAG_CELLS[column, 0][0] + BAG_CELLS[column + 1, 0][0]) / 2
+        if column % 3:
+            draw.rectangle((x - 3, top, x + 3, bottom), fill=(30, 30, 34))
+    for row in range(4):
+        y = (BAG_CELLS[0, row][1] + BAG_CELLS[0, row + 1][1]) / 2
+        draw.rectangle((left, y - 3, right, y + 3), fill=(30, 30, 34))
+    output = io.BytesIO()
+    window.save(output, "JPEG", quality=92)
+    found = panels.read(output.getvalue(), 1000, (0.5, 0.9))
+    assert near(found.bag, list(BAG_CELLS.values()))
+
+
 @pytest.mark.parametrize(("others", "chosen"), [(30, 152), (85, 244)])
 def test_the_chosen_kind_has_a_brighter_ground(
     tab: MapTab, others: int, chosen: int

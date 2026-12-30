@@ -59,8 +59,10 @@ SIDE, LINE_LEVELS = 4, 15
 # How far a line can be from its place in the layout.
 REACH = 3
 # An item right beside the frame hides that line. The other side gives its place then, if the grid is always at the same
-# height, and so many of the lines between the cells are there and stand out by so much.
-INNER_LINES, INNER_LEVELS = 0.7, 8
+# height, and so many of the lines between the cells are there and stand out by so much. In a full inventory the
+# items hide the left line and the lines between them are dark, so only a few stand out: measured 0.27 of them, with
+# the left line at 13 of the 15 a line needs. A covered frame has none of them.
+INNER_LINES, INNER_LEVELS = 0.25, 8
 # The picture in an empty cell varies less. A part of so few pixels tells nothing.
 FLAT, FEWEST_PIXELS = 20, 40
 # The icon of the chosen kind has a yellow ground, and the others a dark one. This far from its middle in both directions
