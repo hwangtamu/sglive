@@ -66,6 +66,14 @@ STACK, STACK_ALIKE, STACK_PERHAPS = "Stack Size", 0.8, 0.5
 AMOUNT = re.compile(r"(\d[\d.,]*)\s*/\s*\d")
 # What the icon of a map is called, whatever name of its own the map has.
 MAP = "Map (Tier {tier})"
+# Maps are put away like anything else: ctrl and a click, and the stash takes them to the page that is for them,
+# whichever page is open. The words for them, with the tier if it is said. "这张地图" is the one below the pointer,
+# which only the model can see.
+MAPS = "地图"
+MAPS_SAID = re.compile(
+    r"(?<![这那]张)(?:[Tt](\d{1,2})|(\d{1,2}|[零一二两三四五六七八九十]+)级)?\s*地图(?![装页])"
+    r"|(?<![这那]张)[Tt](\d{1,2})\s*图(?![装页])"
+)
 # Where a description stands: above the item if there is room, or else anywhere around it. In heights of the window.
 ABOVE, AROUND = (-0.45, -0.6, 0.45, 0.0), (-1.2, -1.0, 1.0, 1.0)
 
@@ -109,10 +117,22 @@ def hear(text: str, brought: str = "") -> Wish | None:
     if not found or re.search(ELSE, plain[: found.start()] + plain[found.end() :]):
         return None
     rest = f"{plain[: found.start()]} {found['items'] or ''} {plain[found.end() :]}"
-    wish = wishes.about(re.sub(BROUGHT, " ", rest))
+    rest = re.sub(BROUGHT, " ", rest)
+    maps = MAPS_SAID.search(rest)
+    if maps:
+        rest = f"{rest[: maps.start()]} {rest[maps.end() :]}"
+    wish = wishes.about(rest)
     if wish.rest or wish.valuable and not wish.kinds:
         # Only the model has an idea of what is worth something.
         return None
+    if maps:
+        tier = next((said for said in maps.groups() if said), "")
+        if tier:
+            wish = wish._replace(
+                items=wish.items + (MAP.format(tier=wishes.count(tier)),)
+            )
+        else:
+            wish = wish._replace(kinds=wish.kinds + (MAPS,))
     if collects:
         # Nobody knows yet what that will be.
         wish = wish._replace(what="collect")
@@ -262,17 +282,17 @@ class Stower:
         lots = {name: cells for name, cells in lots.items() if cells}
         if not lots:
             return TOO_BIG
-        self.show(f"放回仓库：{'、'.join(map(wishes.spoken, lots))}")
+        self.show(f"放回仓库：{'、'.join(map(_spoken, lots))}")
         full = await self.move(lots)
         left = {name: sum(at in full for at in cells) for name, cells in lots.items()}
         done = [
-            f"{len(cells) - left[name]} 格{wishes.spoken(name)}"
+            f"{len(cells) - left[name]} 格{_spoken(name)}"
             for name, cells in lots.items()
             if len(cells) > left[name]
         ]
         text = f"放回仓库了：{'、'.join(done)}。"
         if full:
-            stay = "、".join(wishes.spoken(name) for name in lots if left[name])
+            stay = "、".join(_spoken(name) for name in lots if left[name])
             text += LEFT.format(cells=len(full), names=stay)
         return text
 
@@ -352,7 +372,8 @@ class Stower:
         if not (wish.amount or wish.keep or wish.half):
             return cells
         found = [await self.described(cell) for cell in cells]
-        counts = [one.count if one else 0 for one in found]
+        # A map lies in a cell by itself, so it counts as one.
+        counts = [one.count if one and one.stacks else 1 if one else 0 for one in found]
         most = sum(counts) // 2 if wish.half else sum(counts) - wish.keep
         most = min(wish.amount, most) if wish.amount else most
         part = []
@@ -371,7 +392,7 @@ class Stower:
                 break
             refused.update(cells)
             if tries == min(len(lots), MOST_REFUSED):
-                raise Trouble(FULL.format(name=wishes.spoken(next(iter(lots)))))
+                raise Trouble(FULL.format(name=_spoken(next(iter(lots)))))
         rest = [at for cells in lots.values() for at in cells if at not in refused]
         return refused | await self.click([at for at in rest if at != cells[0]])
 
@@ -395,7 +416,8 @@ def _chosen(
     """The cells that are to be put away, by the names of what is in them."""
     chosen: dict[str, list[Point]] = {}
     for kind, known in zip(kinds, names, strict=True):
-        if known and known.stacks and _meant(wish, known.name):
+        # Of what does not stack, only maps are known by name, and only they are put away.
+        if known and (known.stacks or _tier(known.name)) and _meant(wish, known.name):
             chosen.setdefault(known.name, []).extend(kind.cells)
     return chosen
 
@@ -404,12 +426,25 @@ def _meant(wish: Wish, name: str) -> bool:
     """Whether an item is one of those that are to be put away."""
     if wishes.stays(name, wish.without):
         return False
+    if MAPS in wish.kinds and _tier(name):
+        return True
     if wish.items or wish.kinds:
         return wish.means(name)
     return not any(same(name, kept) for kept in KEPT)
 
 
+def _tier(name: str) -> int:
+    """The tier of a map, as its icon is called. Nothing for anything else."""
+    found = re.fullmatch(r"Map \(Tier (\d+)\)", name)
+    return int(found[1]) if found else 0
+
+
+def _spoken(name: str) -> str:
+    """What to call an item when it is read aloud."""
+    return f"T{_tier(name)} {MAPS}" if _tier(name) else wishes.spoken(name)
+
+
 def _called(wish: Wish) -> str:
     """What the player has asked for, as it is read aloud."""
-    names = [wishes.spoken(item) for item in wish.items] + list(wish.kinds)
+    names = [_spoken(item) for item in wish.items] + list(wish.kinds)
     return "和".join(names) or "能放回去的东西"

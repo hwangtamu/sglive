@@ -98,6 +98,12 @@ class Porter(Player):
         ("存一下混沌石到仓库", {"items": (CHAOS,)}),
         ("把神圣石和混沌石存进仓库", {"items": (CHAOS, DIVINE)}),
         ("把一百个混沌石放回仓库", {"items": (CHAOS,), "amount": 100}),
+        # Maps do not stack, and ctrl and a click put them away whichever page is open.
+        ("把 T6 地图放回仓库", {"items": ("Map (Tier 6)",)}),
+        ("把六级地图放回仓库", {"items": ("Map (Tier 6)",)}),
+        ("把十张 T6 地图放回仓库", {"items": ("Map (Tier 6)",), "amount": 10}),
+        ("把地图放回仓库", {"kinds": ("地图",)}),
+        ("把背包里的地图放进仓库", {"kinds": ("地图",)}),
         ("把精华放回仓库，留五个", {"kinds": ("精华",), "keep": 5}),
         ("把破空精华收进仓库", {"essences": (Essences(("Deafening",)),)}),
         ("除了憎恨精华，别的精华都放回仓库", {"without": (Essences((), ("Hatred",)),)}),
@@ -208,6 +214,30 @@ def test_one_kind_is_put_back(bag: Game, shown: str, seen_around: bool) -> None:
     assert bag.stored == {CHAOS: 53} and porter.begun == 1
     assert bag.filled == {cell: before[cell] for cell in before if cell > 2}
     assert bag.stash_open and bag.shown == "world"
+
+
+def test_maps_of_the_tier_that_is_said_are_put_back(bag: Game) -> None:
+    bag.filled |= {
+        10: ("Map (Tier 6)", 1),
+        11: ("Map (Tier 6)", 1),
+        12: ("Map (Tier 7)", 1),
+    }
+    porter = Porter(bag)
+    assert porter.says("把 T6 地图放回仓库") == "放回仓库了：2 格T6 地图。", "\n".join(
+        porter.log
+    )
+    assert bag.stored == {"Map (Tier 6)": 2}
+    assert bag.filled[12] == ("Map (Tier 7)", 1) and bag.filled[0] == (CHAOS, 20)
+
+
+def test_maps_do_not_stack_and_are_still_chosen() -> None:
+    # What the description of a map says, and what is known of its icon then.
+    kinds = [icons.Kind(None, [(0.1, 0.1), (0.2, 0.1)]), icons.Kind(None, [(0.3, 0.1)])]
+    names = [Known("Map (Tier 6)", stacks=False), Known("Boots", stacks=False)]
+    assert stow._chosen(hear("把地图放回仓库"), kinds, names) == {
+        "Map (Tier 6)": [(0.1, 0.1), (0.2, 0.1)]
+    }
+    assert stow._chosen(hear("把 T7 地图放回仓库"), kinds, names) == {}
 
 
 def test_everything_but_the_scrolls_is_put_back(bag: Game) -> None:
