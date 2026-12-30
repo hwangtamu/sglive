@@ -396,6 +396,53 @@ def test_a_purple_one_that_was_missed_at_first(field: Battle, monkeypatch) -> No
     assert field.vaal_orbs_used == 1 and field.killed == 1
 
 
+class Dropped(NoLoot):
+    """The essences lie where the monster has died, a moment later, and can only be seen from close by."""
+
+    def __init__(self, field: Battle, at, many: int) -> None:
+        super().__init__(
+            Drop(SimpleNamespace(at=(0.55, 0.5)), "currency", "Wailing Essence of Fear")
+        )
+        self.field, self.at, self.lying, self.died = field, at, many, None
+
+    async def look(self, hands, taste) -> list[Drop]:
+        if self.field.killed and self.died is None:
+            self.died = self.field.clock()
+        close = self.field.off(self.at) < 0.6 * wander.UNIT
+        there = self.died is not None and self.field.clock() - self.died > 1.5
+        return self.drops if self.lying and close and there else []
+
+    async def clear(self, taste) -> str:
+        self.cleared += 1
+        self.lying -= 1
+        return loot.PICKED.format(what="1 个恐惧之哀嚎精华")
+
+
+@pytest.mark.parametrize("words", ["清图", "把怪打光"])
+def test_nobody_leaves_before_the_essences_are_there(field: Battle, words) -> None:
+    """The monster gets away from the character, and there is another one to go to."""
+    held(field, 3, 1, "Wailing Essence of Fear", "Wailing Essence of Rage")
+    held(field, 9, 4, "Wailing Essence of Woe")
+    first = field.land.spots["S"]
+    away = first[0] + 1.2 * CELL, first[1] + 1 * CELL
+    left = []
+
+    def let_out(one: Prisoner) -> None:
+        left.append(looter.lying)
+        field.prisoners.remove(one)
+        at = away if len(left) == 1 else one.at
+        field.monsters.append(Monster(at, life=0.8, moves=False))
+
+    field.let_out, looter = let_out, Dropped(field, away, 2)
+    clear(field, words, looter)
+    assert not looter.lying and left == [2, 0] and field.killed == 2
+
+
+def test_how_many_essences_were_picked_up() -> None:
+    said = "捡起来的有：2 个恐惧之尖啸精华、1 个Coreaming Essence of Zeal、1 张 T6 地图、1 个幻色石"
+    assert clearing.essences_in(said) == 3
+
+
 # ---- The link
 
 

@@ -15,6 +15,7 @@ import asyncio
 import math
 import re
 from collections.abc import AsyncIterator, Coroutine, Sequence
+from dataclasses import dataclass
 from typing import NamedTuple
 
 
@@ -47,6 +48,22 @@ from companion.wander import (
     clock,
 )
 from PIL import Image
+
+
+@dataclass
+class Prize:
+    """The essences of a monster that is free by now."""
+
+    # Where it was, how many it had, and since when it is free.
+    was: Place
+    many: int
+    since: float
+    # Where it was seen last, and when.
+    at: Place
+    seen: float
+    # How many were picked up, and how many looks at the ground have found nothing.
+    picked: int = 0
+    empty: int = 0
 
 
 class Skills(NamedTuple):
@@ -101,6 +118,17 @@ STAYS, STAYS_LONG, LOOKS_AGAIN = 0.8, 2.0, 0.6
 # If monsters come while something lies there, the character goes back to it after the fight, but for no longer than
 # this.
 GOES_BACK = 25.0
+# What a monster drops that essences held is what the character has come for. So it goes after that monster, as far from
+# where it was free as this, in UNITs, and goes nowhere else before it has the essences. It is close enough to them from
+# here. It gives up after so many looks at the ground without anything there, or one if it has as many as the monster
+# had, or after so many seconds.
+ITS_GROUND, AT_PRIZE, EMPTY_LOOKS, PRIZE_LASTS = 1.5, 0.4, 3, 75.0
+# But these looks can be quick, and the monster can be out of sight for a moment. So it waits this long at least after
+# it has seen the last monster there, and longer if nothing at all was picked up.
+PATIENT, MORE_PATIENT = 3.0, 6.0
+# How often the same thing is tried there.
+PRIZE_TRIES = 4
+A_FEW = re.compile(r"(\d+) 个([^、。]+)")
 # If the player has a Vaal Orb, there is a picture of it so far below the last line of what the game says about such a
 # monster, half so wide and high, and so much of that glows red at least. Without one that was never more than 0.02.
 ORB_BELOW, ORB_HALF, ORB_RED = 0.043, 0.017, 0.07
@@ -228,6 +256,15 @@ async def clear(
     return f"{done}，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
 
 
+def essences_in(said: str) -> int:
+    """How many essences were picked up, out of what the player is told about that."""
+    return sum(
+        int(many)
+        for many, what in A_FEW.findall(said)
+        if "精华" in what or "essence" in what.lower()
+    )
+
+
 def over(sign: Sign) -> Place:
     """The place that the character goes to, to free the monster with this sign."""
     return sign.at[0], sign.at[1] - HELD_ABOVE * UNIT
@@ -303,6 +340,9 @@ class Clearing(Lair):
         self.held: tuple[Place, float] | None = None
         self.resting: float | None = None
         self.not_found = 0
+        # How many essences it has, and those of the last one, for as long as the character is after them.
+        self.many = 0
+        self.prize: Prize | None = None
         # Whether that one was clicked already, and the places of those that a Vaal Orb was used on. It works only once.
         self.begun = False
         self.changed: list[Place] = []
@@ -330,6 +370,7 @@ class Clearing(Lair):
         if self.low > 1:
             await self.flee()
             return True
+        self.mind_prize()
         prey = self.prey()
         if self.unlinked >= UNLINKED and await self.link():
             return True
@@ -349,6 +390,8 @@ class Clearing(Lair):
             return True
         if self.only_shrines:
             return False
+        if self.prize:
+            return await self.collect()
         if held := self.beside_held():
             await self.release(held)
             return True
@@ -464,7 +507,7 @@ class Clearing(Lair):
         if self.every or self.inside or self.only_shrines:
             return True
         now, own = clock(), self.seen.own
-        if now < self.tough_until or self.left:
+        if now < self.tough_until or self.left or self.prize:
             return True
         if own and self.health(own) < STRONG:
             return True
@@ -519,7 +562,7 @@ class Clearing(Lair):
         """Notes where the nearest monster is that is too far away to be hit."""
         now = clock()
         if those := self.wanted():
-            chases = self.every or self.inside or self.only_shrines
+            chases = self.every or self.inside or self.only_shrines or self.prize
             if chases and self.away(those[0]) >= REACH and now > self.no_chase:
                 self.far_prey = now, self.stands_at(those[0])
 
@@ -538,6 +581,8 @@ class Clearing(Lair):
             self.far_prey = None
         else:
             self.chasing = None
+        if self.prize:
+            return self.to_left(ways) or self.to_prize(ways)
         if not self.every:
             return self.to_value(ways)
         # What a shrine gives helps against the monsters that essences hold. The boss is the last one.
@@ -577,6 +622,63 @@ class Clearing(Lair):
         if door and self.enough():
             return door
         return super().choose(ways) or door
+
+    # ---- What a monster drops that essences held
+
+    def mind_prize(self) -> None:
+        """Follows the monster that was set free, for what it drops where it dies."""
+        if not self.prize:
+            return
+        prize, now = self.prize, clock()
+        for bar in self.wanted():
+            at = self.stands_at(bar)
+            # One that cannot be reached does not count for a while.
+            if now < self.no_chase and self.away(bar) >= REACH:
+                continue
+            if math.dist(at, prize.was) < ITS_GROUND * UNIT:
+                prize.at, prize.seen, prize.empty = at, now, 0
+                break
+        if now - prize.since > PRIZE_LASTS:
+            self.end_prize()
+
+    def to_prize(self, ways: Ways) -> Goal | None:
+        """The way to where that monster was at last."""
+        prize = self.prize
+        goal = ways.to(prize.at, AT_PRIZE / 2)
+        if goal is None and prize.at != prize.was:
+            prize.at = prize.was
+            goal = ways.to(prize.at, AT_PRIZE / 2)
+        if goal is None:
+            self.end_prize()
+        return goal
+
+    def at_prize(self) -> bool:
+        """Whether the character is where the essences have to be, and nobody has to be killed for them any more."""
+        if not self.prize or self.far_prey:
+            return False
+        return math.dist(self.prize.at, self.chart.at) < AT_PRIZE * UNIT
+
+    def nothing_there(self, looked: float) -> None:
+        """Takes in that a look at the ground, which began at this time, has found nothing."""
+        prize = self.prize
+        if self.at_prize() and looked >= prize.seen:
+            prize.empty += 1
+            if prize.many and prize.picked >= prize.many:
+                self.end_prize()
+                return
+            waits = PATIENT if prize.picked else MORE_PATIENT
+            if prize.empty < EMPTY_LOOKS or clock() - prize.seen < waits:
+                return
+            if not prize.picked and math.dist(prize.at, prize.was) > AT_PRIZE * UNIT:
+                # The monster there was another one.
+                prize.at, prize.empty = prize.was, 0
+                return
+            self.end_prize()
+
+    def end_prize(self) -> None:
+        prize, self.prize = self.prize, None
+        self.p.note(f"精华怪身上读出 {prize.many} 种精华，捡到 {prize.picked} 个")
+        self.planned, self.valued_at = 0.0, clock()
 
     def near_shrines(self) -> list[Sign]:
         return [
@@ -806,12 +908,14 @@ class Clearing(Lair):
             await self.look_after(sign)
             return
         at, names = found
+        self.many = 0
         if not essences.worth_a_vaal_orb(names):
             # A line that was missed can be the one that matters.
             names = essences.together(names, await self.read_again(at))
         p.note(
             "精华怪：" + ("、".join(one.spoken for one in names) or "没读出是什么精华")
         )
+        self.many = len(names)
         new = all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.changed)
         if self.vaal_orbs and new and essences.worth_a_vaal_orb(names):
             await self.corrupt(sign, names)
@@ -880,6 +984,8 @@ class Clearing(Lair):
         self.held, self.resting = None, None
         self.not_found, self.begun = 0, False
         self.freed_ones += 1
+        now = clock()
+        self.prize = Prize(sign.at, self.many, now, sign.at, now)
         # Nothing has changed so far, because there was no fight.
         self.last_change = clock()
         self.tough_until = clock() + TOUGH_FOR
@@ -1160,7 +1266,7 @@ class Clearing(Lair):
         """Picks up what lies there, if there is something. It is looked for while the character walks on, but right
         after a fight it stays. Gives whether it has to stand still."""
         looter = self.p.companion.looter
-        stays = clock() < self.stays_until
+        stays = clock() < self.stays_until or self.at_prize()
         if self.search is None:
             if stays or clock() - self.searched > LOOTS:
                 self.searched = clock()
@@ -1169,7 +1275,7 @@ class Clearing(Lair):
             return stays
         if not self.search.done():
             return stays
-        done, self.search = self.search, None
+        done, self.search, looked = self.search, None, self.searched
         if error := done.exception():
             if not isinstance(error, Trouble):
                 self.p.note(f"找地上的东西出错：{error!r}")
@@ -1181,6 +1287,7 @@ class Clearing(Lair):
             if self.worth_a_try(drop) and loot.far(drop.at, self.hands) < LOOT_REACH
         ]
         if not drops:
+            self.nothing_there(looked)
             return stays
         self.halt()
         looter.trader.attach(self.p.process)
@@ -1193,6 +1300,9 @@ class Clearing(Lair):
         else:
             self.left = None
             picked = said.startswith(loot.PICKED.split("{")[0])
+            if picked and self.prize:
+                self.prize.picked += essences_in(said.partition("。")[0])
+                self.prize.empty = 0
             failed = said.partition("。")[2] if picked else said
             for drop in drops:
                 # What could be picked up can lie there again. Of the rest nobody knows why it stays.
@@ -1209,7 +1319,8 @@ class Clearing(Lair):
     def worth_a_try(self, drop: loot.Drop) -> bool:
         """Whether something was not tried too often lately. Another one with the same name can lie elsewhere."""
         tries, last = self.tried.get(drop.name, (0, 0.0))
-        return tries < MOST_TRIES or clock() - last > LEFT_ALONE
+        most = PRIZE_TRIES if self.prize else MOST_TRIES
+        return tries < most or clock() - last > LEFT_ALONE
 
     def lies_at(self, drop: loot.Drop) -> Place:
         """The place of something on the chart."""
@@ -1231,7 +1342,13 @@ class Clearing(Lair):
         return None
 
     def begin_again(self, why: str) -> None:
+        near = self.prize and math.dist(self.prize.at, self.chart.at) < UNIT
         super().begin_again(why)
+        if near:
+            # It has to be around here.
+            self.prize.at = self.prize.was = self.chart.at
+        else:
+            self.prize = None
         # These places mean nothing on another chart.
         self.left = self.held = self.shrine = self.far_prey = None
         self.too_low = None

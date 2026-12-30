@@ -264,6 +264,11 @@ def test_rare_equipment_is_worth_next_to_nothing() -> None:
     assert Reward("Rare Boots").worth < Reward("massively increased Item Rarity").worth
 
 
+def test_how_much_more_is_left_out() -> None:
+    line = "Empowered Monster has greatly increased Item Rarity"
+    assert said([line]).what == "greatly increased Item Rarity"
+
+
 def test_what_the_boss_will_do_is_no_reward() -> None:
     lines = [
         "Empowered Monster will have 40% increased Maximum Life",

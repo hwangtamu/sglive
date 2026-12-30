@@ -259,7 +259,7 @@ def in_line(words: Sequence[Word], height: int) -> list[str]:
 
 
 def _plain(what: str) -> str:
-    start = r"^.*?\b(?:will\s+(?:drop\s+)?|has\s+(?=massively|increased))"
+    start = r"^.*?\b(?:will\s+(?:drop\s+)?|has\s+(?=(?:\w+ly\s+)?increased))"
     what = re.sub(start, "", what.strip(), flags=re.IGNORECASE)
     return re.sub(r"^(?:an?\s+)?additional\s+", "", what, flags=re.IGNORECASE).strip()
 
