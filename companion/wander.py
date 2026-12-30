@@ -185,6 +185,12 @@ FIGHTS = re.compile(
     r"(?:please )?(?:clear|farm)(?: (?:the|this|my))? map[.!]?|kill (?:the )?monsters[.!]?",
     re.IGNORECASE,
 )
+SHRINES = re.compile(
+    rf"{POLITE} ?(?:去|帮我)?(?:激活|开启|打开|开|点亮|点|摸|拿|吃)(?:掉|一?下)*(?:一?[个座])?(?:所有|全部|附近|旁边|那个?|这个?|的)*"
+    r"[个座]?(?:神龛|神坛|圣坛|祭坛)(?:去|吧|呗|了|一下)*[。.!！]?|"
+    r"(?:please )?(?:activate|take|click|use) (?:the |all |a |nearby |nearest |next )*shrines?[.!]?",
+    re.IGNORECASE,
+)
 SPARED = re.compile(
     r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:再)?用(?:精华|腐化)*(?:宝珠|残余|残片|遗骸)(?:了|吧)?[。.!！]?$|"
     r" (?:but )?(?:without|do ?n[o']t use)(?: the| any)? remnants?(?: of corruption)?[.!]?$",
@@ -1066,6 +1072,10 @@ class Wanderer(Navigator):
             from companion import clearing
 
             return await clearing.clear(self, remnants=not kept)
+        if SHRINES.fullmatch(plain):
+            from companion import clearing
+
+            return await clearing.shrines(self)
         if wish := wished(words, self.area):
             return await self.fulfil(wish)
         return await super().answer(words)

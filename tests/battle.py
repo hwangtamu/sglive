@@ -28,7 +28,7 @@ from companion.clearing import (
 from companion.ocr import Word
 from PIL import Image, ImageDraw
 from tests.hideout import FRAME, HEIGHT, WIDTH, Item
-from tests.wilds import UNIT, Land, Place, Wilds, _crystals
+from tests.wilds import UNIT, Land, Place, Wilds, _bowl, _crystals
 
 WIDE = WIDTH / HEIGHT
 RED, GREEN, SHIELD = (165, 32, 28), (70, 162, 87), (153, 205, 187)
@@ -71,6 +71,12 @@ class Battle(Wilds):
         self.right, self.hit, self.shield, self.bitten = False, -math.inf, 1.0, 0.0
         self.lowest = 1.0
         self.prisoners: list[Prisoner] = []
+        # The shrines that nobody has taken yet with their names, the names of the others, and how many clicks miss.
+        self.shrines: dict[Place, str] = {}
+        self.taken: list[str] = []
+        self.misses = 0
+        # Whether nothing hurts the monsters while there is a shrine.
+        self.guarded = False
         # Whether a remnant is on the pointer, and what has become of those that were used.
         self.using, self.remnants_used = False, 0
         # Whether something that the game says about what is below the pointer covers the small map, until the pointer
@@ -110,6 +116,7 @@ class Battle(Wilds):
             if self.off(one.at) <= BITES * 1.3 and one.bite:
                 self.shield, self.bitten = self.shield - one.bite * gone, self.now
         helped = self.linked and self.mercenary and self.now - self.hit < 4
+        helped = helped and not (self.guarded and self.shrines)
         for one in near if helped else ():
             if self.off(one.at) < HELPS:
                 one.left -= gone / one.life
@@ -134,11 +141,22 @@ class Battle(Wilds):
         if event["kind"] == "RightMouseDown":
             self.right, self.goal, self.stopped = True, None, self.clock()
         elif event["kind"] == "LeftMouseDown":
-            self.leading = self.leading and self.pointed_at() is None
+            self.leading = (
+                self.leading and self.pointed_at() is None and self.shrine_at() is None
+            )
         elif event["kind"] == "RightMouseUp" and self.right:
             self.right = False
             if self.stopped is not None:
                 self.ahead, self.stopped = self.stopped - time.perf_counter(), None
+
+    def shrine_at(self) -> Place | None:
+        """The place of the shrine below the pointer."""
+        for at in self.shrines:
+            x, y = self.foot(at)
+            aside = (self.pointer[0] / WIDTH - x) * WIDE, self.pointer[1] / HEIGHT - y
+            if abs(aside[0]) < 0.05 and -0.13 < aside[1] < -0.02:
+                return at
+        return None
 
     def pointed_at(self) -> Prisoner | None:
         """The one below the pointer."""
@@ -150,6 +168,11 @@ class Battle(Wilds):
         return None
 
     def click(self, ctrl: bool) -> None:
+        if at := self.shrine_at():
+            self.misses -= 1
+            if self.misses < 0:
+                self.taken.append(self.shrines.pop(at))
+            return
         one = self.pointed_at()
         if one is None:
             super().click(ctrl)
@@ -226,6 +249,10 @@ class Battle(Wilds):
         if self.unreadable and any(one.clicks for one in self.prisoners):
             self.unreadable -= 1
             return []
+        # The name of a shrine is at the top of the window, in the middle.
+        if at := self.shrine_at():
+            top = image.size == (round(0.3 * WIDTH), round(0.08 * HEIGHT))
+            return [Word(self.shrines[at], 0, 0, 1, 1)] if top else []
         return [Word(line, 0, 0, 1, 1) for line in self.said()]
 
     def small_map(self) -> np.ndarray:
@@ -239,12 +266,11 @@ class Battle(Wilds):
             picture[:] = 12
         if self.bag_open or self.large_map or self.clock() < self.loaded:
             return picture
-        for one in self.prisoners:
-            x, y = (
-                a - b + c for a, b, c in zip(one.at, self.place, MIDDLE, strict=True)
-            )
+        signs = [(one.at, _crystals) for one in self.prisoners]
+        for at, sign in signs + [(at, _bowl) for at in self.shrines]:
+            x, y = (a - b + c for a, b, c in zip(at, self.place, MIDDLE, strict=True))
             if 60 < x < 340 and 50 < y < 330:
-                _crystals(picture, round(x), round(y))
+                sign(picture, round(x), round(y))
         return picture
 
     def head(self, at: Place) -> Place:

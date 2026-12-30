@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 import cv2
 import numpy as np
 from companion import places
-from companion.chart import CRYSTALS
+from companion.chart import BOWL, CRYSTALS, Drawn
 from PIL import Image
 from tests.hideout import BAR, HEIGHT, LEFT_ALT, WIDTH, Hideout, Item
 
@@ -422,14 +422,27 @@ def _door_of_light(picture: np.ndarray, x: int, y: int) -> None:
     cv2.ellipse(picture, (x, y), (7, 8), 0, 0, 360, (190, 225, 245), 2, cv2.LINE_AA)
 
 
+def _drawn(picture: np.ndarray, sign: Drawn, x: int, y: int, colour) -> None:
+    """A sign that is known by its shape."""
+    wide, high = sign.size
+    for left, top, right, bottom, light in sign.lines:
+        ends = (x + round(left) - wide // 2, y + round(top) - high // 2), (
+            x + round(right) - wide // 2,
+            y + round(bottom) - high // 2,
+        )
+        shade = [round(min(1.0, light) * part) for part in colour]
+        thick = round(sign.thick)
+        cv2.line(picture, *ends, shade, thick, cv2.LINE_AA)
+
+
 def _crystals(picture: np.ndarray, x: int, y: int) -> None:
     """The sign of a monster that essences hold."""
-    for left, top, right, bottom in CRYSTALS:
-        ends = (x + round(left) - 10, y + round(top) - 11), (
-            x + round(right) - 10,
-            y + round(bottom) - 11,
-        )
-        cv2.line(picture, *ends, (80, 156, 185), 1, cv2.LINE_AA)
+    _drawn(picture, CRYSTALS, x, y, (80, 156, 185))
+
+
+def _bowl(picture: np.ndarray, x: int, y: int) -> None:
+    """The sign of a shrine."""
+    _drawn(picture, BOWL, x, y, (205, 180, 60))
 
 
 def _arrow(picture: np.ndarray, x: int, y: int, angle: float) -> None:

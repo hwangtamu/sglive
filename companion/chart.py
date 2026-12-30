@@ -72,23 +72,62 @@ LINED, SURELY_LINED = 400, 1000
 
 # The signs. An orange one has nearly no white in it. The ring of a waypoint is lilac and that of a portal light blue:
 # it has so much more green in it than red at least.
-EXIT, WAYPOINT, PORTAL, ESSENCE = "exit", "waypoint", "portal", "essence"
+EXIT, WAYPOINT, PORTAL = "exit", "waypoint", "portal"
+ESSENCE, SHRINE = "essence", "shrine"
 MOST_WHITE, GREENISH = 20, 22
 # Those of waypoints and portals are ovals, of about half this width and height. So light they are, so much lighter than
 # what is around them, and on so many sides of 24 at least.
 OVAL, OVAL_LIGHT, LIGHTER, SIDES = (9.0, 6.3), 105, 45, 20
 
-# A monster that essences hold has five cyan crystals for a sign. These are the upper and the lower end of each, in a
-# picture of this size, and how wide they are. So well it fits, and so much more green and blue than red there is in it.
-# On 900 pictures of the game nothing else came to more than 0.55.
-CRYSTALS = (
-    (5.5, 7.0, 3.3, 19.0),
-    (7.5, 11.0, 6.5, 17.0),
-    (10.2, 2.8, 10.0, 19.5),
-    (12.4, 11.5, 12.5, 15.0),
-    (14.0, 7.0, 17.1, 18.0),
+
+class Drawn(NamedTuple):
+    """A sign that is known by its shape: a picture of this size with lines so thick. Each has two ends and how light it
+    is. So well it has to fit, and at its lightest places there is so much of its colour.
+    """
+
+    size: tuple[int, int]
+    lines: tuple[tuple[float, float, float, float, float], ...]
+    thick: float
+    fit: float
+    least: float
+
+
+# A monster that essences hold has five cyan crystals for a sign. Its colour is how much more green and blue than red
+# there is. On 900 pictures of the game nothing else came to more than 0.55.
+CRYSTALS = Drawn(
+    (20, 22),
+    (
+        (5.5, 7.0, 3.3, 19.0, 1),
+        (7.5, 11.0, 6.5, 17.0, 1),
+        (10.2, 2.8, 10.0, 19.5, 1),
+        (12.4, 11.5, 12.5, 15.0, 1),
+        (14.0, 7.0, 17.1, 18.0, 1),
+    ),
+    1.3,
+    0.57,
+    35,
 )
-CRYSTALS_SIZE, CRYSTAL, CRYSTALS_FIT, CYAN = (20, 22), 1.3, 0.57, 35
+# That of a shrine is a golden bowl with a spike. Its colour is how much more red and green than blue there is. On 1235
+# pictures three of them came to 0.82 at least, and nothing else to more than 0.65.
+BOWL = Drawn(
+    (22, 20),
+    (
+        (9.6, 1.5, 10.6, 6.0, 0.9),
+        (3.6, 6.6, 4.4, 10.0, 1),
+        (4.0, 8.4, 11.0, 6.6, 0.9),
+        (11.0, 6.6, 17.0, 8.2, 0.8),
+        (17.5, 6.5, 18.0, 11.5, 1.1),
+        (18.0, 11.5, 16.0, 13.5, 0.7),
+        (4.6, 10.0, 6.0, 12.6, 0.6),
+        (6.0, 12.6, 13.0, 14.0, 0.4),
+        (13.0, 14.0, 16.0, 13.3, 0.7),
+        (11.0, 7.0, 12.8, 13.5, 0.6),
+        (13.0, 14.0, 13.4, 17.5, 0.4),
+    ),
+    1.9,
+    0.73,
+    30,
+)
 
 # How far from where it should be the map can have moved since the last look, and how much of its lines has to be where
 # it was then, compared with how much it usually is. Only if that is not so close by, it is looked for farther away.
@@ -111,8 +150,9 @@ WELL_KNOWN = 1.4
 # No line gets surer than 1 but a wall, which can get so sure. If walls were forgotten as fast as the rest, the chart
 # would follow the last few looks, and each of these is off by a part of a pixel. After a round trip that was 12 pixels.
 SUREST = 3.0
-# An orange sign cannot be anything else. One in white has to be seen twice.
-FIRST = {EXIT: SURER, WAYPOINT: 0.35, PORTAL: 0.35, ESSENCE: 0.35}
+# An orange sign cannot be anything else, nor can that of a shrine. The others have to be seen twice, and that is only
+# so when the character has moved.
+FIRST = {EXIT: SURER, WAYPOINT: 0.35, PORTAL: 0.35, ESSENCE: 0.35, SHRINE: SURER}
 # The world shines through the map and moves many times as fast. So a look tells something new after this many pixels.
 MOVED = 1.5
 # Two signs that are closer together than this are the same one, in UNITs. At the edge it is so many pixels. There a
@@ -272,9 +312,18 @@ def read(square: np.ndarray) -> Marks:
     x, y = map(round, MIDDLE)
     hidden[y - 8 : y + 9, x - 8 : x + 9] = 1
     hidden[outside] = 1
-    held = [at for at in _crystals(bluer) if not outside[round(at[1]), round(at[0])]]
-    for at in held:
-        (wide, high), (left, top) = CRYSTALS_SIZE, map(round, at)
+    golder = np.maximum(np.minimum(red, green) - blue, 0)
+    drawn = [
+        (kind, sign, at)
+        for kind, sign, colour in (
+            (ESSENCE, CRYSTALS, bluer),
+            (SHRINE, BOWL, golder),
+        )
+        for at in _find(sign, colour)
+        if not outside[round(at[1]), round(at[0])]
+    ]
+    for _, ((wide, high), *_), (left, top) in drawn:
+        left, top = round(left), round(top)
         across = slice(left - wide // 2, left + wide // 2 + 1)
         hidden[top - high // 2 : top + high // 2 + 1, across] = 1
     lines, pieces = lines | pink, pieces | pink
@@ -319,8 +368,8 @@ def read(square: np.ndarray) -> Marks:
                 kind = PORTAL if ring > GREENISH else WAYPOINT
             if kind:
                 (signs if _inside(at) else far)[kind].append(at)
-    for at in held:
-        (signs if _inside(at) else far)[ESSENCE].append(at)
+    for kind, _, at in drawn:
+        (signs if _inside(at) else far)[kind].append(at)
     near = cv2.dilate(walls | rim, around)
     # The frame, a name or a sign can leave such a short piece of a line that it does not count as one.
     faint = ridges & (near == 0) | (pieces & ~beside)
@@ -351,6 +400,7 @@ def picture(chart: Chart) -> Image.Image:
         WAYPOINT: (190, 190, 255),
         PORTAL: (90, 90, 255),
         ESSENCE: (0, 230, 230),
+        SHRINE: (255, 215, 0),
     }.items():
         for sign in chart.hinted(kind):
             at = round(sign.at[0] - corner[0]), round(sign.at[1] - corner[1])
@@ -378,40 +428,43 @@ def _inside(at: Place) -> bool:
 
 
 @functools.cache
-def _crystals_shape() -> np.ndarray:
+def _drawn(sign: Drawn) -> np.ndarray:
     import cv2
 
-    fine, (wide, high) = 8, CRYSTALS_SIZE
-    shape = np.zeros((high * fine, wide * fine), np.uint8)
-    for x, y, end, bottom in CRYSTALS:
+    fine, (wide, high) = 8, sign.size
+    shape = np.zeros((high * fine, wide * fine), np.float32)
+    for x, y, end, bottom, light in sign.lines:
+        line = np.zeros(shape.shape, np.uint8)
         ends = (round(x * fine), round(y * fine)), (
             round(end * fine),
             round(bottom * fine),
         )
-        cv2.line(shape, *ends, 255, round(CRYSTAL * fine), cv2.LINE_AA)
-    small = cv2.resize(shape, CRYSTALS_SIZE, interpolation=cv2.INTER_AREA)
-    return small.astype(np.float32)
+        cv2.line(line, *ends, 255, round(sign.thick * fine), cv2.LINE_AA)
+        shape = np.maximum(shape, line * np.float32(light))
+    return cv2.resize(shape, sign.size, interpolation=cv2.INTER_AREA)
 
 
-def _crystals(bluer: np.ndarray) -> list[Place]:
-    """The middles of the signs of monsters that essences hold."""
+def _find(sign: Drawn, colour: np.ndarray) -> list[Place]:
+    """The middles of all signs that look like this one, in a picture of how much there is of its colour."""
     import cv2
 
-    fits = cv2.matchTemplate(bluer, _crystals_shape(), cv2.TM_CCOEFF_NORMED)
-    (wide, high), found = CRYSTALS_SIZE, []
+    fits = cv2.matchTemplate(colour, _drawn(sign), cv2.TM_CCOEFF_NORMED)
+    (wide, high), found = sign.size, []
+    # Where nothing has any colour at all it is no number.
+    fits[~np.isfinite(fits)] = -1
     while True:
         _, best, _, (x, y) = cv2.minMaxLoc(fits)
-        if not best >= CRYSTALS_FIT:
+        if best < sign.fit:
             return found
         fits[
             max(0, y - high // 2) : y + high // 2, max(0, x - wide // 2) : x + wide // 2
         ] = -1
-        if np.percentile(bluer[y : y + high, x : x + wide], 90) > CYAN:
+        if np.percentile(colour[y : y + high, x : x + wide], 90) > sign.least:
             found.append((x + wide / 2, y + high / 2))
 
 
 def _no_signs() -> dict[str, list]:
-    return {EXIT: [], WAYPOINT: [], PORTAL: [], ESSENCE: []}
+    return {kind: [] for kind in FIRST}
 
 
 def _blobs(mask: np.ndarray, wide: tuple[int, int], high: tuple[int, int], least: int):

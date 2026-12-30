@@ -117,6 +117,76 @@ def test_outside_of_a_map_nobody_fights(field: Battle) -> None:
     assert not field.links and not field.done
 
 
+# ---- Shrines
+
+
+def shrine(game: Battle, x: float, y: float, name: str = "Acceleration Shrine") -> None:
+    first = game.land.spots["S"]
+    game.shrines[first[0] + x * CELL, first[1] + y * CELL] = name
+
+
+def test_shrines_are_activated_while_a_map_is_cleared(field: Battle) -> None:
+    shrine(field, 3, 1)
+    shrine(field, 9, 4, "Lightning Shrine")
+    at(field, 3.4, 1.2, life=1.0)
+    played = clear(field)
+    assert field.taken == ["Acceleration Shrine", "Lightning Shrine"]
+    assert "激活了 2 座神龛（Acceleration Shrine、Lightning Shrine）" in played.said
+    assert field.killed == 1 and "能走到的地方都走过了" in played.said
+
+
+def test_a_shrine_is_clicked_until_its_sign_is_gone(field: Battle) -> None:
+    shrine(field, 3, 1)
+    field.misses = 2
+    assert "激活了 1 座神龛" in clear(field).said and not field.shrines
+
+
+def test_a_shrine_can_guard_the_monsters(field: Battle) -> None:
+    shrine(field, 3, 1, "Divine Shrine")
+    at(field, 3.4, 1.2, life=0.8)
+    field.guarded = True
+    clear(field)
+    assert not field.shrines and field.killed == 1
+
+
+def test_a_shrine_that_cannot_be_clicked_ends_nothing(field: Battle) -> None:
+    shrine(field, 3, 1)
+    field.misses = 1000
+    said = clear(field).said
+    assert "还有 1 座神龛没激活成" in said and "能走到的地方都走过了" in said
+
+
+@pytest.mark.parametrize("words", ["激活神龛", "activate the shrine"])
+def test_only_the_shrines(field: Battle, words: str) -> None:
+    shrine(field, 1.5, 1)
+    at(field, 9, 4)
+    played = clear(field, words)
+    assert field.taken == ["Acceleration Shrine"] and not field.killed
+    assert "激活了 1 座神龛" in played.said and "清图" not in played.said
+    assert not field.right and not field.leading and not played.asked
+
+
+def test_there_is_no_shrine(field: Battle) -> None:
+    assert clearing.NO_SHRINES in clear(field, "去开附近的神龛").said
+
+
+@pytest.mark.parametrize(
+    "words, name",
+    [
+        (["Acceleration Shrine"], "Acceleration Shrine"),
+        (["Lightning", "Shrine"], "Lightning Shrine"),
+        (["AccelerationShrine"], "Acceleration Shrine"),
+        (["Gloomtalon the Broken Cliff"], ""),
+        ([], ""),
+    ],
+)
+def test_the_name_of_a_shrine(monkeypatch, words: list[str], name: str) -> None:
+    said = [SimpleNamespace(text=word) for word in words]
+    monkeypatch.setattr(clearing.ocr, "read", lambda image: said)
+    image = Image.new("RGB", (2560, 1440))
+    assert clearing.Clearing.shrine_named(image) == name
+
+
 # ---- Monsters that essences hold
 
 

@@ -14,13 +14,13 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine, Sequence
 from typing import NamedTuple
 
 
 from companion import bars, control, essences, loot, ocr, places, scene
 from companion.bars import Bar
-from companion.chart import ESSENCE, MIDDLE, UNIT, Goal, Place, Sign, Ways
+from companion.chart import ESSENCE, MIDDLE, SHRINE, UNIT, Goal, Place, Sign, Ways
 from companion.essences import REMNANT, Essence
 from companion.journal import MAP
 from companion.ocr import letters
@@ -110,17 +110,48 @@ BAG_SHIFT = 0.311
 # It takes at most so long until the character stands still.
 STANDS = 1.5
 
+# So close the character goes to a shrine, from so far away it can be clicked, and for so long at most it tries to get
+# there. So often it is clicked. While the pointer is on it, its name is in the middle at the top of the window.
+BESIDE_SHRINE, SHRINE_REACH, SHRINE_WAY, SHRINE_CLICKS = 0.2, 0.32, 45.0, 4
+NAMED = 0.35, 0.0, 0.65, 0.08
+IS_SHRINE = re.compile(r"([a-z]*?)\W*[sg5]?hr[il1]ne\b", re.IGNORECASE)
+# So long the small map is looked at before there is none.
+NO_SHRINE = 3.0
+
 LEFT_OVER = re.compile(r"(more than )?(\d+) monsters? remain", re.IGNORECASE)
 NOBODY = "没看到佣兵，W 没有人可以链接，我先停下来。"
 NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣兵在不在，处理好再叫我。"
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
 SET_OUT = (
-    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，精华怪也放出来打。{remnants}"
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，激活神龛，精华怪也放出来打。{remnants}"
     "先别动鼠标，轻按一下键我就停。"
 )
 USES_REMNANTS = "碰到带紫精华的，背包里有腐化宝珠（Remnant of Corruption）就用一颗。"
 NOT_HERE = "先进到地图里再说“清图”，我只在异界地图里打。"
+
+
+TO_SHRINES = "好，我去激活附近的神龛，路上碰到怪会打。先别动鼠标，轻按一下键我就停。"
+NO_SHRINES = "小地图上没看到还没激活的神龛，走近一点再叫我。"
+
+
+async def shrines(guide: Wanderer) -> str:
+    """Goes to all shrines that the small map shows. Gives what the player is told then."""
+    p = guide.p
+    if not MAP.match(guide.area):
+        return "先进到地图里再说“激活神龛”，我只在异界地图里打。"
+    control.letters_only()
+    p.in_front()
+    p.view = await p.look()
+    await guide.clear()
+    p.companion.begin_trade(TO_SHRINES)
+    work = Clearing(guide, only_shrines=True)
+    try:
+        await work.go()
+    except Explored:
+        pass
+    p.changed = True
+    return work.woken() or NO_SHRINES
 
 
 async def clear(guide: Wanderer, remnants: bool = True) -> str:
@@ -141,7 +172,7 @@ async def clear(guide: Wanderer, remnants: bool = True) -> str:
     p.changed = True
     minutes = max(1, round((clock() - begin) / 60))
     left = await work.remaining()
-    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.freed()}{left}"
+    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{left}"
 
 
 def is_remnant(name: str) -> bool:
@@ -159,7 +190,11 @@ class Clearing(Walk):
     longest = 2 * LONGEST
 
     def __init__(
-        self, guide: Wanderer, skills: Skills = Skills(), remnants: bool = True
+        self,
+        guide: Wanderer,
+        skills: Skills = Skills(),
+        remnants: bool = True,
+        only_shrines: bool = False,
     ) -> None:
         # No sign on the small map ends this walk.
         super().__init__(guide, ())
@@ -212,6 +247,15 @@ class Clearing(Walk):
         self.changed: list[Place] = []
         self.tough_until = 0.0
         self.on_held = list(ON_HELD)
+        # Whether the way ends when there is no shrine any more, and since when none was seen.
+        self.only_shrines = only_shrines
+        self.none_since: float | None = None
+        # The names of the shrines that are active now, the places of those and of the ones that are left alone, which
+        # is next and since when, and how often it was not found.
+        self.active: list[str] = []
+        self.past: list[Place] = []
+        self.shrine: tuple[Place, float] | None = None
+        self.lost = 0
 
     # ---- What there is to do
 
@@ -233,6 +277,11 @@ class Clearing(Walk):
                 # What they have dropped lies there now.
                 self.searched = 0.0
             return True
+        if shrine := self.beside_shrine():
+            await self.touch(shrine)
+            return True
+        if self.only_shrines:
+            return False
         if held := self.beside_held():
             await self.release(held)
             return True
@@ -391,6 +440,8 @@ class Clearing(Walk):
                 self.far_prey = now, self.stands_at(those[0])
 
     def choose(self, ways: Ways) -> Goal | None:
+        if self.only_shrines:
+            return self.to_shrine(ways)
         if self.far_prey:
             when, place = self.far_prey
             now, near = clock(), math.dist(place, self.chart.at) < BESIDE * UNIT
@@ -403,18 +454,137 @@ class Clearing(Walk):
             self.far_prey = None
         else:
             self.chasing = None
-        return self.to_held(ways) or super().choose(ways)
+        # What a shrine gives helps against the monsters that essences hold.
+        return self.to_shrine(ways) or self.to_held(ways) or super().choose(ways)
+
+    # ---- Shrines
+
+    def all_shrines(self) -> list[Sign]:
+        """The signs of those that are not active yet, the nearest first."""
+        return self.left_to_do(SHRINE, self.past)
+
+    def left_to_do(self, kind: str, done: list[Place]) -> list[Sign]:
+        signs = [
+            sign
+            for sign in self.chart.seen(kind)
+            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in done)
+        ]
+        return sorted(signs, key=lambda sign: math.dist(sign.at, self.chart.at))
+
+    def to_shrine(self, ways: Ways) -> Goal | None:
+        """The way to the nearest of them, if there is one."""
+        now = clock()
+        for sign in self.all_shrines():
+            goal = ways.to(sign.at, BESIDE_SHRINE)
+            if goal is None:
+                continue
+            if not self.shrine or math.dist(self.shrine[0], sign.at) > BESIDE * UNIT:
+                self.shrine, self.lost = (sign.at, now), 0
+                self.p.note("小地图上有神龛，走过去")
+            elif now - self.shrine[1] > SHRINE_WAY:
+                self.pass_by(sign, "走不到那座神龛")
+                continue
+            return goal
+        return None
+
+    def beside_shrine(self) -> Sign | None:
+        for sign in self.all_shrines():
+            if math.dist(sign.at, self.chart.at) < SHRINE_REACH * UNIT:
+                return sign
+        return None
+
+    def pass_by(self, sign: Sign, why: str) -> None:
+        if why:
+            self.p.note(f"{why}，先不管它")
+        self.past.append(sign.at)
+        self.shrine, self.lost = None, 0
+
+    async def touch(self, sign: Sign) -> None:
+        """Clicks a shrine until its sign is gone from the small map."""
+        p = self.p
+        self.halt()
+        p.companion.show("激活神龛……")
+        self.shown = ""
+        await self.stand()
+        name = ""
+        for _ in range(SHRINE_CLICKS):
+            if (found := await self.find_shrine(sign)) is None:
+                break
+            at, name = found
+            p.in_front()
+            self.pointed = at
+            await control.click_at(*p.on_screen(at))
+            await asyncio.sleep(CLICKED)
+            # The first click lets the character walk to it.
+            await self.stand()
+            if not self.on_map(sign, SHRINE):
+                break
+            if not await self.glance() or self.low > 1 or self.prey():
+                return
+        if name and await self.uncover() and not self.on_map(sign, SHRINE):
+            p.note(f"神龛激活了：{name}")
+            self.active.append(name)
+            self.pass_by(sign, "")
+            # Some shrines make the monsters around them so strong that nothing could hurt them. That is over now.
+            self.ignored.clear()
+            self.last_change = clock()
+            return
+        self.lost += 1
+        if self.lost > MOST_TRIES:
+            self.pass_by(sign, "点不到那座神龛")
+
+    async def find_shrine(self, sign: Sign) -> tuple[scene.Point, str] | None:
+        """Where in the window the shrine with this sign is, and its name, once the game has said it."""
+        async for at, image in self.around(sign, ON_HELD):
+            if name := await asyncio.to_thread(self.shrine_named, image):
+                return at, name
+        return None
+
+    async def around(
+        self, sign: Sign, asides: Sequence[scene.Point]
+    ) -> AsyncIterator[tuple[scene.Point, Image.Image]]:
+        """Takes the pointer to one place after the other near what has this sign, and gives a picture of each."""
+        p = self.p
+        wide = p.view.size[0] / p.view.size[1]
+        way = tuple((a - b) / UNIT for a, b in zip(sign.at, self.chart.at, strict=True))
+        x, y = places.window(way, wide)
+        for right, down in asides:
+            at = x + right / wide, y + down
+            if not (0.02 < at[0] < 0.98 and 0.02 < at[1] < LOWEST):
+                continue
+            p.in_front()
+            self.pointed = at
+            control.move_pointer(*p.on_screen(at))
+            await asyncio.sleep(control.HOVER_S)
+            if (image := await self.picture()) is None:
+                return
+            yield at, image
+
+    @staticmethod
+    def shrine_named(image: Image.Image) -> str:
+        """The name of the shrine below the pointer. Empty if there is none."""
+        wide, high = image.size
+        left, top, right, bottom = NAMED
+        box = left * wide, top * high, right * wide, bottom * high
+        said = " ".join(
+            word.text for word in ocr.read(image.crop(tuple(map(round, box))))
+        )
+        found = IS_SHRINE.search(said)
+        return f"{found[1].capitalize()} Shrine".strip() if found else ""
+
+    def woken(self) -> str:
+        """What the player is told about the shrines at the end."""
+        said = ""
+        if self.active:
+            said = f"激活了 {len(self.active)} 座神龛（{'、'.join(self.active)}）。"
+        missed = len(self.past) - len(self.active) + len(self.all_shrines())
+        return said + (f"还有 {missed} 座神龛没激活成。" if missed else "")
 
     # ---- Monsters that essences hold
 
     def all_held(self) -> list[Sign]:
         """The signs of those that are still to be freed, the nearest first."""
-        signs = [
-            sign
-            for sign in self.chart.seen(ESSENCE)
-            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.done_with)
-        ]
-        return sorted(signs, key=lambda sign: math.dist(sign.at, self.chart.at))
+        return self.left_to_do(ESSENCE, self.done_with)
 
     def to_held(self, ways: Ways) -> Goal | None:
         """The way to the nearest of them, if there is one."""
@@ -496,7 +666,7 @@ class Clearing(Walk):
         """The monster is not found any more, or others came. Only its sign on the small map tells whether it is free.
         If it is not, the next try begins when those around it are dead, but there are not many.
         """
-        if await self.uncover() and not self.on_map(sign):
+        if await self.uncover() and not self.on_map(sign, ESSENCE):
             if self.begun:
                 self.set_free(sign)
             else:
@@ -506,12 +676,12 @@ class Clearing(Walk):
         if self.not_found > MOST_TRIES:
             self.leave_alone(sign, "没找到精华怪在哪")
 
-    def on_map(self, sign: Sign) -> bool:
+    def on_map(self, sign: Sign, kind: str) -> bool:
         """Whether the last look at the small map shows this sign."""
         (x, y), (left, top) = self.chart.at, MIDDLE
         return any(
             math.dist((x + a - left, y + b - top), sign.at) < BESIDE * UNIT
-            for a, b in self.marks.signs[ESSENCE]
+            for a, b in self.marks.signs[kind]
         )
 
     def set_free(self, sign: Sign) -> None:
@@ -718,6 +888,12 @@ class Clearing(Walk):
     # ---- Walking
 
     async def steer(self) -> None:
+        if self.only_shrines and self.goal is None:
+            self.none_since = self.none_since or clock()
+            if clock() - self.none_since > NO_SHRINE:
+                raise Explored(NO_SHRINES)
+            return
+        self.none_since = None
         await super().steer()
         now = clock()
         if not self.down or now - self.dashed < DASHES:

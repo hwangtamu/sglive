@@ -18,6 +18,7 @@ from companion.chart import (  # noqa: E402
     HELD,
     MIDDLE,
     PORTAL,
+    SHRINE,
     SURE,
     UNIT,
     WAYPOINT,
@@ -31,6 +32,7 @@ from tests.wilds import (
     WALL,
     Land,
     Wilds,
+    _bowl,
     _crystals,
     _paint,
 )  # noqa: E402
@@ -257,20 +259,25 @@ def test_signs_are_known_by_their_colours(game: Wilds) -> None:
     assert near(marks.signs[WAYPOINT][0], truth("WAYPOINT")) < 3
     assert near(marks.signs[PORTAL][0], truth(HIDEOUT)) < 3
     assert near(marks.signs[EXIT][0], truth("LIONEYE'S WATCH")) < 3
-    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0]
+    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0, 0]
 
 
 @pytest.mark.parametrize("ground", [(8.0, 12.0, 30.0), (60.0, 50.0, 40.0)])
-def test_the_sign_of_a_monster_that_essences_hold(game: Wilds, ground) -> None:
+@pytest.mark.parametrize("kind, draw", [(ESSENCE, _crystals), (SHRINE, _bowl)])
+def test_signs_that_are_known_by_their_shape(
+    game: Wilds, kind: str, draw, ground
+) -> None:
     game.ground = ground
     picture = chart.square(game.corner(0, 0.27)[0]).copy()
-    _crystals(picture, 160, 230)
-    _crystals(picture, round(MIDDLE[0]) - chart.HELD, 200)
+    draw(picture, 160, 230)
+    draw(picture, round(MIDDLE[0]) - chart.HELD, 200)
     marks = chart.read(picture)
-    assert near(marks.signs[ESSENCE][0], (160, 230)) < 2
+    assert near(marks.signs[kind][0], (160, 230)) < 2
     # That one is farther away.
-    assert near(marks.far[ESSENCE][0], (MIDDLE[0] - chart.HELD, 200)) < 2
-    assert len(marks.signs[ESSENCE]) == len(marks.far[ESSENCE]) == 1
+    assert near(marks.far[kind][0], (MIDDLE[0] - chart.HELD, 200)) < 2
+    assert len(marks.signs[kind]) == len(marks.far[kind]) == 1
+    other = {ESSENCE: SHRINE, SHRINE: ESSENCE}[kind]
+    assert not marks.signs[other] and not marks.far[other]
 
 
 def test_letters_that_shine_through_are_no_signs(game: Wilds) -> None:
