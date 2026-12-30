@@ -186,8 +186,8 @@ FIGHTS = re.compile(
     re.IGNORECASE,
 )
 SPARED = re.compile(
-    r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:再)?用(?:精华|腐化)*(?:宝珠|残余|残片|遗骸)(?:了|吧)?[。.!！]?$|"
-    r" (?:but )?(?:without|do ?n[o']t use)(?: the| any)? remnants?(?: of corruption)?[.!]?$",
+    r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:再)?用(?:精华|腐化|瓦尔)*(?:宝珠|残余|残片|遗骸)(?:了|吧)?[。.!！]?$|"
+    r" (?:but )?(?:without|do ?n[o']t use)(?: the| any)? (?:vaal orbs?|remnants?(?: of corruption)?)[.!]?$",
     re.IGNORECASE,
 )
 # Where the character stands in the window.
@@ -1059,13 +1059,13 @@ class Wanderer(Navigator):
             self.p.note(f"没能存下拼好的地图：{error}")
 
     async def answer(self, words: str) -> str | None:
-        # "清图，别用宝珠" keeps the remnants of corruption.
+        # "清图，别用宝珠" keeps the Vaal Orbs.
         plain, kept = SPARED.subn("", re.sub(r"[\s,，]+", " ", words.strip()))
         if FIGHTS.fullmatch(plain):
             # That module is made of this one.
             from companion import clearing
 
-            return await clearing.clear(self, remnants=not kept)
+            return await clearing.clear(self, vaal_orbs=not kept)
         if wish := wished(words, self.area):
             return await self.fulfil(wish)
         return await super().answer(words)

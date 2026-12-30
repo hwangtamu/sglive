@@ -21,7 +21,7 @@ from typing import NamedTuple
 from companion import bars, control, essences, loot, ocr, places, scene
 from companion.bars import Bar
 from companion.chart import ESSENCE, MIDDLE, UNIT, Goal, Place, Sign, Ways
-from companion.essences import REMNANT, Essence
+from companion.essences import VAAL_ORB, Essence
 from companion.journal import MAP
 from companion.ocr import letters
 from companion.play import Action, Stopped
@@ -116,14 +116,14 @@ NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
 SET_OUT = (
-    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，精华怪也放出来打。{remnants}"
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货和暗金，精华怪也放出来打。{vaal_orbs}"
     "先别动鼠标，轻按一下键我就停。"
 )
-USES_REMNANTS = "碰到带紫精华的，背包里有腐化宝珠（Remnant of Corruption）就用一颗。"
+USES_VAAL_ORBS = "碰到带紫精华的，背包里有瓦尔宝珠（Vaal Orb）就用一颗。"
 NOT_HERE = "先进到地图里再说“清图”，我只在异界地图里打。"
 
 
-async def clear(guide: Wanderer, remnants: bool = True) -> str:
+async def clear(guide: Wanderer, vaal_orbs: bool = True) -> str:
     """Clears the map that the character is in. Gives what the player is told then."""
     p = guide.p
     if not MAP.match(guide.area):
@@ -132,8 +132,8 @@ async def clear(guide: Wanderer, remnants: bool = True) -> str:
     p.in_front()
     p.view = await p.look()
     await guide.clear()
-    p.companion.begin_trade(SET_OUT.format(remnants=USES_REMNANTS * remnants))
-    begin, work = clock(), Clearing(guide, remnants=remnants)
+    p.companion.begin_trade(SET_OUT.format(vaal_orbs=USES_VAAL_ORBS * vaal_orbs))
+    begin, work = clock(), Clearing(guide, vaal_orbs=vaal_orbs)
     try:
         await work.go()
     except Explored:
@@ -144,8 +144,8 @@ async def clear(guide: Wanderer, remnants: bool = True) -> str:
     return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.freed()}{left}"
 
 
-def is_remnant(name: str) -> bool:
-    return letters(name).startswith(letters(REMNANT))
+def is_vaal_orb(name: str) -> bool:
+    return letters(name).startswith(letters(VAAL_ORB))
 
 
 def over(sign: Sign) -> Place:
@@ -159,7 +159,7 @@ class Clearing(Walk):
     longest = 2 * LONGEST
 
     def __init__(
-        self, guide: Wanderer, skills: Skills = Skills(), remnants: bool = True
+        self, guide: Wanderer, skills: Skills = Skills(), vaal_orbs: bool = True
     ) -> None:
         # No sign on the small map ends this walk.
         super().__init__(guide, ())
@@ -197,8 +197,8 @@ class Clearing(Walk):
         self.search: asyncio.Task[list[loot.Drop]] | None = None
         self.searched = 0.0
         self.tried: dict[str, int] = {}
-        # Whether a remnant may be used, how many were, and which monsters had purple essences when there was none.
-        self.remnants = remnants
+        # Whether a Vaal Orb may be used, how many were, and which monsters had purple essences when there was none.
+        self.vaal_orbs = vaal_orbs
         self.used, self.missed = 0, 0
         # The places of monsters that essences hold which are free by now or are left alone, and how many are free.
         self.done_with: list[Place] = []
@@ -207,7 +207,7 @@ class Clearing(Walk):
         self.held: tuple[Place, float] | None = None
         self.resting: float | None = None
         self.not_found = 0
-        # Whether that one was clicked already, and the places of those that a remnant was used on. It works only once.
+        # Whether that one was clicked already, and the places of those that a Vaal Orb was used on. It works only once.
         self.begun = False
         self.changed: list[Place] = []
         self.tough_until = 0.0
@@ -449,7 +449,7 @@ class Clearing(Walk):
         self.not_found, self.begun = 0, False
 
     async def release(self, sign: Sign) -> None:
-        """Reads what essences the monster has, uses a remnant on it if they are worth it, and sets it free."""
+        """Reads what essences the monster has, uses a Vaal Orb on it if they are worth it, and sets it free."""
         p, now = self.p, clock()
         self.halt()
         own, self.resting = self.seen.own, self.resting or now
@@ -468,7 +468,7 @@ class Clearing(Walk):
             "精华怪：" + ("、".join(one.spoken for one in names) or "没读出是什么精华")
         )
         new = all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.changed)
-        if self.remnants and new and essences.worth_a_remnant(names):
+        if self.vaal_orbs and new and essences.worth_a_vaal_orb(names):
             await self.corrupt(sign, names)
             await self.stand()
             if (found := await self.find_held(sign)) is None:
@@ -616,27 +616,27 @@ class Clearing(Walk):
         return [word.text for word in ocr.read(image.crop(tuple(map(round, box))))]
 
     async def corrupt(self, sign: Sign, names: list[Essence]) -> None:
-        """Uses a remnant on the monster, if there is one in the inventory. That is open for as long."""
+        """Uses a Vaal Orb on the monster, if there is one in the inventory. That is open for as long."""
         p, guide = self.p, self.guide
         p.view = await p.look()
         p.in_front()
         await p.press("i")
         if letters(guide.seen.right) != "inventory":
-            p.note("没能打开背包找腐化宝珠")
+            p.note("没能打开背包找瓦尔宝珠")
             return
         try:
-            cell = await guide.lies_at(is_remnant, guide.area)
+            cell = await guide.lies_at(is_vaal_orb, guide.area)
             if cell is None:
-                p.note("背包里没有腐化宝珠")
-                self.remnants, self.missed = False, self.missed + 1
+                p.note("背包里没有瓦尔宝珠")
+                self.vaal_orbs, self.missed = False, self.missed + 1
                 return
             # Nothing may be on the pointer before it is clear where the monster is by now.
             found = await self.find_held(sign, BAG_SHIFT)
             if found is None:
-                p.note("开着背包没找到那只精华怪，宝珠先不用")
+                p.note("开着背包没找到那只精华怪，瓦尔宝珠先不用")
                 return
             p.in_front()
-            await p.press_button(Action("rclick", "", f"rclick {REMNANT}"), cell.at)
+            await p.press_button(Action("rclick", "", f"rclick {VAAL_ORB}"), cell.at)
             await asyncio.sleep(control.HOVER_S)
             p.in_front()
             await control.click_at(*p.on_screen(found[0]))
@@ -645,11 +645,11 @@ class Clearing(Walk):
             self.begun, self.tough_until = True, clock() + TOUGH_FOR
             after = await self.find_held(sign, BAG_SHIFT)
             if after and after[1] == names:
-                p.note("用了腐化宝珠，但精华没有变，可能没点中")
+                p.note("用了瓦尔宝珠，但精华没有变，可能没点中")
                 return
             self.used += 1
             now = "、".join(one.spoken for one in after[1]) if after else "怪不在原处了"
-            p.note(f"用了一颗腐化宝珠：{now}")
+            p.note(f"用了一颗瓦尔宝珠：{now}")
         finally:
             p.in_front()
             p.view = await p.look()
@@ -660,9 +660,9 @@ class Clearing(Walk):
         """What the player is told about these monsters at the end."""
         said = f"放出来 {self.freed_ones} 只精华怪。" if self.freed_ones else ""
         if self.used:
-            said += f"用了 {self.used} 颗腐化宝珠。"
+            said += f"用了 {self.used} 颗瓦尔宝珠。"
         if self.missed:
-            said += "碰到了带紫精华的，但背包里没有腐化宝珠。"
+            said += "碰到了带紫精华的，但背包里没有瓦尔宝珠。"
         return said + (
             f"还有 {left} 只精华怪走不到。" if (left := len(self.all_held())) else ""
         )

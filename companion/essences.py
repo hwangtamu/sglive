@@ -4,7 +4,7 @@ They stand still, are of a pale blue, and have no bar over the head. The small m
 is, and what the game says about the monster below the pointer lists its essences. Each click breaks some of the
 crystals. After three of them the monster is free, and those around it too. It drops all these essences when it dies.
 
-A Remnant of Corruption can change them first, once. That can go wrong too: the monster gets out at once and stronger.
+A Vaal Orb can change them first, once. That can go wrong too: the monster gets out at once and stronger.
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ from typing import NamedTuple
 
 from companion import wishes
 
-REMNANT = "Remnant of Corruption"
+VAAL_ORB = "Vaal Orb"
 # The last line of what the game says: "The monster is imprisoned by powerful Essences."
 HELD = re.compile("impris")
 ESSENCE = re.compile(f"({'|'.join(map(str.lower, wishes.TIERS))})?essenceof([a-z]+)")
-# The purple ones. Only out of these a remnant can make one of those without a tier, which are found nowhere else.
+# The purple ones. Only out of these a Vaal Orb can make one of those without a tier, which are found nowhere else.
 PURPLE = {"Misery", "Envy", "Dread", "Scorn"}
 ALIKE = 0.7
 
@@ -48,8 +48,8 @@ def told(lines: Iterable[str]) -> list[Essence] | None:
     return found
 
 
-def worth_a_remnant(essences: Sequence[Essence]) -> bool:
-    """Whether a remnant is used on a monster with these. One that has an essence without a tier was corrupted already,
+def worth_a_vaal_orb(essences: Sequence[Essence]) -> bool:
+    """Whether a Vaal Orb is used on a monster with these. One that has an essence without a tier was corrupted already,
     and then nothing can change it any more."""
     moods = {one.mood for one in essences}
     return bool(moods & PURPLE) and not moods & set(wishes.ALONE)
