@@ -47,6 +47,8 @@ CROSSES = {"left": (586, 60), "right": (1695, 60)}
 GOLD, WHITE, GREY = "#c8a050", "#f0f0e8", "#8c8c84"
 # From the name of somebody who can be hired to the line below it, and how far the body reaches down from there.
 RANK, HIRED_BODY = 32, 174
+# The entries of the menu that Escape opens, in the middle of the window.
+MENU = "CONTINUE", "OPTIONS", "EXIT TO CHARACTER SELECTION", "EXIT PATH OF EXILE"
 # The icons on the map that a waypoint opens stand below each other here. This is what the game says about each of them.
 ICONS = 573, {
     223: "Click to travel to the Monastery of the Keepers",
@@ -118,6 +120,8 @@ class Hideout:
         # Whether the map of the world is open, since when the pointer rests, and what happens when the character has
         # travelled home.
         self.world_open, self.rests = False, 0.0
+        # Whether the menu that Escape opens is there. The keyboard belongs to it, and only its CONTINUE shuts it.
+        self.menu_open = False
         self.home: Callable[[], None] = lambda: setattr(self, "place", (0.0, 0.0))
         # What can be seen while another area loads: the old one, or nothing. The first takes so many seconds, and then
         # the second does.
@@ -149,6 +153,12 @@ class Hideout:
 
     def front_app(self) -> tuple[int, str]:
         return self.front
+
+    def bring_to_front(self, process: int) -> bool:
+        if process != GAME[0]:
+            return False
+        self.front = GAME
+        return True
 
     def capture(self, process: int, cursor: bool = True) -> SimpleNamespace:
         self.captures += 1
@@ -246,7 +256,8 @@ class Hideout:
             elif kind == "LeftMouseUp":
                 self.click(LEFT_CTRL in self.held)
         elif "text" in event:
-            if kind == "KeyDown" and self.focus:
+            # Typed letters go to the window in front, which need not be the game.
+            if kind == "KeyDown" and self.focus and self.front == GAME:
                 self.draft += event["text"]
         elif kind == "KeyDown":
             self.held.add(code)
@@ -257,8 +268,8 @@ class Hideout:
     # ---- Input
 
     def press(self, key: str) -> None:
-        if self.loading:
-            # The letters that come after it are keys then.
+        if self.loading or self.front != GAME or self.menu_open:
+            # The letters that come after it are keys then. A key for another window, or for the menu, opens no chat.
             return
         if key in ("enter", "return"):
             if self.focus == "chat":
@@ -280,7 +291,12 @@ class Hideout:
             self.talk, self.hired = (), ""
 
     def click(self, ctrl: bool) -> None:
-        if self.loading:
+        if self.loading or self.front != GAME:
+            return
+        if self.menu_open:
+            self.done.append(self.pressed)
+            if self.pressed == "CONTINUE":
+                self.menu_open = False
             return
         if self.deaf:
             self.deaf -= 1
@@ -339,6 +355,11 @@ class Hideout:
     def target(self) -> str:
         """What the pointer is on, by its name."""
         x, y = self.pointer
+        if self.menu_open:
+            for line, name in enumerate(MENU):
+                if abs(x - CENTRE[0]) < 180 and abs(y - 400 - 50 * line) < 20:
+                    return name
+            return "menu"
         if self.bag_open and x > WIDTH - PANEL:
             index = self.cell()
             return "inventory" if index is None else f"cell {index}"
@@ -456,6 +477,9 @@ class Hideout:
             write(CENTRE[0], 200 + 30 * line, text, 18, GOLD)
         for line, text in enumerate(self.chat):
             write(20, 620 + 20 * line, text, 14, GREY, "lm")
+        if self.focus == "chat" and self.draft:
+            # What stands in the chat's input line, above the life globe.
+            write(20, 760, self.draft, 14, WHITE, "lm")
         write(20, 745, f"Life {self.life}", 14, anchor="lm")
         write(WIDTH - 230, 150, "Alva", 14)
         for name, (x, y) in self.people.items():
@@ -511,6 +535,10 @@ class Hideout:
                 (640, 820, "DISMISS"),
             ):
                 write(x, y, text, 15)
+        if self.menu_open:
+            pen.rectangle((560, 340, 1168, 620), "black", GOLD)
+            for line, name in enumerate(MENU):
+                write(CENTRE[0], 400 + 50 * line, name, 18, GOLD)
         self.draw_more(image, words, write)
         if self.bag_open:
             self.draw_bag(pen, write)

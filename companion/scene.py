@@ -835,6 +835,36 @@ def titled(scene: Scene) -> bool:
     return bool(scene.left or scene.wide or scene.right)
 
 
+# The entries of the menu that Escape opens. It stands in the middle and has no title, so neither `covered` nor
+# `titled` sees it, but the keyboard belongs to it while it is there: Enter opens no chat behind it.
+MENU = {"continue", "options", "exittocharacterselection", "exitpathofexile"}
+
+
+def menu(scene: Scene) -> Thing | None:
+    """The CONTINUE of that menu, if it is open. One entry alone can be a name in the world, so another one of them
+    has to stand in the middle too."""
+    entries = {
+        letters(thing.text): thing
+        for thing in scene.things
+        if thing.part == MIDDLE
+        and letters(thing.text) in MENU
+        and 0.3 < thing.at[0] < 0.7
+    }
+    return entries.get("continue") if len(entries) > 1 else None
+
+
+def draft(words: Iterable[Word], size: tuple[int, int], text: str) -> bool:
+    """Whether `text` stands in the chat's input line, at the lower left above the life globe. What strangers say
+    stands higher up, and what was sent is gone from there, so this tells whether typing has landed in the chat."""
+    width, height = size
+    return any(
+        alike(word.text, text) >= ALIKE
+        and word.centre[0] < width / 2
+        and 0.68 * height < word.centre[1] < 0.9 * height
+        for word in words
+    )
+
+
 def _windows(scene: Scene) -> tuple[bool, ...]:
     # A mercenary's name and rank float together anywhere in the world.
     # A conversation has choices besides the name.

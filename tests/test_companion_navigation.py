@@ -98,6 +98,7 @@ def test_windows_take_a_while_to_go_away(
     player.view, player.press, player.look = view(), press, look
     monkeypatch.setattr(scene, "covered", bool)
     monkeypatch.setattr(scene, "titled", lambda seen: seen == "window")
+    monkeypatch.setattr(scene, "menu", lambda seen: None)
     monkeypatch.setattr(navigation, "LABEL_DELAY", 0)
     closing = navigation.Navigator(player).clear()
     if shown[-1] == "window":
@@ -463,6 +464,51 @@ def test_a_town_that_does_not_know_the_command(game: Hideout) -> None:
     assert game.sent == ["/hideout"] and "不让" in played.said
     # A scroll is of no use here.
     assert not game.bag_open and not game.done
+
+
+def in_a_town(game: Hideout) -> None:
+    """In a town, from which the command leads home."""
+    game.things = {"SILK": (100.0, -200.0)}
+    game.home = lambda: game.travel(HOME, {"MAP DEVICE": (330.0, 120.0)})
+
+
+@pytest.mark.parametrize("trouble", ["terminal", "menu", "draft", "chat open"])
+def test_the_command_home_survives_what_blocks_it(game: Hideout, trouble: str) -> None:
+    """Another window in front, the menu that Escape opens, and a chat that is open already have all kept the
+    command from landing. It is only sent once the chat's input line shows it."""
+    in_a_town(game)
+    if trouble == "terminal":
+        game.front = 999, "WindowsTerminal.exe"
+    elif trouble == "menu":
+        game.menu_open = True
+    elif trouble == "draft":
+        game.focus, game.draft = "chat", "/hideout"
+    else:
+        game.focus = "chat"
+    played = request(game, "回藏身处", area="1_1_town")
+    assert played.said == "到藏身处了。" and not played.asked
+    assert game.journal.state.area_id == HOME and game.front == GAME
+    assert not game.menu_open and not game.bag_open and not game.held
+    # What was sent: the command, and before it at most the empty line that shut an open chat.
+    assert game.sent[-1] == "/hideout" and game.sent.count("/hideout") == 1
+    if trouble == "menu":
+        assert "CONTINUE" in game.done
+
+
+def test_the_escape_menu_and_the_chat_line_are_seen() -> None:
+    words = [Word("CONTINUE", 800, 390, 928, 410), Word("OPTIONS", 810, 440, 918, 460)]
+    seen = scene.arrange(words, (1728, 1000))
+    assert scene.menu(seen).text == "CONTINUE"
+    # One entry alone is a name in the world, and no menu.
+    assert scene.menu(scene.arrange(words[:1], (1728, 1000))) is None
+    # The command in the chat's input line, and the same word higher up or on the right.
+    assert scene.draft([Word("/hideout", 20, 750, 110, 770)], (1728, 1000), "/hideout")
+    assert not scene.draft(
+        [Word("hideout", 20, 600, 110, 620)], (1728, 1000), "/hideout"
+    )
+    assert not scene.draft(
+        [Word("/hideout", 1400, 750, 1490, 770)], (1728, 1000), "/hideout"
+    )
 
 
 def test_what_was_seen_once_is_found_from_elsewhere(game: Hideout) -> None:

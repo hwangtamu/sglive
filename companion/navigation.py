@@ -76,8 +76,9 @@ PORTAL_WAIT, COMMAND_WAIT, LEAVE_WAIT, LOAD_WAIT = 4.0, 6.0, 15.0, 45.0
 # So long after it has begun to load an area it surely shows it, if its log does not say so. That is the case if the
 # game speaks another language.
 SURELY = 8.0
-# So often a command is typed. The game can miss it.
-MOST_TYPED = 2
+# So often a command is typed. The game can miss it, and one try can be spent on finding out that the chat was
+# already open, or that a menu stood in the way.
+MOST_TYPED = 3
 # How long names take to appear, and how long after a step a window can still open. A window takes a while to go away.
 # If it is there after so many more looks, the key is pressed once more. So often it is pressed and looked in all.
 LABEL_DELAY, STEP_DELAY = 0.25, 0.55
@@ -350,6 +351,15 @@ class Navigator:
         that was opened from it."""
         p, last, looks = self.p, None, 0
         for _ in range(CLOSES):
+            if button := scene.menu(self.seen):
+                # The menu that Escape opens has no title and covers nothing that `covered` counts, and the space
+                # bar does not close it. Its own CONTINUE does, without the forbidden key.
+                p.in_front()
+                p.note("关掉 Esc 菜单：点 CONTINUE")
+                await p.press_button(Action("click", "", "click CONTINUE"), button.at)
+                await p.settle(p.view)
+                last, looks = None, 0
+                continue
             if not scene.covered(self.seen):
                 return
             titled = scene.titled(self.seen)
@@ -364,7 +374,7 @@ class Navigator:
             else:
                 # Loose words can be anywhere in the world.
                 return
-        if scene.titled(self.seen):
+        if scene.titled(self.seen) or scene.menu(self.seen):
             raise Stopped("窗口挡住了路，没法走。")
 
     @contextlib.contextmanager
@@ -386,6 +396,9 @@ class Navigator:
             return False
         control.letters_only()
         p.companion.show("先回藏身处……")
+        # The request can be old, and another window can have the keyboard by now. What is pressed from here on is
+        # meant for the game.
+        await p.to_front()
         p.view = await p.look()
         await self.clear()
         if not await self.by_command() and not await self.by_name():
@@ -398,21 +411,35 @@ class Navigator:
         return True
 
     async def by_command(self) -> bool:
-        """Types the command for the hideout, which only works in towns. False if the game does not take it."""
+        """Types the command for the hideout, which only works in towns. False if the game does not take it.
+
+        Nothing is taken for typed before the chat's input line shows it. Enter only opens the chat if it is shut,
+        and shuts it if it is open; a menu or another window in front takes the keys instead, and the letters then
+        open windows of their own. Sending blindly in any of those states leaves the next try in the same state.
+        """
         p = self.p
         if not TOWN.match(self.area):
             return False
         for _ in range(MOST_TYPED):
+            await p.to_front()
+            p.view = await p.look()
+            await self.clear()
             if scene.titled(self.seen) or self.seen.found.bag is not None:
                 raise Stopped("还有窗口开着，没法回藏身处。")
             p.note("从城镇回藏身处：/hideout")
-            p.in_front()
-            await p.press("enter")
-            p.in_front()
-            await p.write("/hideout")
-            p.in_front()
+            if not scene.draft(p.view.words, p.view.size, "/hideout"):
+                # It does not stand there from an earlier try, with the chat still open.
+                await p.to_front()
+                await p.press("enter")
+                await p.to_front()
+                await p.write("/hideout")
+                if not scene.draft(p.view.words, p.view.size, "/hideout"):
+                    p.note("聊天框里没看到 /hideout，不发送，清掉挡路的再来")
+                    continue
+            await p.to_front()
             self.refused = scene.refusals(p.view.words)
             await p.press("enter")
+            p.chatting = False
             if await self.arrive(lambda: self.at_home, COMMAND_WAIT):
                 return True
             if self.refusal():
@@ -521,7 +548,9 @@ class Navigator:
         until = begun + (seconds or LEAVE_WAIT)
         while time.monotonic() < until:
             await asyncio.sleep(LABEL_DELAY)
-            p.in_front()
+            # The way home is already taken. Another window coming to the front while the area loads is no reason
+            # to give up on confirming it.
+            await p.to_front()
             now = time.monotonic()
             if there() and not loads:
                 loads, until = now, now + LOAD_WAIT

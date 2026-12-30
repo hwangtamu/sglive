@@ -662,6 +662,16 @@ class Player:
             self.note(f"前台已切换：{front!r}（{current}），游戏是 {self.process}")
             raise Stopped("游戏不在前台或窗口已关闭，已停止操作。")
 
+    async def to_front(self) -> None:
+        """Brings the game to the front, where it gets the keyboard, and checks that it is there. What is typed or
+        clicked before that goes to whatever window is in front instead. Only the module for Windows knows how to
+        bring it back; elsewhere the game has to be in front already, as `in_front` insists."""
+        bring = getattr(self.desktop, "bring_to_front", None)
+        if bring is not None and self.desktop.front_app()[0] != self.process:
+            self.note("把游戏窗口带到前台")
+            await asyncio.to_thread(bring, self.process)
+        self.in_front()
+
     async def uncover(self, listed: Scene) -> None:
         """Takes the pointer away if it hides cells that were in the list."""
         cells = {BAG, MAPS} & {thing.part for thing in listed.things}
