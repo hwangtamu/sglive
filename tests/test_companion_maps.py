@@ -356,6 +356,17 @@ def test_maps_come_out_of_the_stash(home) -> None:
     assert not game.used
 
 
+def test_taking_maps_rotates_through_the_page() -> None:
+    # A batch that does not fit in the inventory leaves the rest of the page behind, and putting the batch back fills
+    # the same cells again. The next batch therefore starts with the cells that were not taken from yet.
+    cells = [(at / 10, 0.0) for at in range(5)]
+    cell = (0.1, 0.1)
+    assert maps._rotated(cells, set(), cell) == cells
+    assert maps._rotated(cells, {cells[0], cells[1]}, cell) == cells[2:] + cells[:2]
+    # The grid is found afresh in every picture, so a cell can stand a little differently.
+    assert maps._rotated(cells, {(0.001, 0.002)}, cell) == cells[1:] + cells[:1]
+
+
 def test_there_are_fewer_maps_than_asked_for(home) -> None:
     player = home()
     game = player.game

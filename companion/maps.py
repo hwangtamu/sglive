@@ -483,6 +483,23 @@ class Ready(NamedTuple):
     card: Card
 
 
+def _was_taken(at: Point, taken_from: set[Point], cell: Point) -> bool:
+    """Whether a cell of the map tab is one that maps were taken from. The grid is found afresh in every picture, so
+    the same cell can stand a little differently each time."""
+    return any(
+        abs(at[0] - x) < cell[0] / 2 and abs(at[1] - y) < cell[1] / 2
+        for x, y in taken_from
+    )
+
+
+def _rotated(
+    cells: Sequence[Point], taken_from: set[Point], cell: Point
+) -> list[Point]:
+    """The cells of a page of the map tab, those that no map was taken from yet first."""
+    fresh = [at for at in cells if not _was_taken(at, taken_from, cell)]
+    return fresh + [at for at in cells if at not in fresh]
+
+
 class Mapper:
     """Understands what is to be done with maps, and does it."""
 
@@ -499,6 +516,10 @@ class Mapper:
         # was none.
         self.last_tier = last_tier
         self.desk = Desk(trader)
+        # The cells of the map tab that maps of each tier were taken from last, across requests. Putting maps back
+        # fills the same cells again, so without this a batch that does not fit in the inventory would take the same
+        # maps every time and never reach the ones behind them.
+        self.taken_from: dict[int, set[Point]] = {}
         # The last request, and the place on the Atlas that was opened last.
         self.last: Order | None = None
         self.opened = ""
@@ -883,6 +904,7 @@ class Mapper:
             return []
         before, new, tries = page.bag, list[Point](), 0
         others = iter(page.pages)
+        taken_from = self.taken_from.setdefault(tier, set())
         while len(new) < count and tries < TRIES and page.bag_free:
             if not page.maps:
                 # There are several pages for each tier.
@@ -891,9 +913,24 @@ class Mapper:
                 await hands.click(at)
                 page = await self.turned(lambda now: now.maps)
                 continue
-            await hands.click_each(page.maps[: count - len(new)], "ctrl")
+            ordered = _rotated(page.maps, taken_from, page.cell)
+            if taken_from and all(
+                _was_taken(at, taken_from, page.cell) for at in page.maps
+            ):
+                # Every cell here was taken from once, so the next round starts at the front again.
+                taken_from.clear()
+            elif taken_from:
+                fresh = len(page.maps) - sum(
+                    _was_taken(at, taken_from, page.cell) for at in page.maps
+                )
+                self.note(f"从仓库拿 {name}：这一页 {len(page.maps)} 张，先拿没拿过的 {fresh} 张")
+            chosen = ordered[: count - len(new)]
+            await hands.click_each(chosen, "ctrl")
             page = await self.bag()
-            tries += len(now := _new(page, before)) == len(new)
+            now = _new(page, before)
+            # The clicks are in order, so the ones that came are the first of those that were clicked.
+            taken_from.update(chosen[: len(now) - len(new)])
+            tries += len(now) == len(new)
             new = now
         self.note(f"从仓库拿 {name}：要 {count} 张，拿到 {len(new)} 张")
         self.full, self.stuck = not page.bag_free, bool(page.maps) and not new
