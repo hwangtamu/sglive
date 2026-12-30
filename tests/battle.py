@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from companion import places
+from companion import fates, places
 from companion.chart import MIDDLE
 from companion.clearing import (
     ABOVE,
-    BAG_SHIFT,
+    ORB_BELOW,
     OWN_BAR,
     SIGN_SIZES,
     SLOT_DOWN,
@@ -27,8 +27,8 @@ from companion.clearing import (
 )
 from companion.ocr import Word
 from PIL import Image, ImageDraw
-from tests.hideout import FRAME, HEIGHT, WIDTH, Item
-from tests.wilds import UNIT, Land, Place, Wilds, _bowl, _crystals
+from tests.hideout import FRAME, HEIGHT, WIDTH
+from tests.wilds import UNIT, Land, Place, Wilds, _bowl, _crystals, _pot
 
 WIDE = WIDTH / HEIGHT
 RED, GREEN, SHIELD = (165, 32, 28), (70, 162, 87), (153, 205, 187)
@@ -77,8 +77,17 @@ class Battle(Wilds):
         self.misses = 0
         # Whether nothing hurts the monsters while there is a shrine.
         self.guarded = False
-        # Whether a Vaal Orb is on the pointer, and what has become of those that were used.
-        self.using, self.vaal_orbs_used = False, 0
+        # How many Vaal Orbs the player has, and how many were used.
+        self.vaal_orbs = self.vaal_orbs_used = 0
+        # The cauldrons with the cards that each offers, those that the player has, those that lie where they are
+        # invoked, which window is open, for which cauldron, and which card was clicked in it.
+        self.pots: dict[Place, list[tuple[str, tuple[fates.Reward, ...]]]] = {}
+        self.own, self.placed, self.window = [], [], ""
+        self.pot, self.picked = None, None
+        # Where the witch is in the room of the boss, who waits there, and what was invoked.
+        self.witch: Place | None = None
+        self.guards: list[Monster] = []
+        self.invoked: list[str] | None = None
         # Whether something that the game says about what is below the pointer covers the small map, until the pointer
         # is somewhere else, and how often Tab was pressed.
         self.covered, self.tabs_pressed = False, 0
@@ -163,11 +172,111 @@ class Battle(Wilds):
         for one in self.prisoners:
             x, y = self.foot(one.at)
             aside = (self.pointer[0] / WIDTH - x) * WIDE, self.pointer[1] / HEIGHT - y
-            if abs(aside[0]) < 0.05 and -0.15 < aside[1] < -0.03:
+            if abs(aside[0]) < 0.05 and -0.15 < aside[1] < -0.01:
                 return one
         return None
 
+    def enter(self, area: str, at: str = "S") -> None:
+        if area != "arena":
+            super().enter(area, at)
+            return
+        # The room of a boss is a part of the same area.
+        self.land = self.lands[area]
+        self.place, self.goal, self.leading = self.land.inside("S"), None, False
+        self.land.uncover(self.place)
+        self.monsters, self.loaded = self.guards, self.clock() + 0.3
+
+    # ---- The windows of the league
+
+    def pots_here(self) -> list[Place]:
+        return [] if self.land is self.lands.get("arena") else list(self.pots)
+
+    def cards(self) -> list[tuple[str, tuple, float, float, str]]:
+        """The cards that are shown, where their names are, and in which row."""
+        down = 0.486 if self.window == "choose" else 0.535
+        rows = [("own", self.own, down + 0.1)]
+        if self.window == "choose":
+            rows.append(("offered", self.pots[self.pot], down - 0.335))
+        return [
+            (*card, 0.5 + (2 * n - len(those) + 1) * fates.HALF_CARD / WIDE, y, row)
+            for row, those, y in rows
+            for n, card in enumerate(those)
+            if card not in self.placed
+        ]
+
+    def discs(self) -> list[tuple[fates.Reward, float, float]]:
+        spread = {1: (0,), 2: (-1, 1), 3: (-2, 0, 2)}
+        return [
+            (reward, x + step * fates.ICON / WIDE, y + fates.ICONS)
+            for _, brings, x, y, _ in self.cards()
+            for reward, step in zip(brings, spread[len(brings)], strict=True)
+        ]
+
+    def click_window(self) -> None:
+        x, y = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
+        button = 0.486 if self.window == "choose" else 0.535
+        if abs(x - 0.5) * WIDE < 0.06 and abs(y - button) < 0.02:
+            if self.window == "invoke":
+                self.invoked, self.window = [name for name, _ in self.placed], ""
+            elif self.picked:
+                self.own.append(self.picked)
+                del self.pots[self.pot]
+                self.window = ""
+            return
+        for name, brings, left, top, row in self.cards():
+            if abs(x - left) * WIDE < 0.05 and 0 < y - top < 0.25:
+                if self.window == "invoke":
+                    self.placed.append((name, brings))
+                elif row == "offered":
+                    self.picked = name, brings
+
+    def shown(self) -> dict[str, tuple[float, float]]:
+        names = super().shown() if not self.window else {}
+        signs = [("SELECT A FATE", at) for at in self.pots_here() if not self.window]
+        if self.witch and self.invoked is None and self.land is self.lands.get("arena"):
+            signs += [("INVOKE FATES", self.witch)] * (not self.window)
+        for name, at in signs:
+            if self.off(at) < 0.8 * UNIT and self.clock() >= self.loaded:
+                way = ((a - b) / UNIT for a, b in zip(at, self.place, strict=True))
+                x, y = places.window(tuple(way), WIDE, places.ABOVE_GROUND)
+                names[name] = x * WIDTH, y * HEIGHT
+        return names
+
+    def draw_more(self, image: Image.Image, words, write) -> None:
+        super().draw_more(image, words, write)
+        if not self.window:
+            return
+        down = 0.486 if self.window == "choose" else 0.535
+        title = "Fates" if self.window == "choose" else "Invoke Fates"
+        write(WIDTH / 2, 0.06 * HEIGHT, title)
+        write(WIDTH / 2, down * HEIGHT, "CONFIRM")
+        write(WIDTH / 2 - 0.13 * HEIGHT, down * HEIGHT, f"{len(self.own)}/3")
+        for name, _, x, y, _ in self.cards():
+            write(x * WIDTH, y * HEIGHT, name)
+
     def click(self, ctrl: bool) -> None:
+        if self.window:
+            self.click_window()
+            return
+        x, y = self.pointer
+        for name, (a, b) in self.shown().items():
+            if abs(x - a) < 60 and abs(y - b) < 14:
+                if name == "SELECT A FATE":
+                    self.pot = min(self.pots, key=self.off)
+                    self.window, self.picked = "choose", None
+                    return
+                if name == "INVOKE FATES":
+                    self.window, self.placed = "invoke", []
+                    return
+        if self.vaal_orbs and (one := self.orb_at()):
+            self.vaal_orbs -= 1
+            self.vaal_orbs_used += 1
+            one.corrupted = True
+            if one.becomes is None:
+                self.let_out(one)
+            else:
+                one.names = one.becomes
+            return
         if at := self.shrine_at():
             self.misses -= 1
             if self.misses < 0:
@@ -176,14 +285,6 @@ class Battle(Wilds):
         one = self.pointed_at()
         if one is None:
             super().click(ctrl)
-            return
-        if self.using:
-            self.using, one.corrupted = False, True
-            self.vaal_orbs_used += 1
-            if one.becomes is None:
-                self.let_out(one)
-            else:
-                one.names = one.becomes
             return
         self.goal, self.arrival = None, None
         if self.off(one.at) > 0.25 * UNIT:
@@ -198,15 +299,19 @@ class Battle(Wilds):
         self.prisoners.remove(one)
         self.monsters.append(Monster(one.at, life=one.life, bite=one.bite))
 
-    def use(self, index: int | None) -> None:
-        item = self.bag.get(index)
-        if item is None or item.name != "Vaal Orb":
-            super().use(index)
-            return
-        self.using = True
-        self.bag[index] = Item(item.name, item.count - 1)
-        if item.count == 1:
-            del self.bag[index]
+    def orb(self, one: Prisoner) -> Place:
+        """Where the picture of the Vaal Orb is: below what the game says about a monster."""
+        x, y = self.foot(one.at)
+        return x, y - 0.13 + ORB_BELOW
+
+    def orb_at(self) -> Prisoner | None:
+        """The monster whose picture of a Vaal Orb is below the pointer."""
+        for one in self.prisoners:
+            x, y = self.orb(one)
+            aside = (self.pointer[0] / WIDTH - x) * WIDE, self.pointer[1] / HEIGHT - y
+            if not one.corrupted and math.hypot(*aside) < 0.015:
+                return one
+        return None
 
     def press(self, key: str) -> None:
         if key == "w" and not self.focus:
@@ -217,6 +322,8 @@ class Battle(Wilds):
             self.linked = (
                 self.linked or self.mana and aside[0] < 0.05 and 0 < aside[1] < 0.2
             )
+        elif key == "space":
+            self.window = ""
         elif key == "tab":
             self.tabs_pressed += 1
         elif key == "q" and not self.focus:
@@ -228,10 +335,9 @@ class Battle(Wilds):
     # ---- The picture
 
     def foot(self, at: Place) -> Place:
-        """Where somebody stands in the window. An open inventory moves everything aside."""
+        """Where somebody stands in the window."""
         way = tuple((a - b) / UNIT for a, b in zip(at, self.place, strict=True))
-        x, y = places.window(way, WIDE)
-        return x - BAG_SHIFT / WIDE * self.bag_open, y
+        return places.window(way, WIDE)
 
     def said(self) -> list[str]:
         """What the game says about the monster below the pointer."""
@@ -253,7 +359,26 @@ class Battle(Wilds):
         if at := self.shrine_at():
             top = image.size == (round(0.3 * WIDTH), round(0.08 * HEIGHT))
             return [Word(self.shrines[at], 0, 0, 1, 1)] if top else []
-        return [Word(line, 0, 0, 1, 1) for line in self.said()]
+        if self.window:
+            x, y = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
+            for reward, left, top in self.discs():
+                if math.hypot((x - left) * WIDE, y - top) < 0.015:
+                    lines = [f"Empowered Monster will drop {reward.what}"]
+                    if reward.needed > 1:
+                        many = {2: "two", 3: "three"}[reward.needed]
+                        lines.append(
+                            f"To claim this reward, invoke {many} copies of it"
+                        )
+                    return [Word(line, 0, n, 1, n + 1) for n, line in enumerate(lines)]
+            return []
+        one = self.pointed_at()
+        if one is None:
+            return []
+        # The last line stands a little above the middle of the monster.
+        x, y = self.foot(one.at)
+        left = max(0.0, self.pointer[0] - 0.45 * HEIGHT)
+        x, y = x * WIDTH - left, (y - 0.13) * HEIGHT
+        return [Word(line, x - 1, y - 1, x + 1, y + 1) for line in self.said()]
 
     def small_map(self) -> np.ndarray:
         if self.covered:
@@ -264,10 +389,13 @@ class Battle(Wilds):
         picture = super().small_map()
         if self.covered:
             picture[:] = 12
-        if self.bag_open or self.large_map or self.clock() < self.loaded:
+        if self.bag_open or self.window or self.large_map or self.clock() < self.loaded:
             return picture
         signs = [(one.at, _crystals) for one in self.prisoners]
-        for at, sign in signs + [(at, _bowl) for at in self.shrines]:
+        signs += [(at, _bowl) for at in self.shrines] + [
+            (at, _pot) for at in self.pots_here()
+        ]
+        for at, sign in signs:
             x, y = (a - b + c for a, b, c in zip(at, self.place, MIDDLE, strict=True))
             if 60 < x < 340 and 50 < y < 330:
                 sign(picture, round(x), round(y))
@@ -299,6 +427,17 @@ class Battle(Wilds):
             x, y = self.foot(one.at)
             x, y = x * WIDTH, y * HEIGHT
             pen.rectangle((x - 30, y - 110, x + 30, y - 10), fill=(75, 86, 150))
+        one = self.pointed_at()
+        if one and self.vaal_orbs and not one.corrupted:
+            x, y = self.orb(one)
+            x, y = x * WIDTH, y * HEIGHT
+            pen.rectangle((x - 18, y - 18, x + 18, y + 18), fill=(20, 10, 8))
+            pen.rectangle((x - 6, y - 6, x + 6, y + 6), fill=(220, 60, 30))
+        if self.window:
+            pen.rectangle((0, 0, WIDTH, HEIGHT), fill=(8, 10, 16))
+            for _, x, y in self.discs():
+                x, y = x * WIDTH, y * HEIGHT
+                pen.ellipse((x - 14, y - 14, x + 14, y + 14), fill=(200, 170, 60))
         for one in self.monsters:
             bar(self.head(one.at), 0.0645, max(0.03, one.left), RED)
         if self.mercenary:

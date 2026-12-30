@@ -21,7 +21,7 @@ from tests.battle import (
     Monster,
     Prisoner,
 )  # noqa: E402
-from tests.hideout import Item, eyes, plugged_in  # noqa: E402
+from tests.hideout import eyes, plugged_in  # noqa: E402
 from tests.test_companion_play import Played, request  # noqa: E402
 from tests.wilds import CELL, Land  # noqa: E402
 
@@ -199,31 +199,28 @@ def held(game: Battle, x: float, y: float, *names: str, **more) -> Prisoner:
 
 def test_a_monster_that_essences_hold_is_freed_and_killed(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Woe", "Wailing Essence of Contempt")
-    field.bag = {3: Item("Vaal Orb", 2)}
+    field.vaal_orbs = 2
     played = clear(field)
     assert not field.prisoners and not field.monsters and field.killed == 1
     assert "放出来 1 只精华怪" in played.said
     # These are not worth a Vaal Orb.
-    assert field.bag[3].count == 2 and not field.vaal_orbs_used
-    assert not field.bag_open and not played.asked
+    assert not field.vaal_orbs_used and not played.asked
 
 
 @pytest.mark.parametrize("becomes", [None, ["Shrieking Essence of Hysteria"]])
 def test_a_vaal_orb_is_used_on_purple_ones(field: Battle, becomes) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery", becomes=becomes)
-    field.bag = {1: Item("Chaos Orb", 4), 3: Item("Vaal Orb", 2)}
+    field.vaal_orbs = 2
     played = clear(field)
-    assert field.vaal_orbs_used == 1 and field.bag[3].count == 1
-    assert not field.prisoners and field.killed == 1 and not field.bag_open
+    assert field.vaal_orbs_used == 1
+    assert not field.prisoners and field.killed == 1
     assert "用了 1 颗瓦尔宝珠" in played.said
 
 
 def test_without_a_vaal_orb_it_is_freed_as_it_is(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery")
-    field.bag = {1: Item("Chaos Orb", 4)}
     played = clear(field)
-    assert field.killed == 1 and "背包里没有瓦尔宝珠" in played.said
-    assert not field.bag_open and field.bag[1].count == 4
+    assert field.killed == 1 and "没有瓦尔宝珠的图标" in played.said
 
 
 def test_essences_hold_it_until_its_sign_is_gone(field: Battle) -> None:
@@ -241,13 +238,26 @@ def test_what_the_game_says_about_them_can_cover_the_small_map(field: Battle) ->
     assert not field.covered and not field.tabs_pressed
 
 
+@pytest.mark.parametrize("wish", ["清图", "清图，别用宝珠"])
+def test_no_orb_is_used_by_a_click_on_the_monster(
+    field: Battle, monkeypatch: pytest.MonkeyPatch, wish: str
+) -> None:
+    """The picture of the orb is over the monster, where the first click would be."""
+    over_it = 0, -0.13 + clearing.ORB_BELOW
+    monkeypatch.setattr(clearing, "ON_HELD", (over_it, *clearing.ON_HELD))
+    held(field, 3, 1, "Wailing Essence of Fear")
+    field.vaal_orbs = 2
+    clear(field, wish)
+    assert field.killed == 1 and not field.vaal_orbs_used
+
+
 @pytest.mark.parametrize("wish", ["清图，别用宝珠", "清图，别用瓦尔宝珠"])
 def test_the_player_can_keep_the_vaal_orbs(field: Battle, wish: str) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery")
-    field.bag = {3: Item("Vaal Orb", 2)}
+    field.vaal_orbs = 2
     played = clear(field, wish)
     assert field.killed == 1 and not field.vaal_orbs_used
-    assert "就用一颗" not in played.said
+    assert "瓦尔宝珠" not in played.said
 
 
 def test_the_monsters_around_it_come_first(field: Battle) -> None:

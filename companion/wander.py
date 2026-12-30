@@ -196,6 +196,18 @@ SPARED = re.compile(
     r" (?:but )?(?:without|do ?n[o']t use)(?: the| any)? (?:vaal orbs?|remnants?(?: of corruption)?)[.!]?$",
     re.IGNORECASE,
 )
+# "清图，别打首领", "清图，不选命运".
+NOT_THE_BOSS = re.compile(
+    r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:去|再)?(?:打|进|碰|杀)(?:首领|老怪|boss)(?:房间?)?(?:了|吧)?[。.!！]?$|"
+    r" (?:but )?(?:without|skip|do ?n[o']t (?:fight|kill)) the boss[.!]?$",
+    re.IGNORECASE,
+)
+NO_FATES = re.compile(
+    r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:去|再)?(?:选|用|碰|召唤)(?:命运|坩埚|fates?)(?:牌|卡)?(?:了|吧)?[。.!！]?$|"
+    r" (?:but )?without (?:the )?fates[.!]?$",
+    re.IGNORECASE,
+)
+LEFT_OUT = SPARED, NOT_THE_BOSS, NO_FATES
 # Where the character stands in the window.
 CHARACTER = 0.5, 0.5
 TOWN_NAMES = {
@@ -1066,12 +1078,16 @@ class Wanderer(Navigator):
 
     async def answer(self, words: str) -> str | None:
         # "清图，别用宝珠" keeps the Vaal Orbs.
-        plain, kept = SPARED.subn("", re.sub(r"[\s,，]+", " ", words.strip()))
+        plain, spared = re.sub(r"[\s,，]+", " ", words.strip()), set()
+        while found := next(filter(None, (one.search(plain) for one in LEFT_OUT)), None):
+            spared.add(found.re)
+            plain = plain[: found.start()]
         if FIGHTS.fullmatch(plain):
             # That module is made of this one.
             from companion import clearing
 
-            return await clearing.clear(self, vaal_orbs=not kept)
+            orbs, boss, fates = (one not in spared for one in LEFT_OUT)
+            return await clearing.clear(self, orbs, boss, fates)
         if SHRINES.fullmatch(plain):
             from companion import clearing
 

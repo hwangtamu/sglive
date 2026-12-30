@@ -14,6 +14,7 @@ from companion import chart  # noqa: E402
 from companion.chart import (  # noqa: E402
     CELL,
     ESSENCE,
+    FATE,
     EXIT,
     HELD,
     MIDDLE,
@@ -34,6 +35,7 @@ from tests.wilds import (
     Wilds,
     _bowl,
     _crystals,
+    _pot,
     _paint,
 )  # noqa: E402
 
@@ -259,11 +261,13 @@ def test_signs_are_known_by_their_colours(game: Wilds) -> None:
     assert near(marks.signs[WAYPOINT][0], truth("WAYPOINT")) < 3
     assert near(marks.signs[PORTAL][0], truth(HIDEOUT)) < 3
     assert near(marks.signs[EXIT][0], truth("LIONEYE'S WATCH")) < 3
-    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0, 0]
+    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0, 0, 0]
 
 
 @pytest.mark.parametrize("ground", [(8.0, 12.0, 30.0), (60.0, 50.0, 40.0)])
-@pytest.mark.parametrize("kind, draw", [(ESSENCE, _crystals), (SHRINE, _bowl)])
+@pytest.mark.parametrize(
+    "kind, draw", [(ESSENCE, _crystals), (SHRINE, _bowl), (FATE, _pot)]
+)
 def test_signs_that_are_known_by_their_shape(
     game: Wilds, kind: str, draw, ground
 ) -> None:
@@ -276,8 +280,8 @@ def test_signs_that_are_known_by_their_shape(
     # That one is farther away.
     assert near(marks.far[kind][0], (MIDDLE[0] - chart.HELD, 200)) < 2
     assert len(marks.signs[kind]) == len(marks.far[kind]) == 1
-    other = {ESSENCE: SHRINE, SHRINE: ESSENCE}[kind]
-    assert not marks.signs[other] and not marks.far[other]
+    for other in {ESSENCE, SHRINE, FATE} - {kind}:
+        assert not marks.signs[other] and not marks.far[other]
 
 
 def test_letters_that_shine_through_are_no_signs(game: Wilds) -> None:

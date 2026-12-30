@@ -21,10 +21,10 @@ from typing import NamedTuple
 from companion import bars, control, essences, loot, ocr, places, scene
 from companion.bars import Bar
 from companion.chart import ESSENCE, MIDDLE, SHRINE, UNIT, Goal, Place, Sign, Ways
-from companion.essences import VAAL_ORB, Essence
+from companion.essences import Essence
 from companion.journal import MAP
-from companion.ocr import letters
-from companion.play import Action, Stopped
+from companion.lair import Lair
+from companion.play import Stopped
 from companion.trade import Hands, Trouble
 from companion.wander import (
     HIGHEST,
@@ -32,7 +32,6 @@ from companion.wander import (
     LOWEST,
     TICK,
     Explored,
-    Walk,
     Wanderer,
     clock,
 )
@@ -86,8 +85,16 @@ STAYS, STAYS_LONG, LOOKS_AGAIN = 0.8, 2.0, 0.6
 # If monsters come while something lies there, the character goes back to it after the fight, but for no longer than
 # this.
 GOES_BACK = 25.0
-# How often the bag is searched for a Vaal Orb before a purple monster is left as it is.
-VAAL_LOOKS = 3
+# If the player has a Vaal Orb, there is a picture of it so far below the last line of what the game says about such a
+# monster, half so wide and high, and so much of that glows red at least. Without one that was never more than 0.02.
+ORB_BELOW, ORB_HALF, ORB_RED = 0.043, 0.017, 0.07
+# No other click may be so close to its middle.
+ORB_SIDE = 0.04
+# The monster is there instead, seen from that picture.
+BY_ORB = (0, 0.055), (0.055, 0.03), (-0.055, 0.03), (0, 0.09)
+# Those places can be too low in the window. Then the character comes closer, and the monster is no farther below it
+# than this.
+LEVEL = 0.17
 
 # So close the character goes to a monster that essences hold, or rather to a place a little above it. What the game
 # says about it stands over its head, and from farther below a long list does not fit into the window. Six essences and
@@ -114,8 +121,6 @@ PALE, PALE_HALF = ((112, 70, 105), (125, 165, 255)), 0.02
 # The third click sets it free, but a click can miss. How long the game takes for one, and how long the fight with it
 # may show no change, for so long after that. Each essence makes it tougher.
 MOST_CLICKS, CLICKED, TOUGH, TOUGH_FOR = 10, 0.3, 20.0, 90.0
-# So far to the left the character stands while the inventory is open.
-BAG_SHIFT = 0.311
 # It takes at most so long until the character stands still.
 STANDS = 1.5
 
@@ -134,10 +139,12 @@ NOT_LINKED = "按了几次 W 都没链接上佣兵，看看魔力够不够、佣
 IN_TROUBLE = "护盾掉得太厉害，退开了也没回上来，我先停手，你来处理。"
 TOO_HARD = "一会儿工夫退了好几次，这张图我打不动，你来接手。"
 SET_OUT = (
-    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货、地图和暗金，激活神龛，精华怪也放出来打。{vaal_orbs}"
+    "好，我来清图：W 链接佣兵，右键 Smite，路上捡通货、地图和暗金，激活神龛，精华怪也放出来打。{more}"
     "先别动鼠标，轻按一下键我就停。"
 )
-USES_VAAL_ORBS = "碰到带紫精华的，背包里有瓦尔宝珠（Vaal Orb）就用一颗。"
+USES_VAAL_ORBS = "碰到带紫精华的，名牌下面有瓦尔宝珠（Vaal Orb）的图标就点一下。"
+TAKES_FATES = "碰到命运坩埚就选奖励最好的一张，到首领旁边召唤。"
+FIGHTS_BOSS = "最后进首领房。"
 NOT_HERE = "先进到地图里再说“清图”，我只在异界地图里打。"
 
 
@@ -164,7 +171,9 @@ async def shrines(guide: Wanderer) -> str:
     return work.woken() or NO_SHRINES
 
 
-async def clear(guide: Wanderer, vaal_orbs: bool = True) -> str:
+async def clear(
+    guide: Wanderer, vaal_orbs: bool = True, boss: bool = True, fates: bool = True
+) -> str:
     """Clears the map that the character is in. Gives what the player is told then."""
     p = guide.p
     if not MAP.match(guide.area):
@@ -173,8 +182,12 @@ async def clear(guide: Wanderer, vaal_orbs: bool = True) -> str:
     p.in_front()
     p.view = await p.look()
     await guide.clear()
-    p.companion.begin_trade(SET_OUT.format(vaal_orbs=USES_VAAL_ORBS * vaal_orbs))
-    begin, work = clock(), Clearing(guide, vaal_orbs=vaal_orbs)
+    p.companion.begin_trade(
+        SET_OUT.format(
+            more=USES_VAAL_ORBS * vaal_orbs + TAKES_FATES * fates + FIGHTS_BOSS * boss
+        )
+    )
+    begin, work = clock(), Clearing(guide, vaal_orbs=vaal_orbs, boss=boss, fates=fates)
     try:
         await work.go()
     except Explored:
@@ -182,11 +195,7 @@ async def clear(guide: Wanderer, vaal_orbs: bool = True) -> str:
     p.changed = True
     minutes = max(1, round((clock() - begin) / 60))
     left = await work.remaining()
-    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{left}"
-
-
-def is_vaal_orb(name: str) -> bool:
-    return letters(name).startswith(letters(VAAL_ORB))
+    return f"能走到的地方都走过了，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
 
 
 def over(sign: Sign) -> Place:
@@ -194,7 +203,7 @@ def over(sign: Sign) -> Place:
     return sign.at[0], sign.at[1] - HELD_ABOVE * UNIT
 
 
-class Clearing(Walk):
+class Clearing(Lair):
     """The way through a map, with everybody on it who has to be fought."""
 
     longest = 2 * LONGEST
@@ -205,9 +214,13 @@ class Clearing(Walk):
         skills: Skills = Skills(),
         vaal_orbs: bool = True,
         only_shrines: bool = False,
+        boss: bool = True,
+        fates: bool = True,
     ) -> None:
         # No sign on the small map ends this walk.
-        super().__init__(guide, ())
+        super().__init__(
+            guide, (), boss=boss and not only_shrines, fates=fates and not only_shrines
+        )
         self.skills = skills
         # When there is nowhere left to go to, the map is done. Nobody has to look for an exit everywhere once more.
         self.again = True
@@ -260,6 +273,10 @@ class Clearing(Walk):
         self.changed: list[Place] = []
         self.tough_until = 0.0
         self.on_held = list(ON_HELD)
+        # Where the picture of a Vaal Orb is, or would be, for the monster that was found last.
+        self.orb: scene.Point | None = None
+        # The sign of a monster that was too low in the window for a click.
+        self.too_low: Place | None = None
         # Whether the way ends when there is no shrine any more, and since when none was seen.
         self.only_shrines = only_shrines
         self.none_since: float | None = None
@@ -268,7 +285,7 @@ class Clearing(Walk):
         self.active: list[str] = []
         self.past: list[Place] = []
         self.shrine: tuple[Place, float] | None = None
-        self.lost = 0
+        self.lost = self.not_woken = 0
 
     # ---- What there is to do
 
@@ -300,7 +317,7 @@ class Clearing(Walk):
         if held := self.beside_held():
             await self.release(held)
             return True
-        return await self.collect()
+        return await self.at_lair() or await self.collect()
 
     @property
     def holding(self) -> bool:
@@ -469,13 +486,22 @@ class Clearing(Walk):
             self.far_prey = None
         else:
             self.chasing = None
-        # What a shrine gives helps against the monsters that essences hold.
+        # What a shrine gives helps against the monsters that essences hold. The boss is the last one.
         return (
             self.to_left(ways)
             or self.to_shrine(ways)
+            or self.to_lair(ways)
             or self.to_held(ways)
             or super().choose(ways)
+            or self.to_door(ways)
         )
+
+    def time(self) -> float:
+        return clock()
+
+    def boss_comes(self) -> None:
+        self.last_change, self.tough_until = clock(), clock() + TOUGH_FOR
+        self.ignored.clear()
 
     # ---- Shrines
 
@@ -516,6 +542,7 @@ class Clearing(Walk):
     def pass_by(self, sign: Sign, why: str) -> None:
         if why:
             self.p.note(f"{why}，先不管它")
+            self.not_woken += 1
         self.past.append(sign.at)
         self.shrine, self.lost = None, 0
 
@@ -597,7 +624,7 @@ class Clearing(Walk):
         said = ""
         if self.active:
             said = f"激活了 {len(self.active)} 座神龛（{'、'.join(self.active)}）。"
-        missed = len(self.past) - len(self.active) + len(self.all_shrines())
+        missed = self.not_woken + len(self.all_shrines())
         return said + (f"还有 {missed} 座神龛没激活成。" if missed else "")
 
     # ---- Monsters that essences hold
@@ -610,7 +637,9 @@ class Clearing(Walk):
         """The way to the nearest of them, if there is one."""
         now = clock()
         for sign in self.all_held():
-            goal = ways.to(over(sign), BESIDE_HELD)
+            low = self.is_too_low(sign)
+            goal = ways.to(sign.at, LEVEL / 2) if low else None
+            goal = goal or ways.to(over(sign), BESIDE_HELD)
             if goal is None:
                 # Perhaps there is a way through where nobody has been.
                 continue
@@ -626,11 +655,18 @@ class Clearing(Walk):
     def beside_held(self) -> Sign | None:
         here, long = self.chart.at, self.held and clock() - self.held[1] > HELD_LONG
         for sign in self.all_held():
-            if math.dist(over(sign), here) < HELD_REACH * UNIT:
+            near = math.dist(over(sign), here) < HELD_REACH * UNIT
+            if near and self.is_too_low(sign):
+                near = sign.at[1] - here[1] < LEVEL * UNIT
+            if near:
                 return sign
             if long and math.dist(sign.at, here) < HELD_FAR * UNIT:
                 return sign
         return None
+
+    def is_too_low(self, sign: Sign) -> bool:
+        low = self.too_low
+        return low is not None and math.dist(low, sign.at) < BESIDE * UNIT
 
     def leave_alone(self, sign: Sign, why: str) -> None:
         self.p.note(f"{why}，先不管它")
@@ -724,17 +760,14 @@ class Clearing(Walk):
             if math.dist(before, self.chart.at) < 1:
                 break
 
-    async def find_held(
-        self, sign: Sign, shift: float = 0.0
-    ) -> tuple[scene.Point, list[Essence]] | None:
+    async def find_held(self, sign: Sign) -> tuple[scene.Point, list[Essence]] | None:
         """Where in the window the monster with this sign is, and its essences, once the game has said so. None if there
-        is none that is held. The character can stand so much to the side."""
+        is none that is held."""
         p = self.p
         width, height = p.view.size
         wide = width / height
         way = tuple((a - b) / UNIT for a, b in zip(sign.at, self.chart.at, strict=True))
         x, y = places.window(way, wide)
-        x -= shift / wide
         spots = {aside: (x + aside[0] / wide, y + aside[1]) for aside in self.on_held}
         image = await self.picture()
         if image is None:
@@ -744,8 +777,9 @@ class Clearing(Walk):
         first, *rest = spots
         unnamed = None
         rest.sort(key=lambda aside: -pale[aside])
-        for aside in (first, *rest):
-            at = spots[aside]
+        places_left = [(aside, spots[aside]) for aside in (first, *rest)]
+        while places_left:
+            aside, at = places_left.pop(0)
             if not (0.02 < at[0] < 0.98 and 0.02 < at[1] < LOWEST):
                 continue
             p.in_front()
@@ -754,14 +788,25 @@ class Clearing(Walk):
             await asyncio.sleep(control.HOVER_S)
             if (image := await self.picture()) is None:
                 return None
-            lines = await asyncio.to_thread(self.said_above, image, at)
-            if (names := essences.told(lines)) is not None:
+            words = await asyncio.to_thread(self.said_above, image, at)
+            if (names := essences.told([word.text for word in words])) is not None:
+                self.orb = self.orb_below(words, image.size)
+                if self.on_orb(at):
+                    # A click here would use the orb. The monster is below it too.
+                    if aside is not None:
+                        left, top = self.orb
+                        around = [(left + a / wide, top + b) for a, b in BY_ORB]
+                        places_left[:0] = [(None, place) for place in around]
+                        if around[0][1] >= LOWEST:
+                            self.too_low = sign.at
+                    continue
                 if not names:
                     # Perhaps it is one of those around it.
                     unnamed = unnamed or (at, names)
                     continue
-                self.on_held.remove(aside)
-                self.on_held.insert(0, aside)
+                if aside is not None:
+                    self.on_held.remove(aside)
+                    self.on_held.insert(0, aside)
                 return at, names
         return unnamed
 
@@ -793,67 +838,64 @@ class Clearing(Walk):
         return shares
 
     @staticmethod
-    def said_above(image: Image.Image, at: scene.Point) -> list[str]:
-        """The lines of what the game says about the monster at a place."""
+    def said_above(image: Image.Image, at: scene.Point) -> list[ocr.Word]:
+        """The lines of what the game says about the monster at a place, with their places in the window."""
         width, height = image.size
         x, y, aside = at[0] * width, at[1] * height, SAID_ASIDE * height
-        box = (
-            max(0, x - aside),
-            0,
-            min(width, x + aside),
-            min(height, y + 0.06 * height),
-        )
-        return [word.text for word in ocr.read(image.crop(tuple(map(round, box))))]
+        left, bottom = round(max(0, x - aside)), round(min(height, y + 0.06 * height))
+        box = left, 0, round(min(width, x + aside)), bottom
+        return [
+            word._replace(left=word.left + left, right=word.right + left)
+            for word in ocr.read(image.crop(box))
+        ]
+
+    @staticmethod
+    def orb_below(words: list[ocr.Word], size: tuple[int, int]) -> scene.Point:
+        """Where the picture of a Vaal Orb is, if there is one: below the last line of what the game says."""
+        x, y = next(word.centre for word in words if essences.is_last(word.text))
+        return x / size[0], y / size[1] + ORB_BELOW
+
+    def on_orb(self, at: scene.Point) -> bool:
+        """Whether a click at a place could hit that picture."""
+        width, height = self.p.view.size
+        aside = abs(at[0] - self.orb[0]) * width / height
+        return max(aside, abs(at[1] - self.orb[1])) < ORB_SIDE
+
+    @staticmethod
+    def glows(image: Image.Image, at: scene.Point) -> bool:
+        """Whether the picture of a Vaal Orb is at a place."""
+        import numpy as np
+
+        width, height = image.size
+        x, y, half = at[0] * width, at[1] * height, ORB_HALF * height
+        box = tuple(map(round, (x - half, y - half, x + half, y + half)))
+        colours = np.asarray(image.crop(box).convert("RGB")).astype(int)
+        red, green, blue = colours.transpose(2, 0, 1)
+        some = (red > 120) & (red - green > 60) & (red - blue > 60)
+        return bool(some.mean() > ORB_RED)
 
     async def corrupt(self, sign: Sign, names: list[Essence]) -> None:
-        """Uses a Vaal Orb on the monster, if there is one in the inventory. That is open for as long."""
-        p, guide = self.p, self.guide
-        p.view = await p.look()
-        p.in_front()
-        await p.press("i")
-        if letters(guide.seen.right) != "inventory":
-            p.note("没能打开背包找瓦尔宝珠")
+        """Uses a Vaal Orb on the monster. If the player has one, there is a picture of it below what the game says
+        about the monster, and a click on that is enough."""
+        p = self.p
+        image, at = await self.picture(), self.orb
+        if image is None or not self.glows(image, at):
+            p.note("名牌下面没有瓦尔宝珠的图标，这只先不瓦")
+            self.missed += 1
             return
-        try:
-            cell = None
-            for _ in range(VAAL_LOOKS):
-                cell = await guide.lies_at(is_vaal_orb, guide.area)
-                if cell is not None:
-                    break
-                # A cell can be misread once; look again before giving up on this monster.
-                p.in_front()
-                await p.park()
-                p.view = await p.look()
-            if cell is None:
-                # Not found is not the same as none there, so the next purple monster is tried again.
-                p.note("背包里没找到瓦尔宝珠，这只先不瓦")
-                self.missed += 1
-                return
-            # Nothing may be on the pointer before it is clear where the monster is by now.
-            found = await self.find_held(sign, BAG_SHIFT)
-            if found is None:
-                p.note("开着背包没找到那只精华怪，瓦尔宝珠先不用")
-                return
-            p.in_front()
-            await p.press_button(Action("rclick", "", f"rclick {VAAL_ORB}"), cell.at)
-            await asyncio.sleep(control.HOVER_S)
-            p.in_front()
-            await control.click_at(*p.on_screen(found[0]))
-            await asyncio.sleep(control.SETTLE_SECONDS)
-            self.changed.append(sign.at)
-            self.begun, self.tough_until = True, clock() + TOUGH_FOR
-            after = await self.find_held(sign, BAG_SHIFT)
-            if after and after[1] == names:
-                p.note("用了瓦尔宝珠，但精华没有变，可能没点中")
-                return
-            self.used += 1
-            now = "、".join(one.spoken for one in after[1]) if after else "怪不在原处了"
-            p.note(f"用了一颗瓦尔宝珠：{now}")
-        finally:
-            p.in_front()
-            p.view = await p.look()
-            if letters(guide.seen.right) == "inventory":
-                await p.press("i")
+        p.in_front()
+        await control.click_at(*p.on_screen(at))
+        self.pointed = at
+        await asyncio.sleep(control.SETTLE_SECONDS)
+        self.changed.append(sign.at)
+        self.begun, self.tough_until = True, clock() + TOUGH_FOR
+        after = await self.find_held(sign)
+        if after and after[1] == names:
+            p.note("点了瓦尔宝珠的图标，但精华没有变，可能没点中")
+            return
+        self.used += 1
+        now = "、".join(one.spoken for one in after[1]) if after else "怪不在原处了"
+        p.note(f"用了一颗瓦尔宝珠：{now}")
 
     def freed(self) -> str:
         """What the player is told about these monsters at the end."""
@@ -861,7 +903,7 @@ class Clearing(Walk):
         if self.used:
             said += f"用了 {self.used} 颗瓦尔宝珠。"
         if self.missed:
-            said += "碰到了带紫精华的，但背包里没有瓦尔宝珠。"
+            said += "碰到了带紫精华的，但名牌下面没有瓦尔宝珠的图标。"
         return said + (
             f"还有 {left} 只精华怪走不到。" if (left := len(self.all_held())) else ""
         )
@@ -1056,7 +1098,11 @@ class Clearing(Walk):
 
     def begin_again(self, why: str) -> None:
         super().begin_again(why)
-        self.left = None
+        # These places mean nothing on another chart.
+        self.left = self.held = self.shrine = self.far_prey = None
+        self.too_low = None
+        for those in (self.done_with, self.past, self.changed, self.ignored):
+            those.clear()
 
     async def alongside(self, work: Coroutine[None, None, str]) -> str:
         """Lets something be done, and follows on the small map where the character goes. If monsters come, that is more

@@ -16,7 +16,6 @@ from typing import NamedTuple
 
 from companion import wishes
 
-VAAL_ORB = "Vaal Orb"
 # The last line of what the game says: "The monster is imprisoned by powerful Essences."
 HELD = re.compile("impris")
 ESSENCE = re.compile(f"({'|'.join(map(str.lower, wishes.TIERS))})?essenceof([a-z]+)")
@@ -46,6 +45,11 @@ def told(lines: Iterable[str]) -> list[Essence] | None:
             if known := difflib.get_close_matches(mood, moods, 1, ALIKE):
                 found.append(Essence(tier.capitalize(), moods[known[0]]))
     return found
+
+
+def is_last(line: str) -> bool:
+    """Whether this is the last line of what the game says about such a monster."""
+    return HELD.search(re.sub("[^a-z]", "", line.lower())) is not None
 
 
 def worth_a_vaal_orb(essences: Sequence[Essence]) -> bool:

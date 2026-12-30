@@ -445,6 +445,12 @@ def _bowl(picture: np.ndarray, x: int, y: int) -> None:
     _drawn(picture, BOWL, x, y, (205, 180, 60))
 
 
+def _pot(picture: np.ndarray, x: int, y: int) -> None:
+    """The sign of a cauldron that offers fates."""
+    cv2.rectangle(picture, (x - 2, y - 6), (x + 2, y + 1), (110, 100, 92), -1)
+    cv2.ellipse(picture, (x, y + 5), (5, 3), 0, 0, 360, (150, 48, 40), -1)
+
+
 def _arrow(picture: np.ndarray, x: int, y: int, angle: float) -> None:
     """The golden arrow beside the sign of something that is farther away than the map reaches."""
     tip, *ends = (

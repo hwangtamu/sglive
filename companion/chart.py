@@ -73,7 +73,7 @@ LINED, SURELY_LINED = 400, 1000
 # The signs. An orange one has nearly no white in it. The ring of a waypoint is lilac and that of a portal light blue:
 # it has so much more green in it than red at least.
 EXIT, WAYPOINT, PORTAL = "exit", "waypoint", "portal"
-ESSENCE, SHRINE = "essence", "shrine"
+ESSENCE, SHRINE, FATE = "essence", "shrine", "fate"
 MOST_WHITE, GREENISH = 20, 22
 # Those of waypoints and portals are ovals, of about half this width and height. So light they are, so much lighter than
 # what is around them, and on so many sides of 24 at least.
@@ -129,6 +129,11 @@ BOWL = Drawn(
     30,
 )
 
+# That of a cauldron that offers fates is a dark red belly with a grey neck. So wide and high the belly is, so many
+# pixels of it are red at least, and so many of the neck are grey. The sign is so large, and its middle so far above
+# that of the belly. On 900 pictures of the game nothing else was like that in two looks.
+BELLY, BELLY_RED, NECK, POT = ((9, 12), (6, 9)), 40, 20, ((14, 22), 5)
+
 # How far from where it should be the map can have moved since the last look, and how much of its lines has to be where
 # it was then, compared with how much it usually is. Only if that is not so close by, it is looked for farther away.
 REACHES = {10: 0.75, 26: 0.6, 64: 0.5}
@@ -152,7 +157,14 @@ WELL_KNOWN = 1.4
 SUREST = 3.0
 # An orange sign cannot be anything else, nor can that of a shrine. The others have to be seen twice, and that is only
 # so when the character has moved.
-FIRST = {EXIT: SURER, WAYPOINT: 0.35, PORTAL: 0.35, ESSENCE: 0.35, SHRINE: SURER}
+FIRST = {
+    EXIT: SURER,
+    WAYPOINT: 0.35,
+    PORTAL: 0.35,
+    ESSENCE: 0.35,
+    SHRINE: SURER,
+    FATE: 0.35,
+}
 # The world shines through the map and moves many times as fast. So a look tells something new after this many pixels.
 MOVED = 1.5
 # Two signs that are closer together than this are the same one, in UNITs. At the edge it is so many pixels. There a
@@ -322,7 +334,13 @@ def read(square: np.ndarray) -> Marks:
         for at in _find(sign, colour)
         if not outside[round(at[1]), round(at[0])]
     ]
-    for _, ((wide, high), *_), (left, top) in drawn:
+    drawn = [(kind, sign.size, at) for kind, sign, at in drawn]
+    drawn += [
+        (FATE, POT[0], at)
+        for at in _pots(red, green, blue)
+        if not outside[round(at[1]), round(at[0])]
+    ]
+    for _, (wide, high), (left, top) in drawn:
         left, top = round(left), round(top)
         across = slice(left - wide // 2, left + wide // 2 + 1)
         hidden[top - high // 2 : top + high // 2 + 1, across] = 1
@@ -401,6 +419,7 @@ def picture(chart: Chart) -> Image.Image:
         PORTAL: (90, 90, 255),
         ESSENCE: (0, 230, 230),
         SHRINE: (255, 215, 0),
+        FATE: (220, 40, 40),
     }.items():
         for sign in chart.hinted(kind):
             at = round(sign.at[0] - corner[0]), round(sign.at[1] - corner[1])
@@ -461,6 +480,21 @@ def _find(sign: Drawn, colour: np.ndarray) -> list[Place]:
         ] = -1
         if np.percentile(colour[y : y + high, x : x + wide], 90) > sign.least:
             found.append((x + wide / 2, y + high / 2))
+
+
+def _pots(red: np.ndarray, green: np.ndarray, blue: np.ndarray) -> list[Place]:
+    """The middles of the signs of cauldrons."""
+    belly = (red > 75) & (red - green > 40) & (red - blue > 38) & (green < 112)
+    most, least = np.maximum(np.maximum(red, green), blue), np.minimum(green, blue)
+    grey, found = (most > 58) & (most - np.minimum(red, least) < 40), []
+    for (x, y), (rows, _) in _blobs(belly.astype(np.uint8), *BELLY, BELLY_RED):
+        above = slice(max(0, rows.start - 9), max(0, rows.start - 1))
+        middle = slice(max(0, round(x) - 3), round(x) + 4)
+        # On brown ground the sign of the character looks like that as well.
+        own = math.dist((x, y), MIDDLE) < 10
+        if not own and np.count_nonzero(grey[above, middle]) >= NECK:
+            found.append((x, y - POT[1]))
+    return found
 
 
 def _no_signs() -> dict[str, list]:

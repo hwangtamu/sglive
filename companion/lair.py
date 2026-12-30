@@ -1,0 +1,291 @@
+"""The parts of clearing a map that have to do with its boss: the cauldrons that offer cards for the fight, the door to
+the room of the boss, and the witch in there who invokes the cards (fates.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+
+from companion import places
+from companion.chart import EXIT, FATE, UNIT, Goal, Place, Sign, Ways
+from companion.fates import POT, WITCH, Fates, shown
+from companion.ocr import Word, letters
+from companion.play import Action, View
+from companion.wander import BESIDE, LABEL_DELAY, LOWEST, OFTEN, READABLE, TICK, Walk
+
+# What is written on the door to the room of a boss. That is a part of the same area, so the log says nothing about it.
+ARENA = "arena"
+# How close the character goes to a cauldron or to the witch, from how far away it looks for what is written there, how
+# many seconds the way may take, and how often it tries.
+NEAR, REACH, WAY, TRIES = 0.25, 0.5, 45.0, 2
+# What is written can be too low in the window from there. After one that was not to be had it goes so close.
+CLOSER = 0.32
+# How long it takes at most until the character is behind the door after a click on it.
+THROUGH = 8.0
+# How wrong the small map has to be for so many looks, if the door leads elsewhere.
+ELSEWHERE = 6
+# When nobody has asked for the way for so long, something else was done meanwhile, like a fight.
+PAUSE = 3.0
+
+
+class Lair(Walk):
+    """What `Clearing` does besides that."""
+
+    def __init__(self, *args, boss: bool = True, fates: bool = True, **more) -> None:
+        super().__init__(*args, **more)
+        self.boss, self.fates = boss, Fates(self.p) if fates else None
+        # The places of the cauldrons that are done with, which is next and since when, and how often that was tried.
+        self.pots: list[Place] = []
+        self.pot: tuple[Place, float] | None = None
+        self.pot_tries = 0
+        self.chosen: list[str] = []
+        # Where the witch is, once that was read, how often that was tried, and what she has invoked.
+        self.witch: Place | None = None
+        self.witch_tries, self.witch_since = 0, 0.0
+        self.asked_at = self.time()
+        self.invoked: list[str] | None = None
+        # Whether the character is in the room of the boss, and the doors that are not one to it.
+        self.inside, self.no_doors = False, []
+
+    def time(self) -> float:
+        raise NotImplementedError
+
+    async def stand(self) -> None:
+        raise NotImplementedError
+
+    def written(self, what: str) -> Word | None:
+        """What the window shows with these words in the world."""
+        if shown(self.p.view.words, self.p.view.size).kind:
+            return None
+        for word in self.p.view.words:
+            if what in letters(word.text) and len(letters(word.text)) < len(what) + 3:
+                return word
+        return None
+
+    def lies_there(self, word: Word, here: Place) -> Place:
+        """Where on the chart the thing is that this is written over, for somebody who stands here."""
+        width, height = self.p.view.size
+        at = word.centre[0] / width, word.centre[1] / height
+        across, down = places.ground(at, width / height, places.ABOVE_GROUND)
+        return here[0] + across * UNIT, here[1] + down * UNIT
+
+    def learn(self, view: View, at: Place) -> None:
+        super().learn(view, at)
+        if self.fates and self.invoked is None and (word := self.written(WITCH)):
+            if self.witch is None:
+                self.p.note("看到可以召唤命运的地方了")
+                self.witch_since = self.witch_since or self.time()
+            self.witch = self.lies_there(word, at)
+
+    async def read_on(self) -> None:
+        waiting = self.fates and self.inside and self.invoked is None
+        if waiting and self.time() - self.read_at > OFTEN:
+            # The cards are of no use any more when the boss is dead.
+            self.read_at = 0.0
+        await super().read_on()
+
+    def begin_again(self, why: str) -> None:
+        super().begin_again(why)
+        self.pots.clear()
+        self.no_doors.clear()
+        self.pot, self.witch = None, None
+
+    # ---- The way there
+
+    def to_lair(self, ways: Ways) -> Goal | None:
+        """The way to the witch, or to the nearest cauldron."""
+        now = self.time()
+        if (gone := now - self.asked_at) > PAUSE:
+            # That does not count as time on the way.
+            self.witch_since = self.witch_since and self.witch_since + gone
+            if self.pot:
+                self.pot = self.pot[0], self.pot[1] + gone
+        self.asked_at = now
+        if self.witch and self.invoked is None:
+            if now - self.witch_since > WAY:
+                self.give_up_witch("走不到召唤命运的地方")
+            elif goal := ways.to(self.witch, NEAR):
+                return goal
+        for sign in self.all_pots():
+            goal = ways.to(sign.at, NEAR)
+            if goal is None:
+                continue
+            if not self.pot or math.dist(self.pot[0], sign.at) > BESIDE * UNIT:
+                self.pot, self.pot_tries = (sign.at, now), 0
+                self.p.note("小地图上有命运坩埚，走过去")
+            elif now - self.pot[1] > WAY:
+                self.leave_pot(sign, "走不到那口坩埚")
+                continue
+            return goal
+        return None
+
+    def all_pots(self) -> list[Sign]:
+        """The signs of the cauldrons that nobody has taken a card from, the nearest first."""
+        if not self.fates:
+            return []
+        signs = [
+            sign
+            for sign in self.chart.seen(FATE)
+            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.pots)
+        ]
+        return sorted(signs, key=lambda sign: math.dist(sign.at, self.chart.at))
+
+    def leave_pot(self, sign: Sign, why: str = "") -> None:
+        if why:
+            self.p.note(f"{why}，先不管它")
+        self.pots.append(sign.at)
+        self.pot, self.pot_tries = None, 0
+
+    def to_door(self, ways: Ways) -> Goal | None:
+        """The way to the room of the boss. Everything else in the map comes first."""
+        if not self.boss or self.inside:
+            return None
+        goals = (ways.to(sign.at, BESIDE) for sign in self.doors())
+        return next(filter(None, goals), None)
+
+    def doors(self) -> list[Sign]:
+        return [
+            sign
+            for sign in self.chart.seen(EXIT)
+            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.no_doors)
+        ]
+
+    # ---- What is done there
+
+    async def at_lair(self) -> bool:
+        """Does what there is to do where the character is. False if that is nothing."""
+        here = self.chart.at
+        if self.witch and self.invoked is None:
+            reach = CLOSER if self.witch_tries else REACH
+            if math.dist(self.witch, here) < reach * UNIT:
+                await self.call_witch()
+                return True
+        for sign in self.all_pots():
+            again = (
+                self.pot
+                and self.pot_tries
+                and math.dist(sign.at, self.pot[0]) < BESIDE * UNIT
+            )
+            if math.dist(sign.at, here) < (CLOSER if again else REACH) * UNIT:
+                await self.take_card(sign)
+                return True
+        if self.boss and not self.inside:
+            for sign in self.doors():
+                if self.aimed_at(sign) and self.beside(sign, READABLE):
+                    await self.go_inside(sign)
+                    return True
+        return False
+
+    async def press_word(self, what: str) -> bool:
+        """Clicks what is written over something here. False if that cannot be read."""
+        p = self.p
+        self.halt()
+        await self.stand()
+        await self.read_now()
+        word = self.written(what)
+        if word is None:
+            return False
+        width, height = p.view.size
+        at = word.centre[0] / width, word.centre[1] / height
+        if not 0.02 < at[1] < LOWEST:
+            return False
+        p.in_front()
+        self.pointed = at
+        await p.press_button(Action("click", "", f"click {word.text}"), at)
+        return True
+
+    async def take_card(self, sign: Sign) -> None:
+        self.p.companion.show("选命运……")
+        self.shown = ""
+        name = await self.press_word(POT) and await self.fates.take()
+        self.planned = 0.0
+        if name:
+            self.chosen.append(name)
+            self.leave_pot(sign)
+            return
+        self.pot_tries += 1
+        if self.pot_tries > TRIES:
+            self.leave_pot(sign, "没选成命运")
+
+    async def call_witch(self) -> None:
+        self.p.companion.show("召唤命运……")
+        self.shown = ""
+        done = await self.fates.invoke() if await self.press_word(WITCH) else None
+        self.planned = 0.0
+        if done is not None:
+            self.invoked = done
+            self.boss_comes()
+            return
+        self.witch_tries += 1
+        # It is looked for again. The character can have been too far away to tell the place.
+        self.witch = None
+        if self.witch_tries > TRIES:
+            self.give_up_witch("没能召唤命运")
+
+    def give_up_witch(self, why: str) -> None:
+        self.p.note(f"{why}，直接打")
+        self.invoked = []
+
+    def boss_comes(self) -> None:
+        """What changes when the boss is about to fight."""
+
+    async def go_inside(self, sign: Sign) -> None:
+        """Goes through the door to the boss, if it is one."""
+        p, guide = self.p, self.guide
+        p.companion.show("进首领房……")
+        self.shown = ""
+        await self.rest()
+        for tries in range(TRIES + 1):
+            await self.read_names()
+            word = self.written(ARENA)
+            if word is None and tries == 0 and await self.step_aside(sign):
+                await self.read_names()
+                word = self.written(ARENA)
+            if word is None:
+                continue
+            width, height = p.view.size
+            at = word.centre[0] / width, word.centre[1] / height
+            p.note("进首领房")
+            with guide.names_shown():
+                await asyncio.sleep(LABEL_DELAY)
+                await p.press_button(Action("click", "", "click arena"), at)
+            if await self.passed():
+                self.inside = True
+                self.nowhere = self.renewed = self.squeezed = 0
+                self.unblocked = False
+                self.boss_comes()
+                return
+        name = f"写着 {sign.name}" if sign.name else "没读出名字"
+        p.note(f"橙色出口{name}，没进去")
+        self.no_doors.append(sign.at)
+        self.planned = 0.0
+
+    async def passed(self) -> bool:
+        """Waits until the character is behind the door. The small map shows another place then."""
+        until = self.time() + THROUGH
+        while self.time() < until:
+            await asyncio.sleep(TICK)
+            self.check_area()
+            before = self.chart
+            await self.look()
+            if self.chart is not before:
+                return True
+            if self.chart.misfits >= ELSEWHERE:
+                self.begin_again("进了首领房")
+                return True
+        return False
+
+    # ---- At the end
+
+    def fought(self) -> str:
+        """What the player is told about all that."""
+        said = f"选了 {len(self.chosen)} 张命运。" if self.chosen else ""
+        if self.invoked:
+            said += f"召唤了：{'、'.join(self.invoked)}。"
+        elif self.chosen:
+            said += "没用上，没找到召唤的地方。"
+        if self.inside:
+            return said + "进过首领房了。"
+        if self.no_doors:
+            said += "首领房没进去。"
+        return said
