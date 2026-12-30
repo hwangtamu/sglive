@@ -22,7 +22,9 @@ from companion.maps import (
     ATLAS,
     OPEN,
     PLACE,
+    PORTAL,
     SCOURING,
+    VAAL,
     Mapper,
     Order,
     hear,
@@ -239,6 +241,29 @@ def test_a_map_is_made_ready_and_opened(home) -> None:
     game = player.game
     said = player.says("alch and go")
     assert said == "洗好了 1 张地图。用了 1 个点金石。开好了：Strand（T6）。"
+    # Portal Scrolls and Vaal Orbs are fetched first: the inventory held none.
+    assert game.done == [
+        "STASH",
+        "Currency",
+        f"ctrl {PORTAL}",
+        f"ctrl {VAAL}",
+        f"use {ALCHEMY}",
+        "cell 0",
+        "MAP DEVICE",
+        "ctrl cell 0",
+        "activate",
+    ]
+    assert game.used == [("Strand", Chart(6, RARE, (LIFE,)))]
+    assert game.purse[ALCHEMY] == 56
+    assert game.bag == {1: Item(PORTAL, 37), 2: Item(VAAL, 20)}
+    assert len(game.portals) == 6 and player.begun == 1
+
+
+def test_enough_supplies_are_left_alone(home) -> None:
+    player = home(Chart(6))
+    game = player.game
+    game.bag |= {20: Item(PORTAL, 9), 21: Item(VAAL, 7)}
+    assert player.says("alch and go") == "洗好了 1 张地图。用了 1 个点金石。开好了：Strand（T6）。"
     assert game.done == [
         "STASH",
         "Currency",
@@ -248,9 +273,50 @@ def test_a_map_is_made_ready_and_opened(home) -> None:
         "ctrl cell 0",
         "activate",
     ]
-    assert game.used == [("Strand", Chart(6, RARE, (LIFE,)))]
-    assert game.purse[ALCHEMY] == 56 and not game.bag
-    assert len(game.portals) == 6 and player.begun == 1
+    assert game.purse[PORTAL] == 37 and game.purse[VAAL] == 23
+    assert game.bag[20] == Item(PORTAL, 9) and game.bag[21] == Item(VAAL, 7)
+
+
+def test_few_portal_scrolls_are_fetched(home) -> None:
+    player = home(Chart(6))
+    game = player.game
+    game.bag |= {20: Item(PORTAL, 2), 21: Item(VAAL, 7)}
+    assert "开好了：Strand（T6）。" in player.says("alch and go")
+    assert f"ctrl {PORTAL}" in game.done and f"ctrl {VAAL}" not in game.done
+    assert game.bag[20] == Item(PORTAL, 39) and game.purse[PORTAL] == 0
+    assert len(game.portals) == 6
+
+
+def test_few_vaal_orbs_are_fetched(home) -> None:
+    player = home(Chart(6))
+    game = player.game
+    game.bag[20] = Item(PORTAL, 9)
+    assert "开好了：Strand（T6）。" in player.says("alch and go")
+    assert f"ctrl {VAAL}" in game.done and f"ctrl {PORTAL}" not in game.done
+    assert Item(VAAL, 20) in game.bag.values() and game.purse[VAAL] == 3
+    assert len(game.portals) == 6
+
+
+def test_no_portal_scrolls_no_map(home) -> None:
+    player = home(Chart(6))
+    game = player.game
+    game.bag[20] = Item(VAAL, 7)
+    game.purse[PORTAL] = 0
+    said = player.says("alch and go")
+    assert "没有开图" in said
+    assert not game.used and not game.portals
+    assert "activate" not in game.done and f"use {ALCHEMY}" not in game.done
+    assert any("补传送卷轴没做成" in line for line in player.log)
+
+
+def test_no_vaal_orbs_still_opens(home) -> None:
+    player = home(Chart(6))
+    game = player.game
+    game.bag[20] = Item(PORTAL, 9)
+    game.purse[VAAL] = 0
+    said = player.says("alch and go")
+    assert "瓦尔宝珠" in said and "开好了：Strand（T6）。" in said
+    assert len(game.portals) == 6
 
 
 def test_what_the_player_cannot_play_is_taken_off_again(home) -> None:
@@ -400,12 +466,13 @@ def test_several_are_made_ready_and_one_is_opened(home) -> None:
     assert said == (
         "洗好了 3 张地图。用了 3 个点金石。开好了：Strand（T6）。一次只能开一张，打完了说“再开一张”。"
     )
-    assert len(game.used) == 1 and len(game.bag) == 2
-    # The next one is ready already.
+    # Two maps are left, and the Portal Scrolls and Vaal Orbs that were fetched before opening.
+    assert len(game.used) == 1 and len(game.bag) == 4
+    # The next one is ready already, and the supplies are still enough.
     game.done.clear()
     assert player.says("再开一张") == "开好了：Strand（T6）。"
-    assert game.done == ["MAP DEVICE", "ctrl cell 1", "activate"]
-    assert len(game.used) == 2 and len(game.bag) == 1
+    assert game.done[-2:] == ["ctrl cell 3", "activate"]
+    assert len(game.used) == 2 and len(game.bag) == 3
 
 
 def test_the_same_once_more(home) -> None:
@@ -455,10 +522,11 @@ def test_there_is_no_orb_left(home) -> None:
     player.game.purse[ALCHEMY] = 1
     said = player.says("洗地图然后开")
     assert said.startswith("洗好了 1 张地图。用了 1 个点金石。开好了")
-    player.game.bag, player.game.used = {0: Chart(6)}, []
+    player.game.bag = {0: Chart(6), 20: Item(PORTAL, 9), 21: Item(VAAL, 7)}
+    player.game.used = []
     said = player.says("洗地图然后开")
     assert said == maps.NO_ORB.format(orb="点金石")
-    assert player.game.bag == {0: Chart(6)} and not player.game.used
+    assert player.game.bag[0] == Chart(6) and not player.game.used
 
 
 def test_the_page_for_currency_shows_something_else(home) -> None:
@@ -591,7 +659,8 @@ def test_what_hangs_on_the_pointer_beside_the_atlas(home) -> None:
     game.node, game.inside = "Strand", Chart(6)
     game.hand = Item("Boots", lines=("ARMOUR: 12",))
     assert player.says("激活") == "开好了：Strand（T6）。"
-    assert not game.hand and [item.name for item in game.bag.values()] == ["Boots"]
+    assert not game.hand
+    assert [item.name for item in game.bag.values()].count("Boots") == 1
 
 
 # ---- Opening maps
@@ -601,7 +670,15 @@ def test_a_map_is_opened_as_it_is(home) -> None:
     player = home(Chart(6, RARE, (CHAINS, TWO_BOSSES)))
     said = player.says("开图")
     assert said == "开好了：Strand（T6）。注意，这张有：时空锁链、两个首领。"
-    assert player.game.done == ["MAP DEVICE", "ctrl cell 0", "activate"]
+    assert player.game.done == [
+        "STASH",
+        "Currency",
+        f"ctrl {PORTAL}",
+        f"ctrl {VAAL}",
+        "MAP DEVICE",
+        "ctrl cell 0",
+        "activate",
+    ]
     assert player.game.purse[ALCHEMY] == 57
 
 
@@ -623,7 +700,9 @@ def test_a_map_that_must_not_be_opened(
 ) -> None:
     player = home(chart)
     assert why in player.says(words)
-    assert not player.game.used and player.game.bag == {0: chart}
+    # The map stays, and the supplies that were fetched before it was looked at.
+    assert not player.game.used
+    assert player.game.bag == {0: chart, 1: Item(PORTAL, 37), 2: Item(VAAL, 20)}
 
 
 def test_another_map_is_opened_instead(home) -> None:
@@ -643,7 +722,11 @@ def test_a_map_from_the_stash_of_the_tier_that_was_run_last(home) -> None:
     # The first one that came out cannot be opened.
     assert said == "你没说几级，拿的是 T6。开好了：Strand（T6）。"
     assert game.used == [("Strand", Chart(6))]
-    assert game.bag == {0: Chart(6, RARE, (NO_REGENERATION,))}
+    assert game.bag == {
+        0: Item(PORTAL, 37),
+        1: Item(VAAL, 20),
+        2: Chart(6, RARE, (NO_REGENERATION,)),
+    }
 
 
 def test_a_place_that_the_player_names(home) -> None:
@@ -728,7 +811,11 @@ def test_the_best_of_several_tiers(home) -> None:
     game.vault = {(14, 0): [Chart(14)], (13, 0): [Chart(13)]}
     assert player.says("开一张 T4 到 T8 的图") == "开好了：Strand（T7）。"
     assert player.says("从仓库拿两张 T13 到 T14") == "拿出来了 2 张地图。"
-    assert sorted(one.tier for one in game.bag.values()) == [5, 13, 14]
+    assert sorted(one.tier for one in game.bag.values() if isinstance(one, Chart)) == [
+        5,
+        13,
+        14,
+    ]
     assert player.says("从仓库拿一张 T11 到 T12") == maps.NONE_LEFT.format(
         tier="T11 到 T12"
     )
@@ -864,7 +951,7 @@ def test_through_the_portal(home) -> None:
     assert game.area == "MapWorldsStrand"
     # Later through another one.
     game.area, game.place, game.done = "Hideout", (0.0, 0.0), []
-    assert player.says("进图") == "进图了。" and len(game.done) == 1
+    assert player.says("进图") == "进图了。" and game.done[-1].startswith("portal")
     game.area, game.portals = "Hideout", [("STRAND (COMPLETED)", (x, y + 60))]
     game.place = 0.0, 0.0
     assert player.says("进图") == "没看到 Strand 的传送门。"

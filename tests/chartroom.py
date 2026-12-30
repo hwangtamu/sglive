@@ -25,7 +25,7 @@ from companion import (
 )
 from companion.atlas import OTHER, RED, WHITE, YELLOW
 from companion.cards import MAGIC, NORMAL, RARE, UNIQUE
-from companion.maps import ALCHEMY, SCOURING, WISDOM
+from companion.maps import ALCHEMY, PORTAL, SCOURING, VAAL, WISDOM
 from companion.ocr import Word
 from companion.tabs import Tab
 from PIL import Image, ImageDraw
@@ -142,7 +142,14 @@ class Chartroom(Hideout):
         super().__init__()
         self.page = "Map"
         # The orbs in the stash, and what lies beside them.
-        self.purse = {ALCHEMY: 57, SCOURING: 9, WISDOM: 30, **dict.fromkeys(OTHERS, 1)}
+        self.purse = {
+            ALCHEMY: 57,
+            SCOURING: 9,
+            WISDOM: 30,
+            PORTAL: 37,
+            VAAL: 23,
+            **dict.fromkeys(OTHERS, 1),
+        }
         # Which page is the one that the game has for currency, and which of its own pages is open.
         self.currency, self.sheet = "Currency", "GENERAL"
         # The maps in the stash by their tiers and the pages for each of them, and what is chosen. That is what the game
@@ -326,6 +333,20 @@ class Chartroom(Hideout):
         elif name in PLACES:
             self.bag_open = True
             self.soon(lambda: setattr(self, "node", name))
+        elif name in self.spots():
+            if ctrl and self.purse.get(name):
+                # A whole stack comes out of the currency page, into the stack that is there or a free cell.
+                stack = 40 if name in (PORTAL, WISDOM) else 20
+                take = min(self.purse[name], stack)
+                for cell, thing in list(self.bag.items()):
+                    if isinstance(thing, Item) and thing.name == name:
+                        put = min(take, stack - thing.count)
+                        self.bag[cell] = thing._replace(count=thing.count + put)
+                        take -= put
+                if take and (free := self.free()) is not None:
+                    self.bag[free] = Item(name, take)
+                    take = 0
+                self.purse[name] -= min(self.purse[name], stack) - take
         elif name == "slot" and ctrl and self.inside:
             self.bag[self.free()], self.inside = self.inside, None
         elif name == "activate" and self.inside and not self.broken:

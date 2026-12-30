@@ -172,13 +172,33 @@ ENGLISH = (
 # What the orbs are called. The first makes a white map rare, the second makes any map white, and the scroll shows what
 # an unidentified one says.
 ALCHEMY, SCOURING, WISDOM = "Orb of Alchemy", "Orb of Scouring", "Scroll of Wisdom"
+PORTAL, VAAL = "Portal Scroll", "Vaal Orb"
+# What has to be in the inventory before a map is opened or entered, and is fetched from the stash if there is less.
+# Without a Portal Scroll there is no way back out of a map, so fewer than five is not entered with; a Vaal Orb is
+# only for the essences in there, so fewer than three is fetched but does not keep the map from being opened.
+SUPPLY_LEAST = {PORTAL: 5, VAAL: 3}
 # Where they lie on the page of the stash that the game has for currency, from the top left corner of the game's picture
-# and in heights of it. The two kinds of scrolls lie side by side. Nothing is clicked before the game has said what it
-# is, because the next one can be worth much more.
+# and in heights of it. The two kinds of scrolls lie side by side, so both places are tried for each of them. Where the
+# Vaal Orb lies has not been measured, so the places of that page are tried in turn, in the rows the others lie in.
+# Nothing is clicked before the game has said what it is, because the next one can be worth much more, so a place that
+# holds something else is only ever looked at. The place a thing was found at is remembered for the next time.
+_VAAL_FIRST = (0.2922, 0.2556)
+_VAAL_SPOTS = (
+    _VAAL_FIRST,
+    *(
+        (0.132 + 0.0534 * column, row)
+        for row in (0.2556, 0.314, 0.3729)
+        for column in range(7)
+        if (0.132 + 0.0534 * column, row) != _VAAL_FIRST
+    ),
+    _VAAL_FIRST,
+)
 SPOTS = {
     ALCHEMY: ((0.4042, 0.2556),),
     SCOURING: ((0.4285, 0.3729),),
     WISDOM: ((0.132, 0.193), (0.186, 0.193)),
+    PORTAL: ((0.186, 0.193), (0.132, 0.193)),
+    VAAL: _VAAL_SPOTS,
 }
 # That page has several pages of its own. What lies there is on this one, and its name stands in this part of the
 # window.
@@ -264,6 +284,11 @@ ONE_AT_A_TIME = "一次只能开一张，打完了说“再开一张”。"
 HAS = "注意，这张有：{names}。"
 ENTERED = "进图了。"
 NO_PORTAL = "没看到 {name} 的传送门。"
+NO_SUPPLY = (
+    "背包里只有 {count} 张传送卷轴，仓库里也没能补上（至少要 {least} 张），"
+    "没有开图，免得进去出不来。先自己拿几张传送卷轴，再说一次。"
+)
+FEW_VAAL = "注意，背包里只有 {count} 个瓦尔宝珠，仓库里也没能补上。"
 NOT_ENTERED_YET = "点了传送门，但是还没看到进图。"
 
 
@@ -520,6 +545,9 @@ class Mapper:
         # fills the same cells again, so without this a batch that does not fit in the inventory would take the same
         # maps every time and never reach the ones behind them.
         self.taken_from: dict[int, set[Point]] = {}
+        # Where a thing was found on the currency page last, across requests. It is only ever looked at first; what
+        # the game says about it still decides whether it is clicked.
+        self.found_spots: dict[str, Point] = {}
         # The last request, and the place on the Atlas that was opened last.
         self.last: Order | None = None
         self.opened = ""
@@ -627,22 +655,31 @@ class Mapper:
         if order.enters and not order.aim:
             # The bag is tidied first, but the maps in it stay: one of them can be the next.
             self.note(await self.stower.clean(maps=False))
+            warned = await self.supplies()
             await self.trader.hands.look()
             await self.close()
-            return await self.enter()
+            return warned + await self.enter()
         await self.arrive()
         if order.aim == OPEN and not (order.rolls or order.takes):
             self.note(await self.stower.clean(maps=False))
         if order.aim == ATLAS:
             await self.device()
             return SHOWN
+        # The map the player points at is taken first: fetching supplies can turn the stash to another page.
+        this = [await self.meant()] if order.this else []
+        # Before a map is opened or entered, and before it is used up: what is needed in there is fetched now, while
+        # the stash can still be reached. Rolling or taking maps alone does not need it.
+        warned = (
+            await self.supplies()
+            if order.aim in (OPEN, ACTIVATE) or order.enters
+            else ""
+        )
         if order.aim == ACTIVATE:
             await self.device()
             ready = await self.inside(order)
             if ready is None:
                 raise Trouble(EMPTY)
-            return await self.activate(ready)
-        this = [await self.meant()] if order.this else []
+            return warned + await self.activate(ready)
         if order.rolls or order.takes:
             await self.stash()
             maps = this or await self.gather(order)
@@ -668,7 +705,7 @@ class Mapper:
         await self.put(ready, order.area)
         if order.aim == PLACE:
             return self.told() + PLACED
-        said = self.told() + await self.activate(ready)
+        said = warned + self.told() + await self.activate(ready)
         if order.count > 1 or order.count == ALL:
             said += ONE_AT_A_TIME
         return said + (await self.enter() if order.enters else "")
@@ -767,6 +804,85 @@ class Mapper:
         await self.close()
         await self.stower.reach()
         self.free = True
+
+    async def supplies(self) -> str:
+        """Fetches Portal Scrolls and Vaal Orbs from the stash if the inventory holds fewer than `SUPPLY_LEAST`.
+
+        Gives a warning if there are still too few Vaal Orbs. Too few Portal Scrolls after fetching raise `Trouble`,
+        so no map is opened or entered without a way back out of it. If there is enough already, nothing is clicked
+        and the stash is not even opened.
+        """
+        async with self.trader.unpacked() as bag:
+            if bag is None:
+                raise Trouble(NO_BAG)
+            counts = await self.counted(bag)
+        low = [name for name, least in SUPPLY_LEAST.items() if counts[name] < least]
+        self.note(
+            "开图前检查："
+            + "、".join(
+                f"{wishes.spoken(name)} {counts[name]} 个（至少 {least} 个）"
+                for name, least in SUPPLY_LEAST.items()
+            )
+        )
+        if not low:
+            return ""
+        self.show(f"补{'和'.join(wishes.spoken(name) for name in low)}……")
+        await self.stash()
+        # This also measures the inventory, which the places on the currency page are reckoned from.
+        await self.freed()
+        for name in low:
+            # What lies in the inventory is not fetched: a click on it would put it into the stash.
+            self.carried.pop(name, None)
+            for _ in range(TRIES):
+                try:
+                    at = await self.find(name)
+                except Trouble as trouble:
+                    self.note(f"补{wishes.spoken(name)}没做成：{trouble}")
+                    break
+                # Ctrl and a click takes a whole stack out of the currency page, into the stack that is there
+                # already or a free cell.
+                await self.trader.hands.click(at, "ctrl")
+                now = await self.counted(await self.freed(), name)
+                self.note(
+                    f"补{wishes.spoken(name)}：背包里 {counts[name]} 个变成 {now[name]} 个"
+                )
+                if now[name] <= counts[name]:
+                    # Nothing came: the inventory may be full, or the click did nothing.
+                    counts[name] = now[name]
+                    break
+                counts[name] = now[name]
+                if counts[name] >= SUPPLY_LEAST[name]:
+                    break
+        if counts[PORTAL] < SUPPLY_LEAST[PORTAL]:
+            raise Trouble(
+                NO_SUPPLY.format(count=counts[PORTAL], least=SUPPLY_LEAST[PORTAL])
+            )
+        if counts[VAAL] < SUPPLY_LEAST[VAAL]:
+            self.note(f"瓦尔宝珠还是只有 {counts[VAAL]} 个，先继续开图")
+            return FEW_VAAL.format(count=counts[VAAL])
+        return ""
+
+    async def counted(self, bag: Panels, only: str = "") -> dict[str, int]:
+        """How many Portal Scrolls and Vaal Orbs lie in the open inventory, by what the game says about each cell
+        that holds one. A cell whose description cannot be read counts as nothing, so more is fetched. With `only`,
+        just that one is counted again, after fetching it."""
+        image = Image.open(io.BytesIO(self.trader.hands.jpeg)).convert("RGB")
+        kinds = await asyncio.to_thread(grouped, image, bag.bag, bag.bag_cell)
+        icons = [kind.icon for kind in kinds]
+        find = self.stower.icons.find
+        known = await asyncio.to_thread(lambda: list(map(find, icons)))
+        names = await self.stower.names(image, kinds, known)
+        counts = dict.fromkeys(SUPPLY_LEAST, 0)
+        for kind, name in zip(kinds, names, strict=True):
+            if not name or name.name not in counts or only and name.name != only:
+                continue
+            for cell in kind.cells:
+                said = await self.stower.described(cell)
+                if said and said.stacks and same(said.name, name.name):
+                    counts[name.name] += said.count
+                else:
+                    self.note(f"看不清背包里 {name.name} 有几个，先按没有算")
+        return counts
 
     async def shown(self) -> bool:
         """Whether the Atlas is open."""
@@ -1101,7 +1217,7 @@ class Mapper:
                     self.note(
                         f"{orb} 在仓库的「{self.tabs[-1].text}」：{at[0]:.3f}, {at[1]:.3f}"
                     )
-                    self.stored[orb] = at
+                    self.stored[orb] = self.found_spots[orb] = at
                     return at
             if len(self.tabs) == MOST_TABS or not await self.desk.turn_to(
                 CURRENCY, self.tabs
@@ -1111,6 +1227,9 @@ class Mapper:
     async def on_page(self, orb: str) -> Point | None:
         """Where an orb lies on the page of the stash that is open."""
         spots = [self.spot(at) for at in SPOTS[orb]]
+        if found := self.found_spots.get(orb):
+            # Where it lay last time comes first, so a long row of places is only walked once.
+            spots = [found, *(at for at in spots if math.dist(at, found) > 0.001)]
         for general in (False, True):
             if general:
                 image = await self.trader.hands.look()
@@ -1120,7 +1239,12 @@ class Mapper:
             deadline = clock() + LOADS
             while True:
                 for at in spots:
-                    if await self.lies(orb, at):
+                    if len(spots) > 4:
+                        # Many places: one look each first, and only what that says is the thing is read again
+                        # before it is clicked.
+                        if await self.looks(orb, at) and await self.lies(orb, at):
+                            return at
+                    elif await self.lies(orb, at):
                         return at
                 if clock() > deadline:
                     break
@@ -1130,6 +1254,15 @@ class Mapper:
         """A place that is given in heights of the game's picture. A title bar can take something off its top."""
         wide = self.trader.hands.frame[2] / self.trader.hands.frame[3]
         return at[0] * self.scale / wide, 1 - (1 - at[1]) * self.scale
+
+    async def looks(self, orb: str, at: Point) -> bool:
+        """Whether one look at a place says there is such an orb there. The game can miss a jump of the pointer, so
+        this alone is never clicked on."""
+        self.trader.hands.move(at)
+        await asyncio.sleep(control.SETTLE_SECONDS)
+        image = await self.trader.hands.look()
+        said = await asyncio.to_thread(stow.tip, image, at, self.stower.where)
+        return said is not None and said.count > 0 and same(said.name, orb)
 
     async def lies(self, orb: str, at: Point) -> bool:
         """Whether the game says that there is such an orb at a place."""
