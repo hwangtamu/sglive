@@ -190,6 +190,15 @@ def test_maps_are_picked_up(wild) -> None:
     assert set(player.game.done) == {"STRAND MAP", "EXALTED ORB"}
 
 
+def test_a_map_that_shares_its_colours_with_gold_is_picked_up(wild) -> None:
+    player = wild(
+        lies("STRAND MAP", ((255, 255, 255), NIGHT), 0.3, 0.1),
+        lies("500X GOLD", ((255, 255, 255), NIGHT), -0.3, 0.1),
+    )
+    assert player.once("捡一下") == "捡起来的有：1 张Strand Map 地图。"
+    assert [thing.text for thing in player.game.lying] == ["500X GOLD"]
+
+
 def test_the_character_goes_back_for_what_is_out_of_view(wild) -> None:
     player = wild(
         lies("CHAOS ORB", MONEY, 0.6, 0.0), lies("LEATHER BELT", BEST, -0.7, 0.1)

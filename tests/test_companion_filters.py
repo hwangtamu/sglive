@@ -45,7 +45,8 @@ def test_each_look_says_what_it_is_for() -> None:
         (WHITE, ORANGE): [CURRENCY],
         SCRAP: [CURRENCY, OTHER],
         DIM: [CURRENCY],
-        (WHITE, DIM[1]): [MAP],
+        # Gold shares the colours of the maps.
+        (WHITE, DIM[1]): [MAP, OTHER],
         ((255, 255, 119), DIM[1]): [OTHER],
         # The world shines through the ground of the last one.
         None: [CURRENCY],

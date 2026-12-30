@@ -96,6 +96,11 @@ Show
 	SetTextColor 255 255 255 255
 	SetBackgroundColor 20 20 0 255
 
+Show # gold shares the colours of the maps, as in some filters
+	BaseType == "Gold"
+	SetTextColor 255 255 255 255
+	SetBackgroundColor 20 20 0 255
+
 Show
 	Class "Delve Stackable Socketable Currency"
 	SetTextColor 0 0 0 255

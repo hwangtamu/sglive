@@ -246,6 +246,8 @@ class Looter:
         self.filter: filters.Filter | None = None
         self.learnt = -math.inf
         self.looks: dict[Look, str] = {}
+        # The looks that a map can have, even if other things share them.
+        self.map_looks: set[Look] = set()
         # The looks of everything that the filter shows.
         self.every: list[Look] = []
         self.names: dict[str, str] = {}
@@ -627,6 +629,7 @@ class Looter:
             if rule.look:
                 kinds.setdefault(rule.look, Counter())[rule.kind] += 1
         self.every = [*kinds]
+        self.map_looks = {look for look, rules in kinds.items() if rules[MAP]}
         self.looks = {
             look: _surely(rules, look)
             for look, rules in kinds.items()
@@ -651,6 +654,10 @@ class Looter:
             return Drop(label, CURRENCY, name, count or 1)
         if sure in (UNIQUE, MAP):
             return Drop(label, sure, wishes.written(text))
+        # A map can share its colours with something else, as low maps share theirs with gold in some filters.
+        # Then the name tells: a map is called one.
+        if label.look in self.map_looks and _called_a_map(text):
+            return Drop(label, MAP, wishes.written(text))
         return None
 
     def money(self, text: str, surely: bool) -> str:
@@ -664,6 +671,12 @@ class Looter:
                 name = wishes.written(text)
             self.read[seen] = name
         return self.read[seen]
+
+
+def _called_a_map(text: str) -> bool:
+    """Whether a name on the ground is the name of a map, as \"Strand Map\"."""
+    letters = ocr.letters(text)
+    return letters.endswith("map") and len(letters) > len("map")
 
 
 def _surely(rules: Counter[str], look: Look) -> str:
