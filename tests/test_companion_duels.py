@@ -220,10 +220,10 @@ def test_a_window_that_opens_late_is_used(field: Battle, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "near, linked, agreed", [(True, True, 1), (True, False, 0), (False, True, 0)]
+    "near, fit, agreed", [(True, True, 1), (True, False, 0), (False, True, 0)]
 )
 def test_who_opens_a_window_is_challenged_or_walked_around(
-    near: bool, linked: bool, agreed: int
+    near: bool, fit: bool, agreed: int
 ) -> None:
     """With somebody who was done with, each step that began on them opened the window again."""
     done, closed = [], []
@@ -248,8 +248,8 @@ def test_who_opens_a_window_is_challenged_or_walked_around(
         theirs=lambda: chart.Sign((5.0, 5.0)) if near else None,
         mercenaries=True,
         duel=None,
-        linked=linked,
-        well=lambda: True,
+        time=lambda: 100.0,
+        fit_at=97.0 if fit else 60.0,
         unopened=[],
         agree=agree,
         close_window=close_window,
@@ -291,6 +291,29 @@ def test_the_name_tells_where_somebody_stands() -> None:
     )
     assert plate(those, SIZE, (0.54, 0.23)) == pytest.approx((0.538, 0.284), abs=0.002)
     assert plate(those, SIZE, (0.9, 0.7)) is None
+
+
+def test_most_have_a_name_and_no_title() -> None:
+    those = words(
+        ("Some Body", 0.464, 0.266),
+        ("Swiftblade", 0.464, 0.297),
+        # What lies there, and what somebody says.
+        ("GOLD RING", 0.5, 0.36),
+        ("IRON HAT", 0.5, 0.39),
+        ("Pure ecstasy", 0.45, 0.40),
+        ("oh wow thats different", 0.45, 0.43),
+        ("Find Him", 0.52, 0.30),
+        ("Quadrants", 0.54, 0.33),
+    )
+    assert plate(those, SIZE, (0.47, 0.3)) == pytest.approx((0.464, 0.361), abs=0.002)
+    assert plate(those[2:], SIZE, (0.47, 0.3)) is None
+    assert plate(those[:1], SIZE, (0.47, 0.3)) is None
+
+
+def test_a_mercenary_without_a_title_is_challenged(field: Battle) -> None:
+    field.names = "Some Body", "Swiftblade"
+    clear_with(field, "清图", NoLoot())
+    assert field.chosen == "Abyss Thread" and field.beaten_at > 0
 
 
 def test_what_the_game_says_about_a_thing() -> None:

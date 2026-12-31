@@ -123,6 +123,7 @@ class Battle(Wilds):
         self.rival: Place | None = None
         self.rucksack = ["Orb of Scouring", "Orb of Alchemy", "Abyss Thread"]
         self.offer, self.gold, self.strength = "", 10000, 1.5
+        self.names = "Somebody, the Untested", "Ripper"
         # The wager as it is written, which thing was chosen, when the fight begins, and who they are in it. Then when
         # they were beaten, where a heap of gold lies, and which of the other buttons were clicked.
         self.wager = "3,302"
@@ -333,8 +334,9 @@ class Battle(Wilds):
         if self.rival and self.fight_at == math.inf and not self.offer:
             x, y = self.foot(self.rival)
             if self.off(self.rival) < 0.6 * UNIT and self.clock() >= self.loaded:
-                names["Somebody, the Untested"] = x * WIDTH, (y - 0.2) * HEIGHT
-                names["Ripper"] = x * WIDTH, (y - 0.168) * HEIGHT
+                name, kind = self.names
+                names[name] = x * WIDTH, (y - 0.2) * HEIGHT
+                names[kind] = x * WIDTH, (y - 0.168) * HEIGHT
         for name, at in signs:
             if self.off(at) < 0.8 * UNIT and self.clock() >= self.loaded:
                 way = ((a - b) / UNIT for a, b in zip(at, self.place, strict=True))

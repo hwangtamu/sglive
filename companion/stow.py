@@ -12,6 +12,7 @@ import io
 import json
 import math
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -125,6 +126,12 @@ JUNK_NOWHERE = (
 JUNK_UNNAMED, JUNK_UNSEEN = "不知道放哪一页", "没看到叫「{page}」的仓库页"
 TIDY_FAILED = "清理背包没做成（{why}），先继续。"
 UNIDENTIFIED = "Unidentified"
+# Some unique items have nothing but a name and what they are made of, which stands right below it: no farther than
+# this, and no farther aside, in heights of the window. Neither is shorter than so many letters. What stood at the same
+# place, as far apart as this at most, before the pointer was there is no description.
+BELOW_NAME, BESIDE_NAME, SHORTEST, STILL = 0.035, 0.006, 4, 0.006
+# Pictures of what could not be read, to find out later why, and how many of them are kept.
+UNREAD, MOST_UNREAD = JUNK_FILE.with_name("unread-items"), 10
 
 
 class Tip(NamedTuple):
@@ -379,7 +386,7 @@ class Stower:
             ),
             None,
         )
-        identified, junk = 0, list[Point]()
+        identified, junk, uniques, refused, kept = 0, list[Point](), list[str](), list[str](), False
         for kind, name in zip(kinds, names, strict=True):
             what = _tidy(name, maps)
             if what == "stow":
@@ -388,7 +395,13 @@ class Stower:
                 continue
             else:  # Gear, or something nobody could name: look at what the game says about it.
                 for cell in kind.cells:
-                    gear = await self.gear(cell)
+                    if uniques and not bag.item(cell):
+                        # It belonged to something large that has gone into the stash by now.
+                        continue
+                    gear = await self.gear(cell, image)
+                    if gear is None and not kept:
+                        kept = True
+                        self.keep_unread()
                     if gear is None and name is None and not maps:
                         # Nothing at all could be read, so it can be the map that is to be opened.
                         self.note("有一格什么都没读出来，开图前先留着")
@@ -401,9 +414,19 @@ class Stower:
                     if gear[1] and wisdom is not None:
                         if await self.identify(wisdom, cell):
                             identified += 1
-                            gear = await self.gear(cell) or gear
-                    lots.setdefault(gear[2] or "暗金装备", []).append(cell)
-        if not lots and not junk:
+                            gear = await self.gear(cell, image) or gear
+                    # The stash finds the page for it. If there is no room, everything else is put away all the same.
+                    called = gear[2] or "暗金装备"
+                    if called in refused:
+                        # Another cell of the same thing.
+                        refused.append(called)
+                    elif await self.click([cell]):
+                        self.note(f"{called} 放不进仓库，先留着")
+                        refused.append(called)
+                    else:
+                        uniques.append(called)
+                        bag = await trader.bag() or bag
+        if not lots and not junk and not uniques and not refused:
             return TIDY_NOTHING
         full = set[Point]()
         if lots:
@@ -415,8 +438,9 @@ class Stower:
             if len(cells) > sum(at in full for at in cells)
         ]
         parts = ([f"鉴定了 {identified} 件暗金"] if identified else []) + done
-        if full:
-            parts.append(f"还有 {len(full)} 格没放进去")
+        parts += [f"暗金 {name}" for name in uniques]
+        if full or refused:
+            parts.append(f"还有 {len(full) + len(refused)} 格没放进去")
         if junk:
             parts += await self.store_junk(junk)
         return TIDIED.format(what="、".join(parts))
@@ -468,14 +492,30 @@ class Stower:
             said.append(JUNK_LEFT.format(cells=len(left), page=page))
         return said
 
-    async def gear(self, cell: Point) -> tuple[str, bool, str] | None:
+    def keep_unread(self) -> None:
+        """Keeps the last picture, to find out later why nothing could be read."""
+        if not (jpeg := self.trader.hands.jpeg):
+            return
+        try:
+            UNREAD.mkdir(parents=True, exist_ok=True)
+            path = UNREAD / f"{time.strftime('%Y%m%d-%H%M%S')}.jpg"
+            path.write_bytes(jpeg)
+            for old in sorted(UNREAD.glob("*.jpg"))[:-MOST_UNREAD]:
+                old.unlink()
+            self.note(f"没读出这一格是什么，存了一张截图：{path.name}")
+        except OSError as error:
+            self.note(f"没能存下截图：{error!r}")
+
+    async def gear(
+        self, cell: Point, before: Image.Image | None = None
+    ) -> tuple[str, bool, str] | None:
         """What the game says about the thing in a cell that does not stack: how rare it is, whether nobody knows
-        its properties yet, and its name. None if that could not be read."""
+        its properties yet, and its name. None if that could not be read. `before` shows the window without that."""
         for tries in range(TRIES):
             self.trader.hands.move(cell, tries)
             await asyncio.sleep(control.SETTLE_SECONDS)
             image = await self.trader.hands.look()
-            if found := await asyncio.to_thread(gear_of, image, cell):
+            if found := await asyncio.to_thread(gear_of, image, cell, before):
                 return found
         return None
 
@@ -621,23 +661,19 @@ def _tidy(known: Known | None, maps: bool) -> str:
     return "keep" if any(same(known.name, kept) for kept in KEPT) else "stow"
 
 
-def gear_of(image: Image.Image, at: Point) -> tuple[str, bool, str] | None:
+def gear_of(image: Image.Image, at: Point, before: Image.Image | None = None) -> tuple[str, bool, str] | None:
     """How rare the thing at a point is, whether it is unidentified, and its name, from its description. The pointer
-    rests on it. None if no description could be read."""
-    x, high = at[0] * image.width, image.height
+    rests on it, and in the picture `before` it did not. None if no description could be read."""
+    x, high, read = at[0] * image.width, image.height, []
     for where in (ABOVE, AROUND):
-        left, top, right, bottom = (side * high for side in where)
-        words = scan(image, (x + left, at[1] * high + top, x + right, at[1] * high + bottom), high)
+        words = _around(image, at, where)
+        read.append((where, words))
         lines = scene.description(words, high)
         if not lines or any(alike(re.sub(r"[\d.,/]", "", line), STACK) >= STACK_ALIKE for line in lines):
             # What stacks is known by its name already, and is no gear.
             continue
         rows = cards._rows(words, x, high)
-        named = [
-            row
-            for row in rows
-            if " ".join(word.text.strip() for word in row) in lines
-        ]
+        named = [row for row in rows if " ".join(word.text.strip() for word in row) in lines]
         if not named:
             continue
         return (
@@ -645,7 +681,39 @@ def gear_of(image: Image.Image, at: Point) -> tuple[str, bool, str] | None:
             any(alike(line, UNIDENTIFIED) >= cards.LINE_ALIKE for line in lines),
             lines[0],
         )
+    for where, words in read if before else ():
+        if name := bare(image, x, words, lambda: _around(before, at, where)):
+            return cards.UNIQUE, False, name
     return None
+
+
+def _around(image: Image.Image, at: Point, where: Box) -> list[Word]:
+    x, y, high = at[0] * image.width, at[1] * image.height, image.height
+    left, top, right, bottom = (side * high for side in where)
+    return scan(image, (x + left, y + top, x + right, y + bottom), high)
+
+
+def bare(image: Image.Image, x: float, words: Sequence[Word], before: Callable[[], Sequence[Word]]) -> str:
+    """The name of a unique item of which the game says nothing else: two lines in the colour of such items, one below
+    the other. If there are several it is the one closest to `x`. Empty if there are none, or if they were there
+    `before`."""
+    high = image.height
+    there = [one for one in words if len(re.sub(r"[^A-Za-z]", "", one.text)) >= SHORTEST]
+    pairs = [
+        (name, below)
+        for name in there
+        for below in there
+        if 0 < below.centre[1] - name.centre[1] < BELOW_NAME * high
+        and abs(below.centre[0] - name.centre[0]) < BESIDE_NAME * high
+        and all(cards._rarity(image, [one]) == cards.UNIQUE for one in (name, below))
+    ]
+    old = before() if pairs else ()
+    new = [
+        name
+        for name, below in pairs
+        if not any(math.dist(line.centre, other.centre) < STILL * high for line in (name, below) for other in old)
+    ]
+    return min(new, key=lambda one: abs(one.centre[0] - x)).text.strip() if new else ""
 
 
 def _chosen(

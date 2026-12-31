@@ -24,7 +24,7 @@ from companion.ocr import Word
 from companion.stow import Tip, hear
 from companion.wishes import Essences
 from gateway.config import Settings
-from PIL import Image
+from PIL import Image, ImageDraw
 from test_companion_exchange import opened, reader  # noqa: F401
 from test_companion_trade import (  # noqa: F401
     HATRED,
@@ -35,6 +35,7 @@ from test_companion_trade import (  # noqa: F401
     game,
     quick,
 )
+from tests import faustus
 from tests.faustus import (
     LEFT_ALT,
     CHAOS,
@@ -59,6 +60,7 @@ BACK = "把混沌石放回仓库。"
 def folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Where the icons are kept."""
     monkeypatch.setattr(icons, "FOLDER", tmp_path / "icons")
+    monkeypatch.setattr(stow, "UNREAD", tmp_path / "unread")
     return tmp_path / "icons"
 
 
@@ -707,7 +709,7 @@ def test_cleaning_puts_loot_away_and_keeps_what_is_needed(
     bag.stash_open = bag.inventory = True
     bag.filled |= {10: ("Map (Tier 6)", 1), 11: ("Vaal Orb", 7)}
 
-    async def gear(self, cell):
+    async def gear(self, cell, before=None):
         return ("rare", False, "Boots")
 
     monkeypatch.setattr(stow.Stower, "gear", gear)
@@ -733,7 +735,7 @@ def test_cleaning_before_a_map_keeps_the_maps(
     bag.stash_open = bag.inventory = True
     bag.filled |= {10: ("Map (Tier 6)", 1)}
 
-    async def gear(self, cell):
+    async def gear(self, cell, before=None):
         return ("rare", False, "Boots")
 
     monkeypatch.setattr(stow.Stower, "gear", gear)
@@ -746,3 +748,103 @@ def test_cleaning_before_a_map_keeps_the_maps(
     assert said.startswith("清理背包："), "\n".join(porter.log)
     assert bag.filled[10] == ("Map (Tier 6)", 1)
     assert CHAOS in bag.stored
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_a_large_unique_item_is_read_and_moved_once(
+    bag: Game, monkeypatch: pytest.MonkeyPatch, room: bool
+) -> None:
+    """It lies in six cells. If there is no room for it, the rest is put away all the same."""
+    robe, cells, read = ("Tabula Rasa", 1), (17, 18, 29, 30, 41, 42), []
+    monkeypatch.setattr(faustus, "WORN", {"Boots", robe[0]})
+    monkeypatch.setattr(stow, "tabs_of", lambda image: [])
+    monkeypatch.setattr(desk, "tabs_of", lambda image: [])
+    bag.stash_open = bag.inventory = True
+    del bag.filled[59]
+    bag.filled |= dict.fromkeys(cells, robe)
+    click = bag.click_cell
+
+    def whole(index: int, right: bool, ctrl: bool) -> None:
+        if bag.filled.get(index) != robe:
+            click(index, right, ctrl)
+        elif room and ctrl:
+            click(index, right, ctrl)
+            for other in cells:
+                bag.filled.pop(other, None)
+
+    async def gear(self, cell, before=None):
+        assert before is not None
+        read.append(cell)
+        return "unique", False, "TABULA RASA"
+
+    monkeypatch.setattr(bag, "click_cell", whole)
+    monkeypatch.setattr(stow.Stower, "gear", gear)
+    said = Porter(bag).says("清理背包")
+    assert bag.stored[CHAOS] == 53 and bag.stored[HATRED] == 12
+    if room:
+        assert len(read) == 1 and "暗金 TABULA RASA" in said
+        assert bag.stored[robe[0]] == 1 and "没放进去" not in said
+    else:
+        assert robe[0] not in bag.stored and "还有 6 格没放进去" in said
+
+
+UNIQUE_INK, GOLDEN = (175, 96, 37), (200, 190, 120)
+
+
+@pytest.mark.parametrize(
+    "ink, stood_there, lines, found",
+    [
+        (UNIQUE_INK, False, 2, "TABULA RASA"),
+        (UNIQUE_INK, True, 2, None),
+        (UNIQUE_INK, False, 1, None),
+        (GOLDEN, False, 2, None),
+    ],
+)
+def test_a_unique_item_without_properties(
+    monkeypatch: pytest.MonkeyPatch, ink, stood_there: bool, lines: int, found
+) -> None:
+    """The game only says what it is called and what it is made of."""
+    before, image = (Image.new("RGB", (1920, 1080)) for _ in range(2))
+    words = [
+        Word("TABULA RASA", 1440, 500, 1560, 518),
+        Word("SIMPLE ROBE", 1445, 525, 1555, 543),
+    ][:lines]
+    for word in words:
+        image.paste(ink, tuple(map(int, word[1:])))
+    monkeypatch.setattr(
+        stow,
+        "scan",
+        lambda picture, *_: words if picture is image or stood_there else [],
+    )
+    at = 1500 / 1920, 0.6
+    assert stow.gear_of(image, at) is None
+    expected = ("unique", False, found) if found else None
+    assert stow.gear_of(image, at, before) == expected
+
+
+def test_a_unique_item_without_properties_is_read_from_the_screen(reader: None) -> None:
+    game = packed(at30=BOOTS)  # noqa: F811
+    before = draw(game.snapshot())
+    image = before.copy()
+    x, y = cell(30)[0] * image.width, cell(30)[1] * image.height
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((x - 200, y - 130, x + 200, y - 40), "black")
+    for line, down in ("TABULA RASA", 105), ("SIMPLE ROBE", 72):
+        pen.text((x, y - down), line, UNIQUE_INK, faustus.TIP_NAME, "mm")
+    name = stow.gear_of(image, cell(30), before)
+    assert name and name[0] == "unique" and name[2].upper() == "TABULA RASA"
+    assert stow.gear_of(image, cell(30), image) is None
+
+
+def test_the_last_pictures_of_what_was_not_read_are_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(stow, "UNREAD", tmp_path / "unread")
+    monkeypatch.setattr(stow, "MOST_UNREAD", 2)
+    porter = Porter(Game())
+    porter.trader.hands.jpeg = b"picture"
+    for second in range(4):
+        monkeypatch.setattr(stow.time, "strftime", lambda _, n=second: f"2026-{n}")
+        porter.stower.keep_unread()
+    names = sorted(path.name for path in stow.UNREAD.iterdir())
+    assert names == ["2026-2.jpg", "2026-3.jpg"]

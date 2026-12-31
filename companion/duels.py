@@ -64,6 +64,13 @@ MOST_WAGER = 15000
 # the body is so far below the name.
 PLATE, PLATE_ASIDE, BODY = (0.02, 0.045), 0.04, 0.095
 NAME = re.compile(r"[A-Z][\w'’-]+(?: [A-Z][\w'’-]+)?, the [A-Z].*")
+# Most of them are called nothing more than that. Such a name is only one if what they are is written right below its
+# middle, no farther aside than this, and if both are in small letters, unlike the names of things.
+PLAIN, KIND, PLAIN_ASIDE = (
+    re.compile(r"[A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+){0,2}"),
+    re.compile(r"[A-Z][a-z'’-]{3,}(?: [A-Z][a-z'’-]+){0,2}"),
+    0.012,
+)
 # So far from where they have to be, by the small map, the name can stand.
 AROUND = 0.35
 # The buttons are in this part of the window. No click that is meant for somebody in the world goes there.
@@ -73,6 +80,9 @@ BUTTONS = (0.3, 0.75, 0.7, 0.9)
 REACH, OPENS, TRIES, RESTS, RESTS_UNLINKED = 0.45, 3.0, 3, 10.0, 25.0
 # If the window opens when nobody waits for it any longer, it belongs to somebody no farther away than this.
 THEIRS = 1.0
+# Their window covers the bar over the character, so nobody can tell whether it is fit for a fight. What was seen so
+# long before counts then.
+WAS_FIT = 8.0
 # Where nothing says anything about itself.
 ASIDE = 0.12, 0.5
 # So long the countdown takes at least and at most. The fight is over when nobody was seen for so long, or when the gold
@@ -206,12 +216,20 @@ def plate(words: Sequence[Word], size: tuple[int, int], near: Point) -> Point | 
     for word in words:
         x, y = word.centre
         far = math.hypot((x / width - near[0]) * width / height, y / height - near[1])
-        below = any(
-            PLATE[0] * height < other.centre[1] - y < PLATE[1] * height
-            and abs(other.centre[0] - x) < PLATE_ASIDE * height
+        below = [
+            other
             for other in words
-        )
-        if far < AROUND and below and NAME.fullmatch(word.text.strip()):
+            if PLATE[0] * height < other.centre[1] - y < PLATE[1] * height
+            and abs(other.centre[0] - x) < PLATE_ASIDE * height
+        ]
+        named = below and NAME.fullmatch(word.text.strip())
+        if PLAIN.fullmatch(word.text.strip()):
+            named = any(
+                KIND.fullmatch(other.text.strip())
+                and abs(other.centre[0] - x) < PLAIN_ASIDE * height
+                for other in below
+            )
+        if far < AROUND and named:
             found.append((far, (x / width, y / height + BODY)))
     return min(found)[1] if found else None
 
@@ -236,6 +254,8 @@ class Duels(Lair):
         self.other: tuple[Place, float] | None = None
         self.other_tries = 0
         self.waits_since: float | None = None
+        # When the character was seen to be fit for a fight last.
+        self.fit_at = -math.inf
         self.duel: Duel | None = None
         self.spoils: Spoils | None = None
         # What the fights were for, how many are won for sure, and how many mercenaries were left alone.
@@ -362,7 +382,7 @@ class Duels(Lair):
         self.halt()
         self.planned = 0.0
         sign = self.theirs() if self.mercenaries and not self.duel else None
-        if sign is None or not self.linked or not self.well():
+        if sign is None or self.time() - self.fit_at > WAS_FIT:
             p.note("佣兵的窗口开着，关掉")
             await self.close_window()
             return True
@@ -530,6 +550,8 @@ class Duels(Lair):
     async def mind_duel(self, image: Image.Image) -> None:
         """Takes in how the fight goes."""
         duel, now = self.duel, self.time()
+        if self.linked and self.well():
+            self.fit_at = now
         if self.spoils and self.seen.monsters:
             self.spoils.changed, self.spoils.empty = now, 0
         if duel is None or now - duel.since < COUNTDOWN:
