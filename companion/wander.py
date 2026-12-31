@@ -108,6 +108,9 @@ SMALL, LARGE = 0.08, 0.5
 # little until then.
 NAME_EDGE = 0.015
 MOST_STUCK, SAME_PLACE, LATELY = 7, 0.6, 40.0
+# If it can go no farther than this between what was taken for something in the way, all of that is forgotten so far
+# around it. So many pictures are kept of what the window showed when it did not move at all.
+SHUT_IN, AROUND_HERE, KEPT_PICTURES = 0.5, 1.5, 10
 # When there is nowhere else to go, the narrowest gaps are tried. So many of them may turn out to be a wall. Then the
 # lines around the character are forgotten, but for those that are still there, so many times. And at last all of them.
 MOST_SQUEEZED, MOST_RENEWED = 4, 3
@@ -1039,10 +1042,45 @@ class Walk:
             raise Stopped(
                 "角色走不动了，可能被怪物围住，或者有东西挡着。处理一下再叫我继续。"
             )
+        if not slid and times == 0:
+            if await self.late_window():
+                return
+            # Some windows have no title that is known, and with one open the character does not move at all.
+            self.p.note(
+                f"站着没动，按空格关掉可能挡着的窗口：{scene.summary(self.guide.seen)}"
+            )
+            self.p.in_front()
+            await self.p.press("space")
+        elif not slid and times == 1:
+            self.keep_stuck()
         if not await self.open_door():
             self.squeezed += bool(self.ways and self.ways.narrow)
             self.p.note("走不动，换条路" if not slid else "来回蹭着走不过去，换条路")
             self.chart.block(way, min(SMALL * 2 ** (times + slid), LARGE), here)
+            if times > 1 and self.shut_in():
+                self.p.note("被自己记下的障碍围住了，忘掉这一带的障碍")
+                self.chart.unblock(self.chart.at, AROUND_HERE)
+
+    def shut_in(self) -> bool:
+        """Whether what was taken for something in the way leaves the character nowhere to go."""
+        return self.chart.ways().reach() < SHUT_IN * UNIT
+
+    async def late_window(self) -> bool:
+        """Does what there is to do in a window that has opened late. False if there is none."""
+        return False
+
+    def keep_stuck(self) -> None:
+        """Keeps what the window shows, to find out later why the character did not move."""
+        folder = PICTURE.parent / "stuck"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}.jpg"
+            path.write_bytes(self.p.view.picture.jpeg)
+            for old in sorted(folder.glob("*.jpg"))[:-KEPT_PICTURES]:
+                old.unlink()
+            self.p.note(f"还是没动，存了一张截图：{path.name}")
+        except (OSError, AttributeError) as error:
+            self.p.note(f"没能存下截图：{error!r}")
 
     async def hush(self) -> bool:
         """Ends a conversation. False if there is none: loose words can be anywhere in the world."""

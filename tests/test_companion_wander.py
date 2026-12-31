@@ -15,6 +15,7 @@ from companion import areas, places, play, wander  # noqa: E402
 from companion.chart import EXIT, WAYPOINT, Goal, Sign  # noqa: E402
 from companion.play import Stopped  # noqa: E402
 from companion.wander import TOWNS, Walk, wished  # noqa: E402
+from PIL import Image  # noqa: E402
 from tests.hideout import FRAME, HEIGHT, WIDTH, Item, eyes, plugged_in  # noqa: E402
 from tests.test_companion_play import request  # noqa: E402
 from tests.wilds import (  # noqa: E402
@@ -445,6 +446,64 @@ E....x....
     moved_to(coast, "1_1_2", "E")
     played = request(coast, "找出口", area=coast.area)
     assert "通到 The Mud Flats" in played.said
+
+
+def held(game: Wilds, monkeypatch, tmp_path, key: str, times: int) -> None:
+    """The character does not walk until this key was pressed so many times."""
+    monkeypatch.setattr(wander, "PICTURE", tmp_path / "chart.png")
+    go, press, left = game.go, game.press, [0]
+    game.then[20] = lambda: left.__setitem__(0, times)
+
+    def pressed(what: str) -> None:
+        left[0] -= what == key
+        press(what)
+
+    monkeypatch.setattr(game, "go", lambda *way: None if left[0] > 0 else go(*way))
+    monkeypatch.setattr(game, "press", pressed)
+
+
+def test_a_window_that_nobody_knows_is_closed(
+    coast: Wilds, monkeypatch, tmp_path, capsys
+) -> None:
+    """The character does not move at all while it is open."""
+    held(coast, monkeypatch, tmp_path, "space", 1)
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said
+    assert capsys.readouterr().out.count("走不动，换条路") == 1
+
+
+def test_who_does_not_move_keeps_a_picture_and_is_not_shut_in(
+    coast: Wilds, monkeypatch, tmp_path
+) -> None:
+    held(coast, monkeypatch, tmp_path, "alt", 10**6)
+    # Something else lets the character go in the end.
+    go, begun = Wilds.go, []
+
+    def moves(across: float, down: float, length: float) -> None:
+        begun.append(0)
+        if len(list((tmp_path / "stuck").glob("*.jpg"))) or coast.looks < 20:
+            go(coast, across, down, length)
+
+    monkeypatch.setattr(coast, "go", moves)
+    played = request(coast, "找出口", area=coast.area)
+    assert "通到 The Mud Flats" in played.said
+    (kept,) = (tmp_path / "stuck").glob("*.jpg")
+    assert Image.open(kept).size[0] > 500
+
+
+def test_what_was_taken_for_obstacles_is_forgotten_when_it_shuts_somebody_in(
+    walk: Walk,
+) -> None:
+    here = walk.chart.at
+    # An open field, larger than what is in the way.
+    for mask in (walk.chart.looked, walk.chart.passed):
+        mask[300:900, 300:900] = 1
+    assert not walk.shut_in()
+    for way in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+        walk.chart.block(way, wander.LARGE, here)
+    assert walk.shut_in()
+    walk.chart.unblock(here, wander.AROUND_HERE)
+    assert not walk.shut_in()
 
 
 def test_a_window_that_opens_on_the_way_is_closed(coast: Wilds) -> None:

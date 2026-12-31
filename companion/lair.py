@@ -345,7 +345,7 @@ class Lair(Walk):
         if self.pot_tries > TRIES:
             self.leave_pot(sign, "没选成命运")
 
-    async def hush(self) -> bool:
+    async def late_window(self) -> bool:
         """The window of a cauldron can open after nobody has waited for it any longer. That is no conversation."""
         wide, high = self.p.view.size
         for word in self.p.view.words:
@@ -362,7 +362,10 @@ class Lair(Walk):
                         self.leave_pot(Sign(at))
                 self.planned = 0.0
                 return True
-        return await super().hush()
+        return False
+
+    async def hush(self) -> bool:
+        return await self.late_window() or await super().hush()
 
     def helped(self) -> bool:
         """Whether there is somebody who fights for the character."""

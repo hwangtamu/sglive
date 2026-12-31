@@ -1205,6 +1205,13 @@ class Chart:
         part = self.blocked[y - reach : y + reach + 1, x - reach : x + reach + 1]
         part[(np.hypot(across, down) <= reach) & beyond] = 1
 
+    def unblock(self, at: Place, size: float) -> None:
+        """Forgets all that was taken for something in the way around a place, but no lines."""
+        import cv2
+
+        x, y = (round(a - b) for a, b in zip(at, self.origin, strict=True))
+        cv2.circle(self.blocked, (x, y), round(size * UNIT), 0, -1)
+
     def clear(self, at: Place, size: float = 0.15) -> None:
         """Forgets the lines around a place, because a door was opened there. Those that are still there come back."""
         import cv2
@@ -1424,6 +1431,14 @@ class Ways:
                 left + a + across,
                 top + b + down,
             )
+
+    def reach(self) -> float:
+        """How far away the farthest place is that can be reached."""
+        rows, columns = np.nonzero(self.far >= 0)
+        if not len(rows):
+            return 0.0
+        x, y = self.start
+        return float(np.hypot(columns - x, rows - y).max() * CELL)
 
     def way(self, cell: tuple[int, int]) -> list[Place]:
         """The places from the character to a cell that was reached."""
