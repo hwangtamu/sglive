@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
-from companion import control, exchange, landmarks, ocr, panels, wishes
+from companion import control, exchange, landmarks, ocr, panels, scene, wishes
 from companion.exchange import (
     FILLED,
     HAVE,
@@ -103,6 +103,7 @@ STALE = "报价过了十分钟，我重新问了一遍。"
 NOT_SURE = "有的词我拿不准，所以先问你一声。"
 TOO_LONG = "时间太久了，我先停下来。说“继续换”，我接着换。"
 UNREADABLE = "我还看不懂交易所里的字，要先装上认字的组件，命令写在日志里了。"
+CHAT_OPEN = "聊天框开着，挡住了背包，我又关不掉。先自己关掉它，再说一次。"
 NOT_FOUND = (
     "没找到浮士德。先回藏身处，走到看得见浮士德的地方；还是认不出来，"
     "就把鼠标停在浮士德身上，按住键说“记住这个是浮士德”。"
@@ -288,6 +289,11 @@ def _gold(number: int) -> str:
     return f"{number / 10000:.1f} 万" if number >= 10000 else f"{number} "
 
 
+def chat_button(image: Image.Image) -> Point | None:
+    """Where the open chat is closed, in a picture of the window. None if it is shut."""
+    return scene.chat_button(scene.words_of(image), image.size)
+
+
 class Hands:
     """The mouse, the keyboard and the pictures of the game's window. Points are shares of it, from 0 to 1.
 
@@ -299,6 +305,8 @@ class Hands:
         self.frame = 0.0, 0.0, 1.0, 1.0
         # The last picture, as it came from the screen, and where the pointer was.
         self.jpeg, self.pointer = b"", (0.0, 0.0)
+        # Whether somebody has made sure that the chat is shut.
+        self.chat_shut = False
 
     def check(self) -> None:
         if self.desktop.front_app()[0] != self.process:
@@ -813,8 +821,33 @@ class Trader:
 
     # ---- The inventory
 
+    async def shut_chat(self) -> bool:
+        """Closes the chat, which covers a part of the inventory and keeps all keys. False if it was not open.
+
+        What stands in its input line is deleted first, so that it is never sent together with a command.
+        """
+        for tries in range(TRIES + 1):
+            image = await self.hands.look()
+            button = await asyncio.to_thread(chat_button, image)
+            if button is None:
+                self.hands.chat_shut = True
+                return tries > 0
+            if tries == TRIES:
+                break
+            self.note("聊天框开着，清空输入框，把它关掉")
+            if freed := control.release_left_over():
+                # With alt down, a click that should move an item writes its name into the chat.
+                self.note(f"有键没松开，现在松开了：{'、'.join(freed)}")
+            for key in control.EMPTIES:
+                await self.hands.press(key)
+            await self.hands.click(button)
+            await asyncio.sleep(control.SETTLE_SECONDS)
+        raise Trouble(CHAT_OPEN)
+
     async def bag(self, pointer: Point = ASIDE) -> Panels | None:
         """The filled and the free cells of the inventory, with the pointer at a place. None if it is closed."""
+        if not self.hands.chat_shut:
+            await self.shut_chat()
         self.hands.move(pointer)
         await asyncio.sleep(control.SETTLE_SECONDS)
         await self.hands.look()

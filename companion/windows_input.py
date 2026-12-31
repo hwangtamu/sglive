@@ -61,6 +61,8 @@ MOUSE, KEYBOARD = 0, 1
 MOVE, ABSOLUTE, WHOLE_DESKTOP, WHEEL = 0x0001, 0x8000, 0x4000, 0x0800
 # What each step of a click is for the left and for the right button.
 BUTTONS = {"Down": (0x0002, 0x0008), "Up": (0x0004, 0x0010)}
+# What Windows calls the modifiers of the left side, and the left and the right button.
+MODIFIER_KEYS, BUTTON_KEYS = {"alt": 0xA4, "ctrl": 0xA2, "shift": 0xA0}, (0x01, 0x02)
 KEY_EXTENDED, KEY_UP, KEY_UNICODE, KEY_SCAN_CODE = 0x1, 0x2, 0x4, 0x8
 # One notch of the wheel.
 NOTCH = 120
@@ -109,6 +111,8 @@ def _user32():
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.SendInput.argtypes = wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int
     user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+    user32.GetAsyncKeyState.restype = ctypes.c_short
     user32.SendMessageTimeoutW.argtypes = (
         wintypes.HWND,
         wintypes.UINT,
@@ -145,6 +149,25 @@ def key(code: int, down: bool) -> None:
     named = _user32().MapVirtualKeyW(place, PLACE_TO_KEY)
     flags = (KEY_EXTENDED if extended else 0) | (0 if named else KEY_SCAN_CODE)
     _send([_key(scan, flags | (0 if down else KEY_UP), named)])
+
+
+def release_left_over() -> list[str]:
+    """Lets go of the keys and buttons that still count as down, by their names. A program that was ended while it held
+    one leaves it like that."""
+    user32, freed = _user32(), []
+
+    def down(key: int) -> bool:
+        return user32.GetAsyncKeyState(key) < 0
+
+    for name, number in MODIFIER_KEYS.items():
+        if down(number):
+            key(MODIFIERS[name][0], False)
+            freed.append(name)
+    for number, up in zip(BUTTON_KEYS, BUTTONS["Up"], strict=True):
+        if down(number):
+            _send([_mouse(0, 0, 0, up)])
+            freed.append("mouse")
+    return freed
 
 
 def text(words: str) -> None:

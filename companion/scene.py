@@ -853,9 +853,15 @@ def menu(scene: Scene) -> Thing | None:
     return entries.get("continue") if len(entries) > 1 else None
 
 
+# The tabs above the open chat, from the left. So many have to be read in one row, which is that high in windows.
+CHAT_TABS = "local", "global", "party", "whispers", "trade", "guild"
+FEWEST_CHAT_TABS, CHAT_ROW = 4, 0.01
+
+
 def draft(words: Iterable[Word], size: tuple[int, int], text: str) -> bool:
     """Whether `text` stands in the chat's input line, at the lower left above the life globe. What strangers say
-    stands higher up, and what was sent is gone from there, so this tells whether typing has landed in the chat."""
+    stands higher up, and what was sent is gone from there, so this tells whether typing has landed in the chat.
+    """
     width, height = size
     return any(
         alike(word.text, text) >= ALIKE
@@ -863,6 +869,29 @@ def draft(words: Iterable[Word], size: tuple[int, int], text: str) -> bool:
         and 0.68 * height < word.centre[1] < 0.9 * height
         for word in words
     )
+
+
+def chat_button(words: Iterable[Word], size: tuple[int, int]) -> Point | None:
+    """The button that closes the chat, as shares of the window. None if the chat is not open. Only then its tabs stand
+    side by side, always equally far apart, and the button is where the next one would be.
+    """
+    width, height = size
+    tabs = [
+        (CHAT_TABS.index(name), word.centre)
+        for word in words
+        if (name := re.sub("[^a-z]", "", word.text.lower())) in CHAT_TABS
+    ]
+    for _, (_, y) in tabs:
+        row = sorted(tab for tab in tabs if abs(tab[1][1] - y) < CHAT_ROW * height)
+        (first, (left, _)), (last, (right, _)) = row[0], row[-1]
+        if len({place for place, _ in row}) < FEWEST_CHAT_TABS:
+            continue
+        step = (right - left) / (last - first)
+        if all(
+            abs(x - left - (place - first) * step) < 0.2 * step for place, (x, _) in row
+        ):
+            return (left + (len(CHAT_TABS) - first) * step) / width, y / height
+    return None
 
 
 def _windows(scene: Scene) -> tuple[bool, ...]:

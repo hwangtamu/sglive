@@ -67,6 +67,7 @@ def game(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[Game]:
         monkeypatch.setattr(exchange, name, reader)
     monkeypatch.setattr(panels, "read", game.panels_read)
     monkeypatch.setattr(desk, "tabs_of", game.tabs_read)
+    monkeypatch.setattr(trade, "chat_button", game.chat_seen)
     # Here every request is one that hears the prices first. test_companion_sale.py has the others.
     monkeypatch.setattr(sale, "direct", lambda wish: False)
     for module, name, seconds in (

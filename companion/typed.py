@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import httpx
-from companion import ocr, windows
+from companion import control, ocr, windows
 from companion.app import (
     DATABASE,
     REQUEST_SECONDS,
@@ -148,6 +148,8 @@ async def run(settings: Settings, wishes: Sequence[str] = ()) -> None:
         speaker = Speaker([], overlay.show if overlay else lambda text: None)
         companion = Companion(settings, journal, http, windows, speaker, overlay)
         if settings.companion_control:
+            if freed := control.release_left_over():
+                note(f"上次没松开的键，现在松开了：{'、'.join(freed)}")
             companion.reads = await asyncio.to_thread(ocr.ready)
             if not companion.reads:
                 note(f"{ocr.MISSING}。没有它就不能兑换，每一步也都要传截图，会慢很多。")

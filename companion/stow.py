@@ -600,6 +600,8 @@ class Stower:
             if not full:
                 break
             await hands.click_each(full, "ctrl")
+            # If a key was left down, the clicks have opened it. What it covers would look like moved.
+            await self.trader.shut_chat()
             bag = await self.trader.bag()
             if bag is None:
                 raise Trouble(NO_BAG)

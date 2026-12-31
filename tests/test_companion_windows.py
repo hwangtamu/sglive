@@ -106,6 +106,25 @@ def test_input_goes_to_windows(sent: list[tuple]) -> None:
     assert sent[-2:] == [("wheel", 3), ("wheel", -1)]
 
 
+def test_what_was_left_down_is_let_go_of(monkeypatch: pytest.MonkeyPatch) -> None:
+    down, events = {0xA4, 0x01}, []
+    user32 = SimpleNamespace(
+        GetAsyncKeyState=lambda number: -32768 if number in down else 0
+    )
+    monkeypatch.setattr(windows_input, "_user32", lambda: user32)
+    monkeypatch.setattr(
+        windows_input, "key", lambda code, down: events.append((code, down))
+    )
+    monkeypatch.setattr(
+        windows_input, "_send", lambda sent: events.append(sent[0].mouse.flags)
+    )
+    assert windows_input.release_left_over() == ["alt", "mouse"]
+    # Only these two go up, and nothing goes down.
+    assert events == [(MODIFIERS["alt"][0], False), 0x0004]
+    down.clear()
+    assert windows_input.release_left_over() == [] and len(events) == 2
+
+
 def test_the_button_stays_down_while_the_character_is_led(sent: list[tuple]) -> None:
     asyncio.run(control.hold_button(30, 40))
     control.lead_to(35, 40)
@@ -261,7 +280,9 @@ class World(SimpleNamespace):
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[World]:
     desk = Desk()
-    world = World(desk=desk, boxes=[], asked=[], reply="done\n好。", pause=0.0)
+    world = World(
+        desk=desk, boxes=[], asked=[], reply="done\n好。", pause=0.0, left_over=[]
+    )
     overlay = ModuleType("companion.windows_overlay")
 
     def box(frame: tuple, typed: Callable[[str], None]) -> Box:
@@ -279,6 +300,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[World]:
     inputs = SimpleNamespace(
         key=desk.send_key,
         mouse=desk.mouse,
+        release_left_over=lambda: world.left_over,
         without_input_method=desk.without_input_method,
     )
     monkeypatch.setattr(control, "_windows", lambda: inputs)
@@ -441,10 +463,13 @@ def test_the_player_hears_why_there_is_no_picture(world: World) -> None:
     world.play(evening)
 
 
-def test_one_wish_is_done_from_the_command_line(world: World) -> None:
-    world.reply = opens_the_stash
+def test_one_wish_is_done_from_the_command_line(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.reply, world.left_over = opens_the_stash, ["alt"]
     asyncio.run(world.typed.run(world.settings, ["打开仓库"]))
     assert world.desk.stash_open and world.box.shown[-1] == "仓库打开了。"
+    assert "上次没松开的键，现在松开了：alt" in capsys.readouterr().out
 
 
 def test_command_line_follows_the_log_through_a_portal(

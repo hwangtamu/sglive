@@ -157,6 +157,9 @@ MODIFIERS = {
     "option": (58, OPTION | LEFT_OPTION),
 }
 
+# These keys select and delete all that stands in an input line.
+EMPTIES = "ctrl+a", "backspace"
+
 WINDOWS = sys.platform == "win32"
 # What one notch of the wheel is worth on Windows, where it cannot be turned by pixels.
 NOTCH_PIXELS = 100
@@ -356,6 +359,11 @@ def key_down(combo: str) -> None:
 def key_up(combo: str) -> None:
     _, code, _ = _combo(combo)
     _key(code, False, 0)
+
+
+def release_left_over() -> list[str]:
+    """Lets go of what a program that was ended still holds down. Gives the names. Only Windows keeps such keys down."""
+    return _windows().release_left_over() if WINDOWS else []
 
 
 def letters_only() -> None:

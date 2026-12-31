@@ -83,7 +83,7 @@ def test_windows_take_a_while_to_go_away(
     looks, pressed = iter(shown), []
 
     def view() -> SimpleNamespace:
-        return SimpleNamespace(scene=next(looks))
+        return SimpleNamespace(scene=next(looks), words=(), size=(1920, 1080))
 
     async def press(key: str) -> None:
         pressed.append(key)
@@ -640,3 +640,36 @@ def test_a_place_in_the_window_and_one_on_the_ground_are_the_same(above: float) 
     # What is farther up is farther away than it looks.
     up, down = (places.ground((0.5, y), 16 / 9, 0)[1] for y in (0.2, 0.8))
     assert -up > down > 0
+
+
+def test_an_open_chat_is_emptied_and_closed_on_the_way(monkeypatch) -> None:
+    """The space bar would only write into it, and its line would be sent with the next command."""
+    done = []
+
+    async def press_key(key: str) -> None:
+        done.append(key)
+
+    async def press_button(action, at) -> None:
+        done.append(at)
+        player.view.words = ()
+
+    async def settle(before) -> None:
+        pass
+
+    player = SimpleNamespace(
+        companion=SimpleNamespace(places=None),
+        in_front=lambda: None,
+        note=lambda text: None,
+        press_button=press_button,
+        settle=settle,
+        chatting=True,
+        view=SimpleNamespace(scene="", words=("chat",), size=(1920, 1080)),
+    )
+    monkeypatch.setattr(navigation.control, "press_key", press_key)
+    monkeypatch.setattr(
+        scene, "chat_button", lambda words, size: (0.7, 0.37) if words else None
+    )
+    monkeypatch.setattr(scene, "covered", bool)
+    monkeypatch.setattr(scene, "menu", lambda seen: None)
+    asyncio.run(navigation.Navigator(player).clear())
+    assert done == ["ctrl+a", "backspace", (0.7, 0.37)] and not player.chatting

@@ -8,7 +8,17 @@ import sys
 from pathlib import Path
 
 import pytest
-from companion import desk, broker, exchange, icons, landmarks, panels, stow, trade
+from companion import (
+    broker,
+    control,
+    desk,
+    exchange,
+    icons,
+    landmarks,
+    panels,
+    stow,
+    trade,
+)
 from companion.icons import Icons, Known
 from companion.ocr import Word
 from companion.stow import Tip, hear
@@ -26,6 +36,7 @@ from test_companion_trade import (  # noqa: F401
     quick,
 )
 from tests.faustus import (
+    LEFT_ALT,
     CHAOS,
     DIVINE,
     FRAME,
@@ -362,7 +373,7 @@ def test_everything_moves_in_one_go(bag: Game) -> None:
     looks = bag.captures
     assert Porter(bag).says("放回仓库") == "放回仓库了：40 格混沌石。"
     # A picture after every click would take a minute.
-    assert bag.captures - looks < 10 and not bag.held
+    assert bag.captures - looks <= 10 and not bag.held
     assert bag.stored == {CHAOS: 800, DIVINE: 10}
 
 
@@ -407,6 +418,35 @@ def test_only_as_much_as_was_said(bag: Game) -> None:
 def test_a_click_that_is_lost_is_tried_again(bag: Game) -> None:
     bag.deaf = 1
     assert Porter(bag).says(BACK) == "放回仓库了：3 格混沌石。"
+
+
+def freed(game: Game) -> list[str]:  # noqa: F811
+    """What Windows does when a key that somebody has left down is let go of."""
+    held = [name for name in ("alt",) if LEFT_ALT in game.held]
+    game.held.discard(LEFT_ALT)
+    return held
+
+
+@pytest.mark.parametrize("open_before", [True, False])
+def test_an_open_chat_is_emptied_and_closed(
+    bag: Game, monkeypatch: pytest.MonkeyPatch, open_before: bool
+) -> None:
+    # A program that was ended has left the key down. A click with ctrl then writes into the chat.
+    monkeypatch.setattr(control, "release_left_over", lambda: freed(bag))
+    bag.held.add(LEFT_ALT)
+    bag.chat = "Tabula Rasa" if open_before else None
+    porter = Porter(bag)
+    assert porter.says(BACK) == "放回仓库了：3 格混沌石。"
+    assert bag.chat is None and bag.stored == {CHAOS: 53}
+    assert any("alt" in line for line in porter.log)
+
+
+def test_a_chat_that_cannot_be_closed(bag: Game) -> None:
+    bag.chat, bag.chat_stays = "Tabula Rasa", True
+    before = dict(bag.filled)
+    assert Porter(bag).says(BACK) == trade.CHAT_OPEN
+    # Nothing is left in it that could be sent.
+    assert bag.chat == "" and bag.filled == before
 
 
 def test_a_page_that_does_not_take_it(bag: Game) -> None:

@@ -686,5 +686,5 @@ def eyes(game: Hideout, monkeypatch: pytest.MonkeyPatch) -> None:
 
     small_map(game, monkeypatch)
     monkeypatch.setattr(play, "_open", opened)
-    monkeypatch.setattr(scene, "words_of", lambda image: image.words)
+    monkeypatch.setattr(scene, "words_of", lambda image: getattr(image, "words", ()))
     monkeypatch.setattr(scene, "column_of", lambda image, words: image.column)

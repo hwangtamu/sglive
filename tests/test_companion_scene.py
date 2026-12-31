@@ -502,3 +502,30 @@ def test_a_window_is_known_by_its_title() -> None:
     assert open_window.titled("stash") and open_window.titled("Inventory")
     assert not open_window.titled("Atlas") and not open_window.titled("")
     assert not scene.Scene().titled("stash")
+
+
+def tab_row(*names: str, first: float = 720, step: float = 104.6) -> list[Word]:
+    """The tabs above the open chat, as they were read in a window of 1920 by 1080."""
+    order = "LOCAL GLOBAL PARTY WHISPERS TRADE GUILD".split()
+    return [
+        Word(name, x - 25, 389, x + 25, 407)
+        for name in names
+        for x in [first + step * order.index(name.split()[0].strip("(3)"))]
+    ]
+
+
+def test_the_open_chat_is_known_by_its_tabs() -> None:
+    size = 1920, 1080
+    row = tab_row("LOCAL", "GLOBAL", "PARTY", "WHISPERS", "TRADE (3)", "GUILD")
+    at = scene.chat_button(row, size)
+    assert at == pytest.approx((1348 / 1920, 398 / 1080), abs=0.003)
+    # Without the last one, and at another place, it is found as well.
+    at = scene.chat_button(row[:2] + row[3:5], size)
+    assert at == pytest.approx((1348 / 1920, 398 / 1080), abs=0.003)
+    assert scene.chat_button(row[:3], size) is None
+    # The same words one below the other, or somewhere in a row, are something else.
+    pile = [Word(w.text, 700, 100 * n, 750, 100 * n + 18) for n, w in enumerate(row)]
+    assert scene.chat_button(pile, size) is None
+    apart = [w._replace(left=w.left + 60 * (n % 2)) for n, w in enumerate(row)]
+    apart = [w._replace(right=w.left + 50) for w in apart]
+    assert scene.chat_button(apart, size) is None

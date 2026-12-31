@@ -84,6 +84,8 @@ CATEGORY_LEFT, CATEGORY_TOP, CATEGORY_PITCH = -0.42, -0.019, exchange.CATEGORY
 NAME_LEFT, FIRST_ROW, COLUMN = -0.1715, 0.018, 0.2062
 ROWS = 15
 LEFT_CTRL, LEFT_ALT = 59, 58
+# Where the chat is closed, and how many cells of the inventory it covers.
+CHAT_BUTTON, CHAT_HIDES = (0.7, 0.37), 5
 LETTERS = {code: key for key, code in KEY_CODES.items() if len(key) == 1}
 KEYS = {51: "backspace", 119: "end", 49: "space"}
 FAUSTUS = (0.62, 0.45)
@@ -237,6 +239,11 @@ class Game:
         # Every event that was sent, and how many pictures were taken.
         self.events: list[dict] = []
         self.captures = 0
+        # What stands in the chat's input line, or None if it is shut, and whether a click on its button is lost. While
+        # it is open, it keeps all keys, and covers the first column of the inventory.
+        self.chat: str | None = None
+        self.chat_stays = False
+        self.all_chosen = False
         # What the last picture shows. A test can change it before it is read.
         self.seen = self.snapshot()
         self.blur = lambda seen: seen
@@ -331,6 +338,9 @@ class Game:
         return (ROOM_FOR_BAG if moves and not self.social else 0.0), 0.0
 
     def click(self, right: bool, ctrl: bool, double: bool) -> None:
+        if self.chat is not None and math.dist(self.at(), CHAT_BUTTON) < 0.01:
+            self.chat = self.chat if self.chat_stays else None
+            return
         self.was_lit, self.left_field = self.lit(), self.focus in (WANT, HAVE)
         if self.left_field:
             self.typed[self.focus] = self.draft
@@ -347,6 +357,13 @@ class Game:
 
     def click_cell(self, index: int, right: bool, ctrl: bool) -> None:
         if right:
+            return
+        if self.chat is not None and index < CHAT_HIDES:
+            return
+        if ctrl and LEFT_ALT in self.held:
+            # The name of the item is written into the chat.
+            if index in self.filled:
+                self.chat = (self.chat or "") + self.filled[index][0]
             return
         if not ctrl:
             # What hangs on the pointer and what lies in the cell change places.
@@ -535,7 +552,23 @@ class Game:
                 return True
         return False
 
+    def at(self) -> Point:
+        """The pointer, as shares of the window."""
+        x, y = self.pointer
+        return share((x + self.shift()[0], y))
+
+    def chat_seen(self, image: Image.Image) -> Point | None:
+        """companion.trade, for the last picture."""
+        return CHAT_BUTTON if self.chat is not None else None
+
     def press(self, key: str) -> None:
+        if self.chat is not None:
+            if key == "backspace":
+                self.chat = "" if self.all_chosen else self.chat[:-1]
+            elif key == "space" or len(key) == 1 and LEFT_CTRL not in self.held:
+                self.chat += " " if key == "space" else key
+            self.all_chosen = key == "a" and LEFT_CTRL in self.held
+            return
         if self.kept and (key == "backspace" or key.isdigit()):
             self.stray += [key] * key.isdigit()
             self.kept = self.kept[:-1] if key == "backspace" else ""
@@ -1007,7 +1040,8 @@ class Game:
             return Panels()
         free = [cell(index) for index in range(CELLS) if index not in self.seen.bag]
         size = CELL_PITCH * HEIGHT / FRAME[2], CELL_PITCH * HEIGHT / FRAME[3]
-        filled = [cell(index) for index in self.seen.bag]
+        hidden = CHAT_HIDES if self.chat is not None else 0
+        filled = [cell(index) for index in self.seen.bag if index >= hidden]
         return Panels(bag=filled, bag_free=free, bag_cell=size)
 
     def chest_open(self, image: Image.Image) -> bool:

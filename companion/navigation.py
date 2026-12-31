@@ -355,6 +355,16 @@ class Navigator:
         that was opened from it."""
         p, last, looks = self.p, None, 0
         for _ in range(CLOSES):
+            if at := scene.chat_button(p.view.words, p.view.size):
+                # It keeps the space bar for itself. What stands in it must not be sent with the next command.
+                p.in_front()
+                p.note("聊天框开着，清空输入框，把它关掉")
+                for key in control.EMPTIES:
+                    await control.press_key(key)
+                await p.press_button(Action("click", "", "close the chat"), at)
+                await p.settle(p.view)
+                p.chatting = False
+                continue
             if button := scene.menu(self.seen):
                 # The menu that Escape opens has no title and covers nothing that `covered` counts, and the space
                 # bar does not close it. Its own CONTINUE does, without the forbidden key.
