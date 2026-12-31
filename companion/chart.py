@@ -74,6 +74,7 @@ LINED, SURELY_LINED = 400, 1000
 # it has so much more green in it than red at least.
 EXIT, WAYPOINT, PORTAL = "exit", "waypoint", "portal"
 ESSENCE, SHRINE, FATE = "essence", "shrine", "fate"
+MERCENARY = "mercenary"
 MOST_WHITE, GREENISH = 20, 22
 # Those of waypoints and portals are ovals, of about half this width and height. So light they are, so much lighter than
 # what is around them, and on so many sides of 24 at least.
@@ -134,6 +135,22 @@ BOWL = Drawn(
 # that of the belly. On 900 pictures of the game nothing else was like that in two looks.
 BELLY, BELLY_RED, NECK, POT = ((9, 12), (6, 9)), 40, 20, ((14, 22), 5)
 
+# That of a mercenary who can be challenged is a golden coin with dark swords across it. So wide and high the coin is,
+# and so many pixels of it are golden. Heaps of gold and other things have signs of the same colour and size, but no
+# swords. On 900 pictures the 77 coins came to 0.5 at least, and the 35 others to 0.4 at most.
+COIN, COIN_GOLD = (12, 17), 110
+SWORDS = Drawn(
+    (11, 11),
+    (
+        (1.0, 0.5, 10.0, 9.5, 1),
+        (10.0, 0.5, 5.5, 5.0, 1),
+        (5.5, 5.0, 1.0, 9.5, 0.5),
+    ),
+    1.5,
+    0.45,
+    0,
+)
+
 # How far from where it should be the map can have moved since the last look, and how much of its lines has to be where
 # it was then, compared with how much it usually is. Only if that is not so close by, it is looked for farther away.
 REACHES = {10: 0.75, 26: 0.6, 64: 0.5}
@@ -164,6 +181,7 @@ FIRST = {
     ESSENCE: 0.35,
     SHRINE: SURER,
     FATE: 0.35,
+    MERCENARY: 0.35,
 }
 # The world shines through the map and moves many times as fast. So a look tells something new after this many pixels.
 MOVED = 1.5
@@ -340,6 +358,11 @@ def read(square: np.ndarray) -> Marks:
         for at in _pots(red, green, blue)
         if not outside[round(at[1]), round(at[0])]
     ]
+    drawn += [
+        (MERCENARY, (COIN[1], COIN[1]), at)
+        for at in _coins(red, green, blue)
+        if not outside[round(at[1]), round(at[0])]
+    ]
     for _, (wide, high), (left, top) in drawn:
         left, top = round(left), round(top)
         across = slice(left - wide // 2, left + wide // 2 + 1)
@@ -420,6 +443,7 @@ def picture(chart: Chart) -> Image.Image:
         ESSENCE: (0, 230, 230),
         SHRINE: (255, 215, 0),
         FATE: (220, 40, 40),
+        MERCENARY: (255, 160, 200),
     }.items():
         for sign in chart.hinted(kind):
             at = round(sign.at[0] - corner[0]), round(sign.at[1] - corner[1])
@@ -494,6 +518,24 @@ def _pots(red: np.ndarray, green: np.ndarray, blue: np.ndarray) -> list[Place]:
         own = math.dist((x, y), MIDDLE) < 10
         if not own and np.count_nonzero(grey[above, middle]) >= NECK:
             found.append((x, y - POT[1]))
+    return found
+
+
+def _coins(red: np.ndarray, green: np.ndarray, blue: np.ndarray) -> list[Place]:
+    """The middles of the signs of mercenaries."""
+    import cv2
+
+    gold = (red > 130) & (green > 100) & (blue < 0.62 * green) & (red - green < 75)
+    found, dark = [], -(red + green)
+    for _, (rows, columns) in _blobs(gold.astype(np.uint8), COIN, COIN, COIN_GOLD):
+        x, y = (columns.start + columns.stop) / 2, (rows.start + rows.stop) / 2
+        left, top = max(0, round(x) - 9), max(0, round(y) - 9)
+        part = dark[top : top + 19, left : left + 19]
+        if min(part.shape) < 11:
+            continue
+        fits = cv2.matchTemplate(part, _drawn(SWORDS), cv2.TM_CCOEFF_NORMED)
+        if fits.max() > SWORDS.fit:
+            found.append((x, y))
     return found
 
 

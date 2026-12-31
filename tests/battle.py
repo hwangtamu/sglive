@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from companion import fates, places
+from companion import duels, fates, places
 from companion.chart import MIDDLE
 from companion.clearing import (
     ABOVE,
@@ -28,7 +28,17 @@ from companion.clearing import (
 from companion.ocr import Word
 from PIL import Image, ImageDraw
 from tests.hideout import FRAME, HEIGHT, WIDTH
-from tests.wilds import UNIT, Land, Place, Wilds, _bowl, _crystals, _pot
+from tests.wilds import (
+    UNIT,
+    Land,
+    Place,
+    Wilds,
+    _bowl,
+    _coin,
+    _crystals,
+    _heap,
+    _pot,
+)
 
 WIDE = WIDTH / HEIGHT
 RED, GREEN, SHIELD = (165, 32, 28), (70, 162, 87), (153, 205, 187)
@@ -67,6 +77,8 @@ class Battle(Wilds):
         self.mercenary: Place | None = None
         self.linked, self.mana, self.pet = False, True, False
         self.links = self.jumps = 0
+        # How far to the right the sign of the link is. The more effects there are, the farther.
+        self.sign_at = 300
         # Whether the right button is held, when it has hit at last, and the shield of the character.
         self.right, self.hit, self.shield, self.bitten = False, -math.inf, 1.0, 0.0
         self.lowest = 1.0
@@ -96,6 +108,18 @@ class Battle(Wilds):
         self.deaf, self.silence, self.silent_until = 0, 0.0, 0.0
         self.comes: list[Monster] = []
         self.invoked: list[str] | None = None
+        # Where a mercenary waits to be challenged and what is in the rucksack, whether the window is open and whether
+        # a thing can be chosen in it, whether there is gold enough, and how strong they are.
+        self.rival: Place | None = None
+        self.rucksack = ["Orb of Scouring", "Orb of Alchemy", "Abyss Thread"]
+        self.offer, self.gold, self.strength = "", 10000, 1.5
+        # The wager as it is written, which thing was chosen, when the fight begins, and who they are in it. Then when
+        # they were beaten, where a heap of gold lies, and which of the other buttons were clicked.
+        self.wager = "3,302"
+        self.chosen: str | None = None
+        self.fight_at, self.enemy = math.inf, None
+        self.beaten_at, self.heap = -math.inf, None
+        self.regretted: list[str] = []
         # Whether something that the game says about what is below the pointer covers the small map, until the pointer
         # is somewhere else, and how often Tab was pressed.
         self.covered, self.tabs_pressed = False, 0
@@ -120,6 +144,11 @@ class Battle(Wilds):
                 self.go(across, down, gone * self.pace)
         if self.mercenary:
             self.follow(self.place)
+        if self.now >= self.fight_at:
+            self.fight_at = math.inf
+            self.enemy = Monster(self.rival, life=self.strength)
+            self.monsters.append(self.enemy)
+            self.rival = None
         near = [one for one in self.monsters if self.off(one.at) < WAKES]
         for one in near:
             if one.moves and self.off(one.at) > BITES:
@@ -139,6 +168,8 @@ class Battle(Wilds):
                 one.left -= gone / one.life
         alive = [one for one in self.monsters if one.left > 0]
         self.killed += len(self.monsters) - len(alive)
+        if self.enemy and self.enemy.left <= 0:
+            self.enemy, self.beaten_at = None, self.now
         self.monsters = alive
         if self.now - self.bitten > 0.5:
             self.shield += 0.5 * gone
@@ -193,6 +224,43 @@ class Battle(Wilds):
         self.place, self.goal, self.leading = self.land.inside("S"), None, False
         self.land.uncover(self.place)
         self.monsters, self.loaded = self.guards, self.clock() + 0.3
+
+    # ---- The mercenary who can be challenged
+
+    def cells(self) -> list[tuple[str, float, float]]:
+        button = 0.402, 0.82
+        cells = duels.rucksack(button, WIDE)
+        return [(what, *at) for what, at in zip(self.rucksack, cells, strict=False)]
+
+    def cell_at(self) -> str | None:
+        x, y = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
+        for what, left, top in self.cells() if self.offer else ():
+            if abs(x - left) * WIDE < 0.02 and abs(y - top) < 0.02:
+                return what
+        return None
+
+    def rival_at(self) -> bool:
+        """Whether the pointer is on the mercenary."""
+        if self.rival is None:
+            return False
+        x, y = self.foot(self.rival)
+        aside = (self.pointer[0] / WIDTH - x) * WIDE, self.pointer[1] / HEIGHT - y
+        return abs(aside[0]) < 0.05 and -0.18 < aside[1] < -0.02
+
+    def click_offer(self) -> None:
+        x, y = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
+        if abs(y - 0.82) < 0.02:
+            if abs(x - 0.402) < 0.03:
+                if self.offer == "open" and self.gold >= duels.number(self.wager):
+                    self.offer = "choose"
+                else:
+                    self.offer = "open"
+            elif 0.44 < x < 0.62:
+                self.regretted.append("rematch" if x < 0.52 else "hire")
+        elif self.offer == "choose" and (what := self.cell_at()):
+            self.chosen, self.offer = what, ""
+            self.gold -= duels.number(self.wager)
+            self.fight_at = self.clock() + 3
 
     # ---- The windows of the league
 
@@ -252,6 +320,11 @@ class Battle(Wilds):
                 if name != "SELECT A FATE"
                 or all(math.dist(one.at, at) > 1.2 * UNIT for one in self.monsters)
             ]
+        if self.rival and self.fight_at == math.inf and not self.offer:
+            x, y = self.foot(self.rival)
+            if self.off(self.rival) < 0.6 * UNIT and self.clock() >= self.loaded:
+                names["Somebody, the Untested"] = x * WIDTH, (y - 0.2) * HEIGHT
+                names["Ripper"] = x * WIDTH, (y - 0.168) * HEIGHT
         for name, at in signs:
             if self.off(at) < 0.8 * UNIT and self.clock() >= self.loaded:
                 way = ((a - b) / UNIT for a, b in zip(at, self.place, strict=True))
@@ -261,6 +334,17 @@ class Battle(Wilds):
 
     def draw_more(self, image: Image.Image, words, write) -> None:
         super().draw_more(image, words, write)
+        if self.offer:
+            first = "TAKE ITEM" if self.offer == "open" else "CANCEL"
+            for what, x, y in (
+                ("Somebody, the Untested", 0.494, 0.079),
+                ("Should Recruit", 0.584, 0.197),
+                (f"Wager: {self.wager}", 0.397, 0.201),
+                (first, 0.402, 0.82),
+                ("REMATCH", 0.475, 0.82),
+                ("HIRE", 0.589, 0.82),
+            ):
+                write(x * WIDTH, y * HEIGHT, what)
         if not self.window:
             return
         down = 0.486 if self.window == "choose" else 0.535
@@ -274,6 +358,12 @@ class Battle(Wilds):
     def click(self, ctrl: bool) -> None:
         if self.window:
             self.click_window()
+            return
+        if self.offer:
+            self.click_offer()
+            return
+        if self.rival_at() and self.fight_at == math.inf:
+            self.offer, self.goal = "open", None
             return
         x, y = self.pointer
         for name, (a, b) in self.shown().items():
@@ -344,7 +434,7 @@ class Battle(Wilds):
                 self.linked or self.mana and aside[0] < 0.05 and 0 < aside[1] < 0.2
             )
         elif key == "space":
-            self.window = ""
+            self.window = self.offer = ""
         elif key == "tab":
             self.tabs_pressed += 1
         elif key == "q" and not self.focus:
@@ -383,6 +473,14 @@ class Battle(Wilds):
             return (
                 [Word(f"{len(self.own)}/{self.cauldrons}", 0, 0, 1, 1)] if here else []
             )
+        if image.size == (round(0.2 * WIDTH), round(0.13 * HEIGHT)):
+            shines = 0 <= self.clock() - self.beaten_at < 3
+            return [Word("+4,292 Gold", 0, 0, 1, 1)] if shines else []
+        if self.offer:
+            lines = ["Should Recruit"]
+            if what := self.cell_at():
+                lines += [what.upper(), "STACK SIZE: 2/20", "USED FOR SOMETHING"]
+            return [Word(line, 0, n, 1, n + 1) for n, line in enumerate(lines)]
         if self.unreadable and any(one.clicks for one in self.prisoners):
             self.unreadable -= 1
             return []
@@ -426,6 +524,8 @@ class Battle(Wilds):
         signs += [(at, _bowl) for at in self.shrines] + [
             (at, _pot) for at in self.pots_here()
         ]
+        signs += [(self.rival, _coin)] * (self.rival is not None)
+        signs += [(self.heap, _heap)] * (self.heap is not None)
         for at, sign in signs:
             x, y = (a - b + c for a, b, c in zip(at, self.place, MIDDLE, strict=True))
             if 60 < x < 340 and 50 < y < 330:
@@ -488,7 +588,8 @@ class Battle(Wilds):
         if self.linked:
             small = round(side * SIGN_SIZES[1])
             image.paste(
-                slot.resize((small, small), Image.Resampling.BICUBIC), (300, 12)
+                slot.resize((small, small), Image.Resampling.BICUBIC),
+                (self.sign_at, 12),
             )
         pointer = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
         return SimpleNamespace(image=image, pointer=pointer, frame=FRAME)

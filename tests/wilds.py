@@ -454,6 +454,20 @@ def _pot(picture: np.ndarray, x: int, y: int) -> None:
     cv2.ellipse(picture, (x, y + 5), (5, 3), 0, 0, 360, (150, 48, 40), -1)
 
 
+def _coin(picture: np.ndarray, x: int, y: int) -> None:
+    """The sign of a mercenary who can be challenged."""
+    cv2.circle(picture, (x, y), 7, (205, 165, 55), -1, cv2.LINE_AA)
+    for ends in (((-4, -5), (4, 4)), ((4, -5), (-4, 4))):
+        one, two = ((x + a, y + b) for a, b in ends)
+        cv2.line(picture, one, two, (95, 75, 15), 1, cv2.LINE_AA)
+
+
+def _heap(picture: np.ndarray, x: int, y: int) -> None:
+    """The sign of something else that is golden."""
+    cv2.rectangle(picture, (x - 6, y - 6), (x + 6, y + 6), (235, 190, 70), -1)
+    cv2.rectangle(picture, (x - 4, y - 4), (x + 4, y + 4), (190, 150, 45), -1)
+
+
 def _arrow(picture: np.ndarray, x: int, y: int, angle: float) -> None:
     """The golden arrow beside the sign of something that is farther away than the map reaches."""
     tip, *ends = (

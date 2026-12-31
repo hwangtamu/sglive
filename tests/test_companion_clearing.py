@@ -94,6 +94,12 @@ def clear(
 # ---- The whole way
 
 
+def test_the_sign_of_the_link_is_found_behind_many_others(field: Battle) -> None:
+    field.sign_at = round(1.07 * HEIGHT)
+    clear(field)
+    assert field.links == 1
+
+
 def test_a_map_is_cleared(field: Battle) -> None:
     for x, y in ((3, 1), (3.4, 1.2), (8, 3), (8.3, 3.5), (9, 4)):
         at(field, x, y, life=0.8, bite=0.05)

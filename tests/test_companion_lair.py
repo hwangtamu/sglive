@@ -175,7 +175,7 @@ def test_with_all_fates_the_boss_is_next(field: Battle, monkeypatch) -> None:
             farthest[0] = max(farthest[0], (field.place[0] - first) / CELL)
 
     monkeypatch.setattr(field, "go", went)
-    clear(field)
+    clear(field, "清图，别打佣兵")
     assert field.land is field.lands["arena"] and field.killed == 1
     assert [name for name, _ in field.own] == ["Rot"] and farthest[0] < 12
 

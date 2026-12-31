@@ -189,7 +189,7 @@ FIGHTS = re.compile(
     r"(?:去|吧|呗|了|一下|完)*[。.!！]?|"
     rf"{POLITE} ?(?:把|将)?(?:这张|整张|所有|全部|的)*(?:小?怪物?|图|地图)(?:都|全部?)*(?:打|杀|清|刷)(?:光|完|干净|掉)+(?:吧|了)?[。.!！]?|"
     rf"{POLITE} ?全清(?:这张)?(?:地?图)?(?:吧|了)?[。.!！]?|"
-    rf"{POLITE} ?只?(?:打|刷|清|做)(?:一下)?(?:高价值|值钱|精华|怪|坩埚|命运|首领|boss|目标|和|跟|、|与|的| )+(?:吧|就行)?[。.!！]?|"
+    rf"{POLITE} ?只?(?:打|刷|清|做)(?:一下)?(?:高价值|值钱|精华|怪|坩埚|命运|佣兵|首领|boss|目标|和|跟|、|与|的| )+(?:吧|就行)?[。.!！]?|"
     r"(?:please )?(?:fully )?(?:clear|farm)(?: (?:the|this|my))?(?: whole)? map[.!]?|"
     r"kill (?:(?:all|every) )?(?:the )?monsters?[.!]?",
     re.IGNORECASE,
@@ -216,7 +216,12 @@ NO_FATES = re.compile(
     r" (?:but )?without (?:the )?fates[.!]?$",
     re.IGNORECASE,
 )
-LEFT_OUT = SPARED, NOT_THE_BOSS, NO_FATES
+NO_DUELS = re.compile(
+    r" ?(?:但是?)?(?:别|不要?|不许|不准)(?:去|再|和|跟)*(?:打|碰|惹|挑战|理|管)?(?:那?个|那些)?佣兵(?:决斗|打|玩)?(?:了|吧)?[。.!！]?$|"
+    r" (?:but )?(?:without|skip|do ?n[o']t (?:fight|challenge)) (?:the |any )?mercenar(?:y|ies)[.!]?$",
+    re.IGNORECASE,
+)
+LEFT_OUT = SPARED, NOT_THE_BOSS, NO_FATES, NO_DUELS
 # Every monster, and not only what is worth the way: "把怪打光", "清光地图", "全清".
 ALL_OF_IT = re.compile(
     r"光|干净|所有|全部|全清|每[一只个]|\b(?:all|every|whole|full(?:y)?)\b",
@@ -1133,9 +1138,9 @@ class Wanderer(Navigator):
             # That module is made of this one.
             from companion import clearing
 
-            orbs, boss, fates = (one not in spared for one in LEFT_OUT)
+            orbs, boss, fates, duels = (one not in spared for one in LEFT_OUT)
             every = ALL_OF_IT.search(plain) is not None
-            return await clearing.clear(self, orbs, boss, fates, every)
+            return await clearing.clear(self, orbs, boss, fates, every, duels)
         if SHRINES.fullmatch(plain):
             from companion import clearing
 

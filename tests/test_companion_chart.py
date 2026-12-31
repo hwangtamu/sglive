@@ -261,7 +261,7 @@ def test_signs_are_known_by_their_colours(game: Wilds) -> None:
     assert near(marks.signs[WAYPOINT][0], truth("WAYPOINT")) < 3
     assert near(marks.signs[PORTAL][0], truth(HIDEOUT)) < 3
     assert near(marks.signs[EXIT][0], truth("LIONEYE'S WATCH")) < 3
-    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0, 0, 0]
+    assert [len(places) for places in marks.signs.values()] == [1, 1, 1, 0, 0, 0, 0]
 
 
 @pytest.mark.parametrize("ground", [(8.0, 12.0, 30.0), (60.0, 50.0, 40.0)])

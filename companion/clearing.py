@@ -25,6 +25,7 @@ from companion.chart import (
     ESSENCE,
     EXIT,
     FATE,
+    MERCENARY,
     MIDDLE,
     SHRINE,
     UNIT,
@@ -33,9 +34,10 @@ from companion.chart import (
     Sign,
     Ways,
 )
+from companion.duels import Duels
 from companion.essences import Essence
 from companion.journal import MAP
-from companion.lair import NEAR, PAUSE, Lair
+from companion.lair import NEAR, PAUSE
 from companion.play import Stopped
 from companion.trade import Hands, Trouble
 from companion.wander import (
@@ -82,7 +84,7 @@ class Skills(NamedTuple):
 # window, and so well it fits at least. Other signs come to 0.8 at most.
 SLOTS = {"q": 0.447, "w": 0.395, "e": 0.343, "r": 0.291, "t": 0.241}
 SLOT_DOWN, SLOT_HALF = 0.9675, 0.017
-SIGN_SIZES, SIGNS_WIDE, SIGNS_HIGH, SAME_SIGN = (0.83, 0.85, 0.87), 0.98, 0.2, 0.9
+SIGN_SIZES, SIGNS_HIGH, SAME_SIGN = (0.83, 0.85, 0.87), 0.2, 0.9
 # How often it is looked for, and for how many looks it has to be gone.
 SIGN_EVERY, UNLINKED = 0.5, 2
 # How long it takes until the sign is there, how long until the next try, after how many tries it is given up, and after
@@ -217,6 +219,7 @@ SET_OUT = (
 )
 USES_VAAL_ORBS = "碰到带紫精华的，名牌下面有瓦尔宝珠（Vaal Orb）的图标就点一下。"
 TAKES_FATES = "碰到命运坩埚就选奖励最好的一张，到首领旁边召唤。"
+TAKES_ITEMS = "碰到佣兵就押金币决斗，要他背包里最值钱的，输了赌注就没了。"
 FIGHTS_BOSS = "最后进首领房。"
 FOR_VALUE = "只追值钱的，普通的怪挡路才打；要全部清光就说“把怪打光”。"
 EVERYTHING = "能走到的地方都走一遍，怪都打掉。"
@@ -254,6 +257,7 @@ async def clear(
     boss: bool = True,
     fates: bool = True,
     every: bool = False,
+    mercenaries: bool = True,
 ) -> str:
     """Clears the map that the character is in. Gives what the player is told then."""
     p = guide.p
@@ -265,12 +269,20 @@ async def clear(
     await guide.clear()
     p.companion.begin_trade(
         SET_OUT.format(
-            more=USES_VAAL_ORBS * vaal_orbs + TAKES_FATES * fates + FIGHTS_BOSS * boss,
+            more=USES_VAAL_ORBS * vaal_orbs
+            + TAKES_FATES * fates
+            + TAKES_ITEMS * mercenaries
+            + FIGHTS_BOSS * boss,
             every=EVERYTHING if every else FOR_VALUE,
         )
     )
     begin, work = clock(), Clearing(
-        guide, vaal_orbs=vaal_orbs, boss=boss, fates=fates, every=every
+        guide,
+        vaal_orbs=vaal_orbs,
+        boss=boss,
+        fates=fates,
+        every=every,
+        mercenaries=mercenaries,
     )
     try:
         await work.go()
@@ -284,7 +296,7 @@ async def clear(
         left = f"背包满了，留在地上的有：{'、'.join(work.no_room)}。{left}"
     if work.put_off:
         left = f"佣兵的链接断了以后有 {work.put_off} 回一时接不上。{left}"
-    return f"{done}，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
+    return f"{done}，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.dueled()}{work.fought()}{left}"
 
 
 def essences_in(said: str) -> int:
@@ -301,7 +313,7 @@ def over(sign: Sign) -> Place:
     return sign.at[0], sign.at[1] - HELD_ABOVE * UNIT
 
 
-class Clearing(Lair):
+class Clearing(Duels):
     """The way through a map, with everybody on it who has to be fought."""
 
     longest = 2 * LONGEST
@@ -315,10 +327,15 @@ class Clearing(Lair):
         boss: bool = True,
         fates: bool = True,
         every: bool = True,
+        mercenaries: bool = True,
     ) -> None:
         # No sign on the small map ends this walk.
         super().__init__(
-            guide, (), boss=boss and not only_shrines, fates=fates and not only_shrines
+            guide,
+            (),
+            boss=boss and not only_shrines,
+            fates=fates and not only_shrines,
+            mercenaries=mercenaries and not only_shrines,
         )
         self.skills = skills
         # Whether every monster is wanted, or only what is of value.
@@ -427,10 +444,15 @@ class Clearing(Lair):
             return True
         if self.only_shrines:
             return False
+        if await self.at_duel():
+            return True
         if self.prize:
             return await self.collect()
         if held := self.beside_held():
             await self.release(held)
+            return True
+        if not self.duel and (other := self.beside_mercenary()):
+            await self.challenge(other)
             return True
         return await self.at_lair() or await self.collect()
 
@@ -459,6 +481,7 @@ class Clearing(Lair):
         self.feel(self.seen.own)
         self.note_far()
         await self.count_cards(image)
+        await self.mind_duel(image)
         if clock() - self.sign_at > SIGN_EVERY:
             self.sign_at = clock()
             self.linked = await asyncio.to_thread(self.signed, image)
@@ -499,7 +522,9 @@ class Clearing(Lair):
         # The letter of the key is in the lower left corner of the slot.
         rows = slice(round(y - half), round(y + half / 2))
         slot = pixels[rows, round(x - half / 2) : round(x + half)]
-        signs = pixels[: round(SIGNS_HIGH * height), : round(SIGNS_WIDE * height)]
+        signs = pixels[
+            : round(SIGNS_HIGH * height), : wide - round(scene.MAP_WIDTH * height)
+        ]
         for size in SIGN_SIZES:
             part = cv2.resize(
                 slot, None, fx=size, fy=size, interpolation=cv2.INTER_AREA
@@ -551,11 +576,16 @@ class Clearing(Lair):
         if self.every or self.inside or self.only_shrines:
             return True
         now, own = clock(), self.seen.own
-        if now < self.tough_until or self.left or self.prize:
+        if now < self.tough_until or self.left or self.prize or self.duel:
             return True
         if own and self.health(own) < STRONG:
             return True
-        things = [*self.all_pots(), *self.all_held(), *self.near_shrines()]
+        things = [
+            *self.all_pots(),
+            *self.all_held(),
+            *self.all_mercenaries(),
+            *self.near_shrines(),
+        ]
         return any(
             math.dist(sign.at, self.chart.at) < AT_WORK * UNIT for sign in things
         )
@@ -607,7 +637,7 @@ class Clearing(Lair):
         now = clock()
         if those := self.wanted():
             chases = self.every or self.inside or self.only_shrines or self.prize
-            chases = chases or self.guarded
+            chases = chases or self.guarded or self.duel
             if chases and self.away(those[0]) >= REACH and now > self.no_chase:
                 self.far_prey = now, self.stands_at(those[0])
 
@@ -642,6 +672,7 @@ class Clearing(Lair):
             or self.to_shrine(ways)
             or self.to_lair(ways)
             or self.to_held(ways)
+            or self.to_mercenary(ways)
             or super().choose(ways)
             or self.to_door(ways)
         )
@@ -659,6 +690,7 @@ class Clearing(Lair):
         for signs, reach, way_there in (
             (self.all_pots(), BESIDE_HELD, self.to_lair),
             (self.all_held(), BESIDE_HELD, self.to_held),
+            (self.all_mercenaries(), NEAR, self.to_mercenary),
             (self.near_shrines(), BESIDE_SHRINE, self.to_shrine),
         ):
             goals = filter(None, (ways.to(sign.at, reach) for sign in signs))
@@ -772,9 +804,13 @@ class Clearing(Lair):
         """Of what is of value and cannot be reached yet, the sign tells where to look for a way."""
         if self.every or self.only_shrines or self.inside:
             return super().hints()
-        signs = [*self.all_pots(), *self.all_held()]
-        for kind, done in ((FATE, self.pots), (ESSENCE, self.done_with)):
-            if kind == ESSENCE or self.fates:
+        signs = [*self.all_pots(), *self.all_held(), *self.all_mercenaries()]
+        for kind, done, wanted in (
+            (FATE, self.pots, self.fates),
+            (ESSENCE, self.done_with, True),
+            (MERCENARY, self.met, self.mercenaries),
+        ):
+            if wanted:
                 signs += [
                     hint
                     for hint in self.chart.hinted(kind)
@@ -805,8 +841,16 @@ class Clearing(Lair):
 
     def boss_comes(self) -> None:
         self.entered = clock()
+        self.fight_comes()
+
+    def fight_comes(self) -> None:
+        """Takes in that somebody tough is about to fight."""
         self.last_change, self.tough_until = clock(), clock() + TOUGH_FOR
         self.ignored.clear()
+
+    def well(self) -> bool:
+        own = self.seen.own
+        return own is not None and self.health(own) >= STRONG
 
     # ---- Shrines
 
