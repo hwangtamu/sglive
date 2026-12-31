@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 
-from companion import bars, control, essences, loot, ocr, places, scene
+from companion import bars, control, essences, loot, ocr, places, scene, wander
 from companion.bars import Bar
 from companion.chart import (
     ESSENCE,
@@ -88,6 +88,9 @@ SIGN_EVERY, UNLINKED = 0.5, 2
 # How long it takes until the sign is there, how long until the next try, after how many tries it is given up, and after
 # how long without anybody to link to. So long the character waits for the mercenary at the beginning.
 LINKS, LINK_AGAIN, MOST_LINKS, ALONE, ARRIVES = 1.2, 1.0, 8, 8.0, 3.0
+# Once that has worked in this map, a link that breaks is no reason to leave it. The next tries are so much later then,
+# and only when nobody has been there for so long it is over.
+LINK_LATER, GONE = 15.0, 90.0
 
 # On the way to something of value only monsters that are so close are hit. They are in the way, or about to be. Where
 # the character has to stay for a while it hits all that it can reach, and it counts as there from so far away. A shrine
@@ -279,6 +282,8 @@ async def clear(
     done = ALL_WALKED if every else ALL_OF_VALUE
     if work.no_room:
         left = f"背包满了，留在地上的有：{'、'.join(work.no_room)}。{left}"
+    if work.put_off:
+        left = f"佣兵的链接断了以后有 {work.put_off} 回一时接不上。{left}"
     return f"{done}，用了大约 {minutes} 分钟。{work.woken()}{work.freed()}{work.fought()}{left}"
 
 
@@ -341,6 +346,9 @@ class Clearing(Lair):
         self.unlinked, self.sign_at = 0, 0.0
         self.linked = False
         self.link_at, self.tries = 0.0, 0
+        # Whether that has worked in this map, how often it was put off, and the last picture of the window.
+        self.was_linked, self.put_off = False, 0
+        self.image: Image.Image | None = None
         self.alone: float | None = None
         self.began = clock()
         # The largest share of its life or shield that the character had, how many looks in a row have shown too little,
@@ -446,6 +454,7 @@ class Clearing(Lair):
         except Exception as error:
             p.note(f"截图出错：{error!r}")
             return False
+        self.image = image
         self.seen = await asyncio.to_thread(bars.read, image)
         self.feel(self.seen.own)
         self.note_far()
@@ -455,7 +464,7 @@ class Clearing(Lair):
             self.linked = await asyncio.to_thread(self.signed, image)
             self.unlinked = 0 if self.linked else self.unlinked + 1
             if self.linked:
-                self.tries, self.alone = 0, None
+                self.tries, self.alone, self.was_linked = 0, None, True
         return True
 
     def feel(self, own: bars.Own | None) -> None:
@@ -1244,7 +1253,12 @@ class Clearing(Lair):
         """Links to somebody. False if there is nobody now, or if it is too early for another try."""
         p, now = self.p, clock()
         if self.tries >= MOST_LINKS:
-            raise Stopped(NOT_LINKED)
+            self.keep_picture()
+            if not self.was_linked:
+                raise Stopped(NOT_LINKED)
+            p.note("链接断了，暂时接不回去，先接着走，过一会儿再试")
+            self.tries, self.put_off = 0, self.put_off + 1
+            self.link_at = now + LINK_LATER
         if now < self.link_at:
             return False
         those = [
@@ -1254,12 +1268,14 @@ class Clearing(Lair):
         ]
         if not those:
             self.alone = self.alone or now
-            if now - self.alone > ALONE:
+            if now - self.alone > (GONE if self.was_linked else ALONE):
+                self.keep_picture()
                 raise Stopped(NOBODY)
             if now - self.began < ARRIVES:
                 self.halt()
                 return True
             return False
+        self.alone = None
         self.halt()
         # Not everybody can be linked to, so the next try is with somebody else.
         those.sort(key=self.away)
@@ -1283,8 +1299,18 @@ class Clearing(Lair):
             if self.low > 1:
                 break
         self.unlinked, self.link_at = UNLINKED, clock() + LINK_AGAIN
-        p.note(f"第 {self.tries} 次按 W 没链接上")
+        far = f"看到 {len(those)} 个友方，这个离我 {self.away(ally):.2f}"
+        p.note(f"第 {self.tries} 次按 W 没链接上（{far}）")
         return True
+
+    def keep_picture(self) -> None:
+        """Keeps what the window shows now, to find out later why nobody could be linked to."""
+        try:
+            path = wander.PICTURE.with_name("unlinked.jpg")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.image.convert("RGB").save(path, quality=90)
+        except (OSError, AttributeError) as error:
+            self.p.note(f"没能存下截图：{error!r}")
 
     # ---- Walking
 

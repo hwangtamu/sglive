@@ -563,6 +563,45 @@ def test_a_link_that_breaks_is_made_again(field: Battle) -> None:
     assert field.linked and field.links == 2 and not field.monsters
 
 
+@pytest.mark.parametrize("back", [True, False])
+def test_a_link_that_cannot_be_made_again_does_not_end_the_map(
+    field: Battle, monkeypatch, tmp_path, back: bool
+) -> None:
+    """The mana can be used up for a while, for example."""
+    monkeypatch.setattr(wander, "PICTURE", tmp_path / "chart.png")
+    monkeypatch.setattr(clearing, "LINK_LATER", 2.0, raising=False)
+
+    def breaks() -> None:
+        field.linked = field.mana = False
+
+    field.then[40] = breaks
+    if back:
+        at(field, 8, 3, life=1.0)
+        # There is some again after the first tries.
+        for views in range(50, 3000, 10):
+            field.then[views] = lambda: setattr(
+                field, "mana", field.links > clearing.MOST_LINKS
+            )
+    played = clear(field)
+    assert "用了大约" in played.said and "一时接不上" in played.said
+    assert field.linked == back and not field.monsters
+    assert field.links > clearing.MOST_LINKS and (tmp_path / "unlinked.jpg").exists()
+
+
+def test_a_mercenary_who_is_gone_for_a_moment_does_not_end_the_map(
+    field: Battle, monkeypatch
+) -> None:
+    monkeypatch.setattr(clearing, "ALONE", 1.0)
+    follow = field.follow
+
+    def goes() -> None:
+        field.mercenary, field.linked, field.follow = None, False, lambda to: None
+
+    field.then[40] = goes
+    field.then[90] = lambda: setattr(field, "follow", follow)
+    assert "用了大约" in clear(field).said
+
+
 def test_nobody_can_be_linked_to_a_pet(field: Battle) -> None:
     field.pet = True
     clear(field)
