@@ -12,10 +12,11 @@ ever clicks them.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import math
 import re
-from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
 from companion import bars, control, ocr, places
@@ -35,7 +36,10 @@ WAGER = re.compile(r"wager\D{0,4}([\d.,]+)", re.IGNORECASE)
 # The things in the rucksack, seen from the middle of that button in heights of the window: the first one, and how far
 # it is from one to the next, to the right and down. What the game says about them stands in this part of the window.
 FIRST, STEP, ROWS, COLUMNS = (0.339, -0.411), 0.0435, 2, 2
-SAID = (0.03, -0.82, 0.75, -0.08)
+# What the player has to do is written to the right of that.
+SAID = (0.03, -0.82, 0.68, -0.08)
+# The name stands above the size of the stack, in the middle of the same box: no farther aside than so many lines high.
+SAME_BOX = 3
 STACK = re.compile(r"stack\s*size\W*(\d+)", re.IGNORECASE)
 # How much one of each is worth, about, the first one that fits. It is only there to choose, so nobody has to know what
 # they cost today.
@@ -79,6 +83,12 @@ WON, WON_AT = re.compile(r"\+\s*([\d.,]+)\D{0,6}g[o0]ld", re.IGNORECASE), (
 )
 
 
+# Whoever has lost drops the whole rucksack. The character goes back there until it has something of each kind, or until
+# so many looks in a row and so many seconds after the last change have shown nothing more. It gives up after so long.
+# A name that was read a little differently is the same one.
+EMPTY_LOOKS, PATIENT, SPOILS_LAST, THERE, SAME_NAME = 3, 5.0, 40.0, 0.4, 0.75
+
+
 class Window(NamedTuple):
     """The window of a mercenary. It is not there if `button` is None."""
 
@@ -110,6 +120,20 @@ class Duel:
     # When one of the others was seen last, and when it was looked for the gold.
     fought: float = 0.0
     read: float = 0.0
+    # The names of what was in the rucksack and was not picked up yet.
+    missing: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Spoils:
+    """What somebody has dropped who has lost."""
+
+    at: Place
+    since: float
+    missing: list[str]
+    # When something was picked up last or monsters came, and how many looks since then have found nothing.
+    changed: float
+    empty: int = 0
 
 
 def number(text: str) -> int:
@@ -161,8 +185,14 @@ def told(words: Sequence[Word], before: Sequence[Word], at: Point) -> Thing | No
     if not new:
         return None
     for n, word in enumerate(new):
-        if (found := STACK.search(word.text)) and n:
-            return Thing(at, new[n - 1].text.strip(), max(1, number(found[1])))
+        if found := STACK.search(word.text):
+            aside = SAME_BOX * (word.bottom - word.top)
+            names = [
+                one.text.strip()
+                for one in new[:n]
+                if abs(one.centre[0] - word.centre[0]) < aside
+            ]
+            return Thing(at, names[-1], max(1, number(found[1]))) if names else None
     return Thing(at, new[0].text.strip())
 
 
@@ -201,6 +231,7 @@ class Duels(Lair):
         self.other_tries = 0
         self.waits_since: float | None = None
         self.duel: Duel | None = None
+        self.spoils: Spoils | None = None
         # What the fights were for, how many are won for sure, and how many mercenaries were left alone.
         self.fights: list[str] = []
         self.won = self.unchallenged = 0
@@ -284,6 +315,7 @@ class Duels(Lair):
         super().begin_again(why)
         self.met.clear()
         self.other, self.other_tries, self.waits_since = None, 0, None
+        self.spoils = None
         if self.duel:
             self.duel.at = self.chart.at
 
@@ -400,6 +432,7 @@ class Duels(Lair):
             return "点了 TAKE ITEM 和物品，但没有开打，金币可能不够"
         now = self.time()
         self.duel = Duel(sign.at, now, best.name)
+        self.duel.missing = [thing.name for thing in things]
         self.fights.append(best.name)
         self.pass_mercenary(sign)
         self.fight_comes()
@@ -450,6 +483,8 @@ class Duels(Lair):
     async def mind_duel(self, image: Image.Image) -> None:
         """Takes in how the fight goes."""
         duel, now = self.duel, self.time()
+        if self.spoils and self.seen.monsters:
+            self.spoils.changed, self.spoils.empty = now, 0
         if duel is None or now - duel.since < COUNTDOWN:
             return
         if self.seen.monsters:
@@ -469,8 +504,63 @@ class Duels(Lair):
 
     def end_duel(self) -> None:
         """What they had lies there now."""
-        self.duel = None
+        duel, self.duel, now = self.duel, None, self.time()
+        self.valued_at = now
+        if duel.fought:
+            self.spoils = Spoils(self.chart.at, now, duel.missing, now)
+
+    # ---- What they have dropped
+
+    def at_spoils(self) -> bool:
+        """Whether the character is where that lies, and stays there for it."""
+        spoils = self.spoils
+        if spoils is None or self.sees_far():
+            return False
+        if self.time() - spoils.since > SPOILS_LAST:
+            self.end_spoils()
+            return False
+        return math.dist(spoils.at, self.chart.at) < THERE * UNIT
+
+    def to_spoils(self, ways: Ways) -> Goal | None:
+        """The way back there."""
+        if self.spoils is None:
+            return None
+        goal = ways.to(self.spoils.at, THERE / 2)
+        if goal is None or self.time() - self.spoils.since > SPOILS_LAST:
+            self.end_spoils()
+            return None
+        return goal
+
+    def picked_up(self, names: Iterable[str]) -> None:
+        """Takes in what the character has now."""
+        one = self.spoils or self.duel
+        if one is None:
+            return
+        for name in map(letters, names):
+            one.missing[:] = [
+                other
+                for other in one.missing
+                if difflib.SequenceMatcher(None, name, letters(other)).ratio()
+                < SAME_NAME
+            ]
+        if self.spoils:
+            self.spoils.changed, self.spoils.empty = self.time(), 0
+
+    def no_spoils(self, looked: float) -> None:
+        """Takes in that a look at the ground, which began at this time, has found nothing."""
+        spoils, now = self.spoils, self.time()
+        if not self.at_spoils() or looked < spoils.changed:
+            return
+        spoils.empty += 1
+        waited = now - spoils.changed
+        if not spoils.missing or spoils.empty >= EMPTY_LOOKS and waited >= PATIENT:
+            self.end_spoils()
+
+    def end_spoils(self) -> None:
+        spoils, self.spoils = self.spoils, None
         self.valued_at = self.time()
+        if spoils.missing:
+            self.p.note(f"佣兵背包里的这些没捡到：{'、'.join(spoils.missing)}")
 
     async def at_duel(self) -> bool:
         """Waits for the fight to begin, and for what it brings. False if there is something else to do."""

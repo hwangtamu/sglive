@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,9 +10,10 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from companion import chart, clearing, duels, wander  # noqa: E402
+from companion import chart, clearing, duels, loot, wander  # noqa: E402
 from companion.duels import Thing, Window, plate, shown, told  # noqa: E402
 from companion.fates import Reward  # noqa: E402
+from companion.loot import Drop  # noqa: E402
 from companion.ocr import Word  # noqa: E402
 from tests.battle import Battle, Monster  # noqa: E402
 from tests.hideout import eyes, plugged_in  # noqa: E402
@@ -62,6 +64,57 @@ def test_a_mercenary_is_beaten_for_the_best_thing(field: Battle) -> None:
     assert field.chosen == "Abyss Thread" and field.beaten_at > 0
     assert not field.regretted and not field.offer
     assert "和 1 个佣兵决斗（ABYSS THREAD），确认赢了 1 场" in played.said
+
+
+class Scattered(NoLoot):
+    """What the mercenary has dropped. Monsters come after the first of it was picked up. For a while after the fight
+    with them nothing can be read, and what lies there can only be seen from close by.
+    """
+
+    def __init__(self, game: Battle) -> None:
+        super().__init__()
+        self.game, self.just, self.lies = game, Counter(), None
+        self.fought, self.dark_until = False, 0.0
+        self.names = ["Orb of Scouring", "Orb of Alchemy", "Abyss Thread"]
+        self.picked: list[str] = []
+
+    async def look(self, hands, taste) -> list[Drop]:
+        game = self.game
+        if game.beaten_at < 0 or game.monsters:
+            return []
+        if self.fought:
+            self.fought, self.dark_until = False, game.clock() + 2.7
+        if game.clock() < self.dark_until:
+            return []
+        self.lies = self.lies or game.place
+        near = game.off(self.lies) < 0.35 * chart.UNIT
+        label = SimpleNamespace(at=(0.5, 0.51))
+        return [Drop(label, loot.CURRENCY, name) for name in self.names if near]
+
+    async def clear(self, taste) -> str:
+        self.just = Counter()
+        name = self.names.pop(0)
+        self.just[loot.CURRENCY, name] = 1
+        self.picked.append(name)
+        if len(self.picked) == 1:
+            x, y = self.lies
+            self.game.monsters.append(Monster((x + 0.45 * chart.UNIT, y), life=0.8))
+            self.fought = True
+            await asyncio.sleep(5)
+        return loot.PICKED.format(what=f"1 个 {name}")
+
+
+def test_all_of_the_rucksack_is_picked_up(field: Battle) -> None:
+    """Even if monsters come in between, and something else of value is close."""
+    field.shrines = {there(field, 5.5, 3): "Resistance Shrine"}
+    looter = Scattered(field)
+    clear_with(field, "清图", looter)
+    assert len(looter.picked) == 3 and field.killed == 2
+
+
+def test_nobody_waits_for_what_is_not_there(field: Battle, capsys) -> None:
+    clear_with(field, "清图", NoLoot())
+    assert "没捡到：ORB OF SCOURING" in capsys.readouterr().out
 
 
 def test_the_boss_waits_until_the_mercenary_is_found(field: Battle) -> None:
@@ -184,6 +237,10 @@ def test_what_the_game_says_about_a_thing() -> None:
     )
     assert told(now, before, (0, 0)) == Thing((0, 0), "ORB OF ALCHEMY", 3)
     assert told(before, before, (0, 0)) is None
+    # What the player has to do is written at the side, and can be read differently each time.
+    aside = words(("EXPLORI", 0.8, 0.284))
+    assert told(now + aside, before, (0, 0)).name == "ORB OF ALCHEMY"
+    assert told([*aside, now[-1]], before, (0, 0)) is None
 
 
 def test_what_is_worth_the_most() -> None:

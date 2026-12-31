@@ -439,14 +439,15 @@ class Clearing(Duels):
                 tough = clock() < self.tough_until
                 self.stays_until = clock() + (STAYS_LONG if tough else STAYS)
             return True
-        if shrine := self.beside_shrine():
+        fresh = self.duel or self.spoils
+        if not fresh and (shrine := self.beside_shrine()):
             await self.touch(shrine)
             return True
         if self.only_shrines:
             return False
         if await self.at_duel():
             return True
-        if self.prize:
+        if self.prize or self.spoils:
             return await self.collect()
         if held := self.beside_held():
             await self.release(held)
@@ -576,7 +577,9 @@ class Clearing(Duels):
         if self.every or self.inside or self.only_shrines:
             return True
         now, own = clock(), self.seen.own
-        if now < self.tough_until or self.left or self.prize or self.duel:
+        if now < self.tough_until or self.left or self.prize:
+            return True
+        if self.duel or self.spoils:
             return True
         if own and self.health(own) < STRONG:
             return True
@@ -637,7 +640,7 @@ class Clearing(Duels):
         now = clock()
         if those := self.wanted():
             chases = self.every or self.inside or self.only_shrines or self.prize
-            chases = chases or self.guarded or self.duel
+            chases = chases or self.guarded or self.duel or self.spoils
             if chases and self.away(those[0]) >= REACH and now > self.no_chase:
                 self.far_prey = now, self.stands_at(those[0])
 
@@ -658,6 +661,8 @@ class Clearing(Duels):
             self.chasing = None
         if self.prize:
             return self.to_left(ways) or self.to_prize(ways)
+        if goal := self.spoils and (self.to_left(ways) or self.to_spoils(ways)):
+            return goal
         if guarded := self.guarded:
             # Those that guard it are somewhere around it.
             goal = self.to_left(ways)
@@ -1475,7 +1480,7 @@ class Clearing(Duels):
         """Picks up what lies there, if there is something. It is looked for while the character walks on, but right
         after a fight it stays. Gives whether it has to stand still."""
         looter = self.p.companion.looter
-        stays = clock() < self.stays_until or self.at_prize()
+        stays = clock() < self.stays_until or self.at_prize() or self.at_spoils()
         if self.search is None:
             if stays or clock() - self.searched > LOOTS:
                 self.searched = clock()
@@ -1497,6 +1502,8 @@ class Clearing(Duels):
         ]
         if not drops:
             self.nothing_there(looked)
+            if self.spoils:
+                self.no_spoils(looked)
             return stays
         self.halt()
         looter.trader.attach(self.p.process)
@@ -1504,6 +1511,7 @@ class Clearing(Duels):
         self.p.note(f"拾取：{said}")
         now = clock()
         just = getattr(looter, "just", {})
+        self.picked_up(name for _, name in just)
         if said == MONSTERS_COME:
             if self.prize:
                 self.took(sum(n for (_, name), n in just.items() if "Essence" in name))
