@@ -684,8 +684,13 @@ class Mapper:
             else:
                 return f"拿出来了 {len(maps)} 张地图。{self.told()}"
         else:
+            ready = None
+            if not (this or await self.shown() or await self.carries(order)):
+                # Without a map, the way to the device would be in vain.
+                ready = await self.fit(await self.fetch(order), order, more=True)
             await self.device()
-            ready = None if this else await self.inside(order)
+            if ready is None and not this:
+                ready = await self.inside(order)
             if ready is None and (maps := this or await self.at_hand(order)):
                 ready = await self.fit(maps, order)
             elif ready is None:
@@ -979,6 +984,11 @@ class Mapper:
         common = Counter(maps.values()).most_common(1)
         tier = order.tier or (common[0][0] if common else self.usual())
         return [*maps, *await self.take(tier, missing, order.least)]
+
+    async def carries(self, order: Order) -> bool:
+        """Whether one of the wanted maps is in the inventory, wherever the character is."""
+        async with self.trader.unpacked() as bag:
+            return bool(bag and await self.maps_in(bag, order, one=True))
 
     async def at_hand(self, order: Order) -> list[Point]:
         """The maps in the inventory beside the open Atlas."""

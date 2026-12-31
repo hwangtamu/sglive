@@ -23,6 +23,10 @@ ARENA = "arena"
 # How close the character goes to a cauldron or to the witch, from how far away it looks for what is written there, how
 # many seconds the way may take, and how often it tries.
 NEAR, REACH, WAY, TRIES = 0.25, 0.5, 45.0, 2
+# If she cannot be clicked, what is written over her is looked for from so far away on each side, this often in all.
+# The fight that counts comes after she has invoked something, so for so many seconds the monsters that died before that
+# are not taken for the boss.
+AROUND_HER, THERE, CALLS, AWAITED = 0.45, 0.15, 5, 90.0
 # What is written can be too low in the window from there. After one that was not to be had it goes so close.
 CLOSER = 0.32
 # How long it takes at most until the character is behind the door after a click on it.
@@ -65,6 +69,9 @@ class Lair(Walk):
         # Where the witch is, once that was read, how often that was tried, and what she has invoked.
         self.witch: Place | None = None
         self.witch_tries, self.witch_since = 0, 0.0
+        # Where she was when she could not be clicked, and from where around that she was looked for since.
+        self.witch_was: Place | None = None
+        self.witch_looked: list[Place] = []
         self.asked_at = self.time()
         self.invoked: list[str] | None = None
         # How many cards the player has, out of how many, when that was read, and when something of value was seen last.
@@ -103,6 +110,7 @@ class Lair(Walk):
                 self.p.note("看到可以召唤命运的地方了")
                 self.witch_since = self.witch_since or self.time()
             self.witch = self.lies_there(word, at)
+            self.witch_looked.clear()
 
     async def read_on(self) -> None:
         waiting = self.fates and self.inside and self.invoked is None
@@ -116,6 +124,8 @@ class Lair(Walk):
         self.pots.clear()
         self.no_doors.clear()
         self.pot, self.witch, self.guarded = None, None, None
+        self.witch_was = None
+        self.witch_looked.clear()
 
     async def count_cards(self, image: Image.Image) -> None:
         """Reads now and then how many cards the player has, until that is one from each cauldron."""
@@ -152,10 +162,12 @@ class Lair(Walk):
             if self.pot:
                 self.pot = self.pot[0], self.pot[1] + gone
         self.asked_at = now
-        if self.witch and self.invoked is None:
+        if self.knows_witch():
             if now - self.witch_since > WAY:
                 self.give_up_witch("走不到召唤命运的地方")
-            elif goal := ways.to(self.witch, NEAR):
+            elif goal := (
+                ways.to(self.witch, NEAR) if self.witch else self.back_to_witch(ways)
+            ):
                 return goal
         for sign in self.all_pots():
             goal = ways.to(sign.at, NEAR)
@@ -169,6 +181,32 @@ class Lair(Walk):
                 continue
             return goal
         return None
+
+    def knows_witch(self) -> bool:
+        """Whether it is known where the witch is or was, and she has not invoked anything yet."""
+        return self.invoked is None and bool(self.witch or self.witch_was)
+
+    def back_to_witch(self, ways: Ways) -> Goal | None:
+        """The way to the next side of the witch, from where she can be read once more."""
+        x, y = self.witch_was
+        far = AROUND_HER * UNIT
+        for at in ((x, y + far), (x + far, y), (x - far, y), (x, y - far)):
+            if at in self.witch_looked:
+                continue
+            if math.dist(at, self.chart.at) > THERE * UNIT:
+                goal = ways.to(at, THERE)
+                # Closer than that it does not get.
+                if goal and goal.distance > THERE * UNIT:
+                    return goal
+            self.witch_looked.append(at)
+        self.witch_looked.clear()
+        return None
+
+    def awaits_witch(self, since: float) -> bool:
+        """Whether the player has cards that were not invoked yet, in the room of the boss since then."""
+        cards = self.chosen or self.count_of and self.count_of[0]
+        waits = self.fates and self.inside and self.invoked is None and cards
+        return bool(waits) and self.time() - since < AWAITED
 
     def all_pots(self) -> list[Sign]:
         """The signs of the cauldrons that nobody has taken a card from, the nearest first."""
@@ -309,21 +347,28 @@ class Lair(Walk):
     async def call_witch(self) -> None:
         self.p.companion.show("召唤命运……")
         self.shown = ""
-        done = await self.fates.invoke() if await self.press_word(WITCH) else None
+        pressed = await self.press_word(WITCH)
+        done = await self.fates.invoke() if pressed else None
         self.planned = 0.0
         if done is not None:
             self.invoked = done
             self.boss_comes()
             return
         self.witch_tries += 1
-        # It is looked for again. The character can have been too far away to tell the place.
-        self.witch = None
-        if self.witch_tries > TRIES:
+        why = "点了，但没召唤成" if pressed else "字没读到，或者点不到"
+        self.p.note(f"第 {self.witch_tries} 次没能召唤命运：{why}")
+        # It is looked for again around there. The character can have been too far away to tell the place.
+        self.witch, self.witch_was = None, self.witch
+        self.witch_looked.clear()
+        if self.witch_tries >= CALLS:
             self.give_up_witch("没能召唤命运")
 
     def give_up_witch(self, why: str) -> None:
         self.p.note(f"{why}，直接打")
         self.invoked = []
+        if self.inside:
+            # Those that died before were not the boss.
+            self.boss_comes()
 
     def boss_comes(self) -> None:
         """What changes when the boss is about to fight."""
@@ -382,7 +427,7 @@ class Lair(Walk):
         if self.invoked:
             said += f"召唤了：{'、'.join(self.invoked)}。"
         elif self.chosen:
-            said += "没用上，没找到召唤的地方。"
+            said += "没召唤成，首领可能还没打。" if self.inside else "没用上。"
         if self.inside:
             return said + "进过首领房了。"
         if self.no_doors:

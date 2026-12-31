@@ -259,6 +259,30 @@ def test_a_map_is_made_ready_and_opened(home) -> None:
     assert len(game.portals) == 6 and player.begun == 1
 
 
+@pytest.mark.parametrize("carried", [None, Chart(9, RARE, (LIFE,))])
+def test_nobody_goes_to_the_device_without_a_map(home, carried) -> None:
+    # Neither with an empty inventory, nor with a map of another tier in it.
+    player = home()
+    game = player.game
+    game.vault[6, 0] = [Chart(6, RARE, (LIFE,))]
+    game.bag |= {20: Item(PORTAL, 9), 21: Item(VAAL, 7)}
+    if carried:
+        game.bag[0] = carried
+    said = player.says("开一张 T6 的图")
+    assert "开好了：Strand（T6）。" in said, said
+    assert game.done.count("MAP DEVICE") == 1
+    assert game.done.index("kind 6") < game.done.index("MAP DEVICE")
+
+
+def test_without_such_a_map_the_device_is_left_alone(home) -> None:
+    player = home()
+    game = player.game
+    game.vault.clear()
+    game.bag |= {20: Item(PORTAL, 9), 21: Item(VAAL, 7)}
+    said = player.says("开一张 T6 的图")
+    assert "MAP DEVICE" not in game.done and "开好了" not in said and said
+
+
 def test_enough_supplies_are_left_alone(home) -> None:
     player = home(Chart(6))
     game = player.game

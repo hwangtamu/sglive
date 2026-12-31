@@ -91,6 +91,10 @@ class Battle(Wilds):
         # Where the witch is in the room of the boss, who waits there, and what was invoked.
         self.witch: Place | None = None
         self.guards: list[Monster] = []
+        # How many clicks on the witch do nothing, for how long nothing is written over her after one of those, until
+        # when that is, and who comes once she has invoked something.
+        self.deaf, self.silence, self.silent_until = 0, 0.0, 0.0
+        self.comes: list[Monster] = []
         self.invoked: list[str] | None = None
         # Whether something that the game says about what is below the pointer covers the small map, until the pointer
         # is somewhere else, and how often Tab was pressed.
@@ -222,6 +226,7 @@ class Battle(Wilds):
         if abs(x - 0.5) * WIDE < 0.06 and abs(y - button) < 0.02:
             if self.window == "invoke":
                 self.invoked, self.window = [name for name, _ in self.placed], ""
+                self.monsters += self.comes
             elif self.picked:
                 self.own.append(self.picked)
                 del self.pots[self.pot]
@@ -238,7 +243,8 @@ class Battle(Wilds):
         names = super().shown() if not self.window else {}
         signs = [("SELECT A FATE", at) for at in self.pots_here() if not self.window]
         if self.witch and self.invoked is None and self.land is self.lands.get("arena"):
-            signs += [("INVOKE FATES", self.witch)] * (not self.window)
+            silent = self.window or self.clock() < self.silent_until
+            signs += [("INVOKE FATES", self.witch)] * (not silent)
         if self.guards_pots:
             signs = [
                 (name, at)
@@ -275,6 +281,10 @@ class Battle(Wilds):
                 if name == "SELECT A FATE":
                     self.pot = min(self.pots, key=self.off)
                     self.window, self.picked = "choose", None
+                    return
+                if name == "INVOKE FATES" and self.deaf:
+                    self.deaf -= 1
+                    self.silent_until = self.clock() + self.silence
                     return
                 if name == "INVOKE FATES":
                     self.window, self.placed = "invoke", []

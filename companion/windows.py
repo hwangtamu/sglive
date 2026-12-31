@@ -393,6 +393,14 @@ def take_keyboard(window: int) -> bool:
 _thread = ThreadPoolExecutor(1, thread_name_prefix="capture")
 
 
+def _let_go(surface) -> None:
+    """Gives back the memory that a picture is copied to, before it gets another size. The package itself gives it back
+    once more than it has taken it, and that can end the program. Each of the two gives back its part when it goes.
+    """
+    surface.width = surface.height = 0
+    surface.interface = surface.texture = None
+
+
 @functools.cache
 def _camera(monitor: int):
     """What copies one monitor straight from the graphics card, and the place of that monitor. None if it cannot."""
@@ -406,6 +414,8 @@ def _camera(monitor: int):
                 if output.hmonitor == monitor:
                     corner = output.desc.DesktopCoordinates
                     camera = dxcam.create(device, number, output_color="RGB")
+                    surface = camera._stagesurf
+                    surface.release = functools.partial(_let_go, surface)
                     return camera, (corner.left, corner.top), output.resolution
     except Exception:
         return None

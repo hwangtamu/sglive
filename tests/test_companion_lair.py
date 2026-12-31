@@ -105,6 +105,34 @@ def test_fates_are_chosen_and_invoked(field: Battle) -> None:
     assert "选了 2 张命运" in played.said and not played.asked
 
 
+def with_cards(field: Battle) -> None:
+    """There is one cauldron, others than the boss are in its room, and the boss comes when the cards are invoked."""
+    field.pots = {there(field, MAP, 3, 1): [("Rot", (GOLD,)), ("Omen", (THREADS,))]}
+    field.witch = there(field, "arena", 1.6, 1)
+    field.guards = [Monster(there(field, "arena", 1.5, 0.5), life=0.5)]
+    field.comes = [Monster(there(field, "arena", 3, 1), life=2.0)]
+
+
+@pytest.mark.parametrize("deaf, silence", [(1, 12.0), (2, 9.0)])
+def test_nobody_leaves_before_the_boss_has_come(
+    field: Battle, deaf: int, silence: float
+) -> None:
+    """A click on the witch does nothing, and then she cannot be read for a while."""
+    with_cards(field)
+    field.deaf, field.silence = deaf, silence
+    played = clear(field)
+    assert field.invoked == ["Omen"] and field.killed == 2
+    assert "召唤了" in played.said
+
+
+def test_a_witch_who_does_nothing_is_given_up(field: Battle) -> None:
+    with_cards(field)
+    field.deaf, field.silence = 99, 1.0
+    played = clear(field)
+    assert field.invoked is None and field.killed == 1
+    assert "没召唤成，首领可能还没打" in played.said
+
+
 def test_no_fates_if_the_player_wants_none(field: Battle) -> None:
     field.pots = {there(field, MAP, 3, 1): [("Rot", (GOLD,))]}
     clear(field, "清图，不选命运，别打首领")

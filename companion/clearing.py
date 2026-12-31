@@ -644,7 +644,7 @@ class Clearing(Lair):
         """
         if goal := self.to_left(ways):
             return goal
-        if self.witch and self.invoked is None and (goal := self.to_lair(ways)):
+        if self.knows_witch() and (goal := self.to_lair(ways)):
             return goal
         found = []
         for signs, reach, way_there in (
@@ -787,6 +787,9 @@ class Clearing(Lair):
 
     def get_going(self) -> Place:
         dead = self.last_prey > self.entered and clock() - self.last_prey > BOSS_DEAD
+        if self.awaits_witch(self.entered):
+            # The cards are for the boss, so those that died were others.
+            dead = False
         if self.inside and not self.every and dead:
             raise Explored(ALL_OF_VALUE)
         return super().get_going()
