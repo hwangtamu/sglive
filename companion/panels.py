@@ -124,6 +124,31 @@ class Panels(NamedTuple):
             ),
         )
 
+    def room(self) -> Point:
+        """Where something of any size can be put down. That is `roomiest` if all around it is free. Otherwise it is the
+        middle of the largest free block: what covers several cells hangs with its middle on the pointer, and on a cell
+        beside a filled one it would be swapped for what lies there."""
+        best, (wide, high) = self.roomiest(), self.bag_cell
+        left, top = min(x for x, _ in self.bag_free), min(y for _, y in self.bag_free)
+        free = {
+            (round((x - left) / wide), round((y - top) / high)): (x, y)
+            for x, y in self.bag_free
+        }
+        column, row = round((best[0] - left) / wide), round((best[1] - top) / high)
+        around = [(column + x, row + y) for x in (-1, 0, 1) for y in (-1, 0, 1)]
+        if all(one in free for one in around):
+            return best
+        blocks = [
+            (across * down, x, y, across, down)
+            for x, y in free
+            for across in (1, 2)
+            for down in (1, 2, 3, 4)
+            if all((x + a, y + b) in free for a in range(across) for b in range(down))
+        ]
+        _, x, y, across, down = max(blocks)
+        x, y = free[x, y]
+        return x + (across - 1) * wide / 2, y + (down - 1) * high / 2
+
     def item(self, at: Point) -> Point | None:
         """The filled cell of the inventory at a point."""
         return next(

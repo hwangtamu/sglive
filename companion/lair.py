@@ -209,17 +209,19 @@ class Lair(Walk):
         return bool(waits) and self.time() - since < AWAITED
 
     def all_pots(self) -> list[Sign]:
-        """The signs of the cauldrons that nobody has taken a card from, the nearest first."""
+        """The signs of the cauldrons that nobody has taken a card from, the nearest first. The entrance of a trial has
+        a sign that looks much like that."""
         if not self.fates:
             return []
+        none = *self.pots, *self.shunned
         signs = [
             sign
             for sign in self.chart.seen(FATE)
-            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.pots)
+            if all(math.dist(sign.at, at) > BESIDE * UNIT for at in none)
         ]
         return sorted(signs, key=lambda sign: math.dist(sign.at, self.chart.at))
 
-    def leave_pot(self, sign: Sign, why: str = "") -> None:
+    def leave_pot(self, sign: Sign | Guarded, why: str = "") -> None:
         if why:
             self.p.note(f"{why}，先不管它")
         self.pots.append(sign.at)
@@ -314,6 +316,12 @@ class Lair(Walk):
         self.shown = ""
         pressed = await self.press_word(POT)
         self.planned = 0.0
+        if not pressed:
+            self.learn(self.p.view, self.chart.at)
+            if any(math.dist(sign.at, at) <= BESIDE * UNIT for at in self.shunned):
+                self.p.note("那不是坩埚，是试炼的入口")
+                self.pot, self.pot_tries, self.guarded = None, 0, None
+                return
         if not pressed and self.written(POT) is None and self.still_guarded(sign):
             return
         name = pressed and await self.fates.take()
@@ -340,6 +348,11 @@ class Lair(Walk):
                 if name := await self.fates.take():
                     self.chosen.append(name)
                     self.valued_at, self.counted_at = self.time(), 0.0
+                    # Nobody has to wait there any longer, or to come back.
+                    if at := (
+                        self.guarded.at if self.guarded else self.pot and self.pot[0]
+                    ):
+                        self.leave_pot(Sign(at))
                 self.planned = 0.0
                 return True
         return await super().hush()

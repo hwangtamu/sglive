@@ -7,7 +7,8 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from companion import clearing, fates, lair, wander  # noqa: E402
+from companion import chart, clearing, fates, lair, scene, wander  # noqa: E402
+from companion.chart import Sign  # noqa: E402
 from companion.fates import Card, Reward, best, pick, said, value  # noqa: E402
 from companion.ocr import Word  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -407,5 +408,55 @@ def test_a_window_that_opens_late_is_no_conversation() -> None:
 
     work.fates, work.chosen = SimpleNamespace(take=take), []
     work.time, work.valued_at, work.counted_at = lambda: 5.0, 0.0, 3.0
+    # Nobody waits beside that cauldron any longer: in the game the character stood there until it was stopped.
+    work.pots, work.pot, work.pot_tries = [], ((40.0, 50.0), 1.0), 1
+    work.guarded = lair.Guarded((41.0, 50.0), 1.0, 2.0)
     assert asyncio.run(work.hush())
     assert work.chosen == ["Rot"] and work.valued_at == 5.0
+    assert work.pots == [(41.0, 50.0)] and not work.guarded and not work.pot
+
+
+def test_the_entrance_of_a_trial_is_no_cauldron(monkeypatch) -> None:
+    """Its sign on the small map looks much like that. What is written there tells, and nobody goes in."""
+    size, notes = (2560, 1440), []
+    words = [
+        ("TRIAL OF STINGING DOUBT", 0.219, 0.145),
+        ("ASCENDANCY PLAQUE", 0.371, 0.404),
+    ]
+    boxes = [
+        Word(
+            text,
+            (x - 0.06) * 2560,
+            (y - 0.01) * 1440,
+            (x + 0.06) * 2560,
+            (y + 0.01) * 1440,
+        )
+        for text, x, y in words
+    ]
+    work = lair.Lair.__new__(lair.Lair)
+    work.p = SimpleNamespace(
+        view=SimpleNamespace(
+            size=size, words=boxes, scene=scene.arrange(boxes, size), refusals=()
+        ),
+        note=notes.append,
+        companion=SimpleNamespace(show=lambda text: None),
+    )
+    work.area, work.shunned, work.pots, work.fates = "MapStrand", [], [], object()
+    work.time, work.check = lambda: 5.0, lambda state: None
+    entrance = Sign((-0.45 * chart.UNIT, -0.2 * chart.UNIT))
+    other = Sign((2.0 * chart.UNIT, 0.0))
+    work.chart = SimpleNamespace(
+        at=(0.0, 0.0), signs={chart.EXIT: []}, seen=lambda kind: [entrance, other]
+    )
+    work.pot, work.pot_tries, work.guarded = (entrance.at, 1.0), 0, None
+    work.invoked, work.inside, work.answered, work.planned = [], False, [], 0.0
+
+    async def press_word(what: str) -> bool:
+        return False
+
+    monkeypatch.setattr(work, "press_word", press_word, raising=False)
+    assert work.all_pots() == [entrance, other]
+    asyncio.run(work.take_card(entrance))
+    assert any("Trial Of Stinging Doubt" in note for note in notes)
+    assert "那不是坩埚，是试炼的入口" in notes
+    assert work.all_pots() == [other] and work.pot is None and not work.guarded

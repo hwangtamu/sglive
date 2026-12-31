@@ -534,6 +534,27 @@ def test_a_free_cell_for_what_hangs_on_the_pointer() -> None:
         assert bool(bag.item(at)) == bool(carried)
 
 
+def test_a_large_thing_goes_into_the_middle_of_the_free_block() -> None:
+    """With its middle on a cell beside a map, it was swapped for that map, again and again."""
+    free = {(3, 1), (4, 1), (3, 2), (4, 2)}
+    cells = {
+        (x, y): (0.7 + 0.03 * x, 0.6 + 0.05 * y) for x in range(12) for y in range(5)
+    }
+
+    def room(free: set[tuple[int, int]]) -> tuple[float, float]:
+        return panels.Panels(
+            bag=[at for one, at in cells.items() if one not in free],
+            bag_free=[at for one, at in cells.items() if one in free],
+            bag_cell=(0.03, 0.05),
+        ).room()
+
+    assert room(free) == pytest.approx((0.7 + 0.03 * 3.5, 0.6 + 0.05 * 1.5))
+    # One free cell is enough for a small thing.
+    assert room({(7, 4)}) == pytest.approx(cells[7, 4])
+    # Where all around is free, a cell will do.
+    assert any(room(set(cells)) == pytest.approx(at) for at in cells.values())
+
+
 def near(place: int, at: tuple[float, float]) -> bool:
     return max(abs(a - b) for a, b in zip(cell(place), at, strict=True)) < 0.005
 

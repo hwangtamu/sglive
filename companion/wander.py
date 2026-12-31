@@ -117,6 +117,9 @@ DOOR_REACH, OPENS = 0.45, 0.9
 # Behind this one there are traps, and nobody gets on there. Its name hangs so high above the ground, and so far around
 # it is no way.
 TRAPS, HANGS, SHUNS = "Trial of Ascendancy", 0.15, 0.25
+# In a map such a trial has another name, and it is behind a portal. The stone beside it opens a window without a title
+# that is known, and with that open the character does not walk.
+TRIAL, STONE, STONE_WINDOW = "trialof", "ascendancyplaque", "trialplaque"
 # The small map can be hidden for so many looks by what flies through the picture, and for so many seconds while an area
 # loads. If looks do not fit to the chart so many times in a row, it is begun again.
 MOST_HIDDEN, LOADING, LOST = 4, 20.0, 8
@@ -596,14 +599,17 @@ class Walk:
         for thing in view.scene.things:
             if not thing.in_world:
                 continue
-            trap, wide = same(TRAPS, thing.text), view.size[0] / view.size[1]
-            high = HANGS if trap else places.ABOVE_GROUND
+            text, wide = letters(thing.text), view.size[0] / view.size[1]
+            trial = same(TRAPS, thing.text) or text.startswith(TRIAL)
+            trap = trial or text == STONE
+            high = HANGS if trial else places.ABOVE_GROUND
             across, down = places.ground(thing.at, wide, high)
             place = at[0] + across * UNIT, at[1] + down * UNIT
-            text, leads = letters(thing.text), areas.read(thing.text, self.area)
+            leads = areas.read(thing.text, self.area)
             if trap:
                 if all(math.dist(place, one) > PLATE * UNIT for one in self.shunned):
-                    self.p.note(f"绕开 {TRAPS}，里面有机关")
+                    what = TRAPS if same(TRAPS, thing.text) else thing.text.title()
+                    self.p.note(f"绕开 {what}，里面有机关")
                     self.shunned.append(place)
                     self.planned = 0.0
             elif NAMES.get(text) == WAYPOINT:
@@ -1015,6 +1021,12 @@ class Walk:
         self.planned = 0.0
         if scene.titled(self.guide.seen):
             await self.find_map()
+            return
+        if any(letters(one.text) == STONE_WINDOW for one in self.guide.seen.things):
+            self.p.note("关掉试炼石碑的窗口")
+            self.p.in_front()
+            await self.p.press("space")
+            self.answered.append(self.clicked)
             return
         if scene.covered(self.guide.seen) and await self.hush():
             return

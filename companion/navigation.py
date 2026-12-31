@@ -82,6 +82,8 @@ MOST_TYPED = 3
 # How long names take to appear, and how long after a step a window can still open. A window takes a while to go away.
 # If it is there after so many more looks, the key is pressed once more. So often it is pressed and looked in all.
 LABEL_DELAY, STEP_DELAY = 0.25, 0.55
+# So many of the names that were read are written into the log when a portal was not among them.
+MOST_TOLD = 25
 CLOSING, CLOSES = 2, 8
 # So many clicks on a waypoint may miss it.
 MOST_MISSED = 3
@@ -454,6 +456,11 @@ class Navigator:
         """Opens a portal with a scroll, and takes it."""
         await self.use_scroll(self.area)
         if not await self.by_name(PORTAL_WAIT):
+            # The picture that is kept can be from before that. This tells what there was to choose from.
+            names = [f"{one.text}（{one.part}）" for one in self.seen.things]
+            self.p.note(
+                f"等传送门时读到的：{'、'.join(names[:MOST_TOLD]) or '什么都没有'}"
+            )
             raise Stopped("没认出回城传送门，不再使用卷轴。")
 
     async def by_name(self, seconds: float = 0) -> bool:

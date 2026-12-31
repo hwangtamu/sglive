@@ -107,6 +107,12 @@ SLANT = 1.2
 # So long a fight goes on after the last bar was seen, and a fight in which nothing changes is given up after this. The
 # monster is then behind a wall, or it cannot be hurt. It is left alone for so long, and all within this distance.
 QUIET, STUBBORN, LEFT_ALONE, BESIDE = 0.4, 6.0, 30.0, 0.4
+# Bars can come and go so that something always changes. A fight at one place, so large in UNITs and with no longer
+# break than this, is given up after this long, or after this long if somebody strong is there. The log tells of it
+# this often.
+ONE_PLACE, BREAK, LONG_FIGHT, LONG_TOUGH, TELLS = 1.0, 3.0, 60.0, 240.0, 20.0
+# A cauldron is waited for no longer than this altogether.
+MOST_GUARDED = 75.0
 # So long the character goes to where a monster was seen that is too far away to be hit, and so long it does nothing but
 # that. After that it leaves such monsters alone for so long.
 CHASED, CHASES, NO_CHASES = 4.0, 12.0, 15.0
@@ -357,6 +363,9 @@ class Clearing(Duels):
         self.far_prey: tuple[float, Place] | None = None
         self.chasing: float | None = None
         self.no_chase = 0.0
+        # Where the fight has begun and when, and when the log has told of it.
+        self.fight: tuple[Place, float] | None = None
+        self.told_fight = 0.0
         # The picture of the skill that links, how many looks in a row have not found its sign, and when it was looked
         # for. Then when the next try may be, how many there were, and since when nobody is there.
         self.sign = None
@@ -596,8 +605,11 @@ class Clearing(Duels):
     async def strike(self, prey: Bar) -> None:
         """Holds the right button on a monster. The character goes to it and hits it for as long as that is so."""
         p, now = self.p, clock()
-        if self.no_change(now):
-            p.note("打了一会儿没有变化，先不管这几只")
+        endless = self.endless(now)
+        if endless or self.no_change(now):
+            why = "在这里打了太久" if endless else "打了一会儿没有变化"
+            p.note(f"{why}，先不管这几只")
+            self.fight = None
             self.ignored += [
                 (now, self.stands_at(bar))
                 for bar in self.seen.monsters
@@ -619,6 +631,20 @@ class Clearing(Duels):
             self.spot, self.striking = spot, True
             await control.hold_button(*spot, right=True)
         self.spot, self.pointed = spot, at
+
+    def endless(self, now: float) -> bool:
+        """Whether the fight here has gone on for too long."""
+        here = self.chart.at
+        goes_on = self.fight and now - self.last_prey < BREAK
+        if not goes_on or math.dist(self.fight[0], here) > ONE_PLACE * UNIT:
+            self.fight, self.told_fight = (here, now), now
+        lasts = now - self.fight[1]
+        if now - self.told_fight > TELLS:
+            self.told_fight = now
+            many = len(self.seen.monsters)
+            self.p.note(f"还在打，已经 {lasts:.0f} 秒，看到 {many} 只怪")
+        tough = self.inside or now < self.tough_until
+        return lasts > (LONG_TOUGH if tough else LONG_FIGHT)
 
     def no_change(self, now: float) -> bool:
         """Whether nothing has changed for too long, although the character fights."""
@@ -663,6 +689,8 @@ class Clearing(Duels):
             return self.to_left(ways) or self.to_prize(ways)
         if goal := self.spoils and (self.to_left(ways) or self.to_spoils(ways)):
             return goal
+        if self.guarded and clock() - self.guarded.since > MOST_GUARDED:
+            self.leave_pot(self.guarded, "在那口坩埚旁边等太久了")
         if guarded := self.guarded:
             # Those that guard it are somewhere around it.
             goal = self.to_left(ways)

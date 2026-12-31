@@ -803,7 +803,7 @@ class Trader:
         held = found is not None and found.item(at) is not None
         self.note(f"鼠标上{'有东西，放进背包' if held else '没有东西'}")
         if held:
-            await self.hands.click(at)
+            await self.hands.click(bag.room())
         return held
 
     def hangs(self, image: Image.Image) -> bool:

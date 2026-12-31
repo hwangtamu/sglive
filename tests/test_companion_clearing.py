@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("cv2")
 
 
-from companion import bars, clearing, essences, loot, wander  # noqa: E402
+from companion import bars, chart, clearing, essences, loot, wander  # noqa: E402
 from companion.loot import Drop  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 from tests.battle import (
@@ -850,3 +850,31 @@ def test_the_shield_of_the_character_is_read(share: float) -> None:
     pen.rectangle((1211, 466, 1211 + 138 * share, 468), fill=SHIELD)
     own = bars.read(image).own
     assert own.life > 0.95 and own.shield == pytest.approx(share, abs=0.03)
+
+
+def test_no_fight_goes_on_for_ever(monkeypatch) -> None:
+    """In the game bars came and went for minutes, so that there was always a change, and the log told nothing."""
+    now, notes = [0.0], []
+    monkeypatch.setattr(clearing, "clock", lambda: now[0])
+    work = clearing.Clearing.__new__(clearing.Clearing)
+    work.p = SimpleNamespace(note=notes.append)
+    work.chart, work.seen = SimpleNamespace(at=(0.0, 0.0)), SimpleNamespace(
+        monsters=[1]
+    )
+    work.fight, work.told_fight, work.inside, work.tough_until = None, 0.0, False, 0.0
+
+    def lasts(seconds: int, walks: float = 0.0) -> int:
+        for second in range(seconds):
+            work.last_prey, now[0] = now[0], now[0] + 1
+            work.chart.at = work.chart.at[0] + walks, 0.0
+            if work.endless(now[0]):
+                return second
+        return seconds
+
+    assert 58 <= lasts(100) <= 63
+    assert sum("还在打" in note for note in notes) >= 2
+    # Someone who goes on through a crowd, or fights the boss, has a reason.
+    work.fight = None
+    assert lasts(200, walks=chart.UNIT / 20) == 200
+    work.fight, work.inside = None, True
+    assert lasts(200) == 200
