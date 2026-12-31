@@ -795,9 +795,11 @@ def test_detour_after_a_blocked_click(game: Hideout) -> None:
 def test_stop_if_the_portal_never_loads(game: Hideout, monkeypatch) -> None:
     game.things = {"LIONEYE'S WATCH": (100, -80)}
     monkeypatch.setattr(navigation, "LEAVE_WAIT", 0.1)
+    monkeypatch.setattr(navigation, "ENTERS", 0.1)
     played = request(game, "打开仓库", area="1_1_2")
     assert "还没确认" in played.said and not game.held
-    assert game.done == ["LIONEYE'S WATCH"]
+    # It is clicked again, but not for ever.
+    assert game.done == ["LIONEYE'S WATCH"] * navigation.PORTAL_CLICKS
 
 
 def test_stop_when_game_loses_focus_on_the_way(game: Hideout, monkeypatch) -> None:

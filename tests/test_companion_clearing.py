@@ -292,6 +292,35 @@ def test_a_vaal_orb_is_used_on_purple_ones(field: Battle, becomes) -> None:
     assert "用了 1 颗瓦尔宝珠" in played.said
 
 
+@pytest.mark.parametrize("many, hurt_for", [(6, 14.0), (2, 14.0), (6, 999.0)])
+def test_one_with_very_many_essences_waits_for_the_shield(
+    field: Battle, monkeypatch, capsys, many: int, hurt_for: float
+) -> None:
+    kinds = "Woe", "Contempt", "Fear", "Greed", "Hatred", "Anger"
+    monkeypatch.setattr(clearing, "PREPARES", 25.0 if hurt_for < 99 else 4.0)
+    held(field, 3, 1, *(f"Wailing Essence of {kind}" for kind in kinds[:many]))
+    begun, freed, advance, let_out = field.clock(), [], field.advance, field.let_out
+
+    def hurt() -> None:
+        advance()
+        if 1 < field.clock() - begun < hurt_for:
+            field.shield = min(field.shield, 0.85)
+
+    def out(one: Prisoner) -> None:
+        freed.append(field.shield)
+        let_out(one)
+
+    field.advance, field.let_out = hurt, out
+    clear(field, "清图")
+    said = capsys.readouterr().out
+    if hurt_for > 99:
+        assert not freed and "一直没准备好" in said
+    elif many == 6:
+        assert freed[0] > 0.9 and said.count("等护盾满") == 1
+    else:
+        assert freed[0] < 0.9
+
+
 def test_without_a_vaal_orb_it_is_freed_as_it_is(field: Battle) -> None:
     held(field, 3, 1, "Shrieking Essence of Misery")
     played = clear(field, "清图")

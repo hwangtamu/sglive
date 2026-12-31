@@ -168,6 +168,38 @@ def test_a_link_that_comes_back_lets_the_fates_be_invoked(field: Battle) -> None
     assert field.invoked == ["Omen"] and field.linked and field.killed == 2
 
 
+def test_the_best_of_four_cards_are_invoked(field: Battle) -> None:
+    with_cards(field)
+    field.pots = {}
+    field.own = [
+        ("Omen", (THREADS,)),
+        ("Rot", (GOLD,)),
+        ("Dryad", (Reward("Unique Helmet"),)),
+        ("Tempest", (CURRENCY,)),
+    ]
+    clear(field)
+    assert set(field.invoked) == {"Omen", "Dryad", "Tempest"}
+
+
+def test_nothing_is_invoked_with_half_a_shield(
+    field: Battle, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(lair, "WAITS_FOR_HELP", 5.0)
+    monkeypatch.setattr(lair, "AWAITED", 2.0)
+    with_cards(field)
+    field.guards = []
+    advance = field.advance
+
+    def hurt() -> None:
+        advance()
+        if field.land is field.lands["arena"]:
+            field.shield = min(field.shield, 0.85)
+
+    field.advance = hurt
+    clear(field)
+    assert field.invoked is None and "护盾一直没满" in capsys.readouterr().out
+
+
 def test_who_dies_is_brought_home(field: Battle) -> None:
     field.then[40] = lambda: setattr(field, "dead", True)
     played = clear(field)
@@ -383,6 +415,15 @@ def test_the_names_of_the_cards_are_told_from_the_rest() -> None:
     assert [one.name for one in now.own] == ["Gravewalker", "Blood Moon"]
     # What stands over the witch is no window.
     assert not fates.shown([word("INVOKE FATES", 1500, 1010)], (2560, 1440)).kind
+
+
+def test_all_four_cards_of_the_player_are_seen() -> None:
+    """The outer ones are farther away from the middle than any that a cauldron offers."""
+    names = {"Omen": 762, "Rot": 1107, "Dryad": 1453, "Tempest": 1798}
+    words = [word("Invoke Fates", 1280, 86), word("CONFIRM", 1280, 770)]
+    words += [word(name, x, 904) for name, x in names.items()]
+    now = fates.shown(words, (2560, 1440))
+    assert now.kind == fates.INVOKE and [one.name for one in now.own] == [*names]
 
 
 def test_what_is_written_there() -> None:

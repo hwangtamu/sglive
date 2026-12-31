@@ -182,7 +182,7 @@ def test_nobody_is_challenged_without_the_link() -> None:
         halt=lambda: None,
         time=lambda: work.now,
         well=lambda: True,
-        pass_mercenary=lambda sign, why: left.append(why),
+        pass_mercenary=lambda sign, why, later=False: left.append(why),
         open_window=open_window,
         p=None,
         waits_since=None,
@@ -194,6 +194,69 @@ def test_nobody_is_challenged_without_the_link() -> None:
     work.now += duels.RESTS_UNLINKED + 1
     asyncio.run(duels.Duels.challenge(work, None))
     assert len(left) == 1 and not opened
+
+
+def test_a_window_that_opens_late_is_used(field: Battle, monkeypatch) -> None:
+    monkeypatch.setattr(duels, "OPENS", 0.3)
+    monkeypatch.setattr(duels, "TRIES", 1)
+    advance, opens = field.advance, []
+
+    def late() -> None:
+        here = field.place
+        advance()
+        if field.offer:
+            # Nobody walks behind an open window.
+            field.place = here
+        if field.offer == "open" and not opens:
+            field.offer = ""
+            opens.append(field.clock() + 0.8)
+        elif opens and opens[0] and field.clock() > opens[0]:
+            field.offer, opens[0] = "open", 0.0
+
+    field.advance = late
+    played = clear_with(field, "清图", NoLoot())
+    assert field.chosen == "Abyss Thread" and field.beaten_at > 0
+    assert "没挑战成" not in played.said
+
+
+@pytest.mark.parametrize(
+    "near, linked, agreed", [(True, True, 1), (True, False, 0), (False, True, 0)]
+)
+def test_who_opens_a_window_is_challenged_or_walked_around(
+    near: bool, linked: bool, agreed: int
+) -> None:
+    """With somebody who was done with, each step that began on them opened the window again."""
+    done, closed = [], []
+
+    async def agree(window, sign) -> str:
+        done.append(sign)
+        return ""
+
+    async def close_window() -> None:
+        closed.append(True)
+
+    work = SimpleNamespace(
+        p=SimpleNamespace(
+            view=SimpleNamespace(
+                words=words(*OPEN, ("TAKE ITEM", 0.402, 0.82)), size=SIZE
+            ),
+            note=lambda text: None,
+        ),
+        answered=[],
+        clicked=(7.0, 7.0),
+        halt=lambda: None,
+        theirs=lambda: chart.Sign((5.0, 5.0)) if near else None,
+        mercenaries=True,
+        duel=None,
+        linked=linked,
+        well=lambda: True,
+        unopened=[],
+        agree=agree,
+        close_window=close_window,
+    )
+    assert asyncio.run(duels.Duels.late_window(work))
+    assert len(done) == agreed and len(closed) == 1 - agreed
+    assert work.answered == [(7.0, 7.0)]
 
 
 def test_other_golden_signs_are_no_mercenaries(field: Battle) -> None:

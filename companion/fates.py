@@ -31,6 +31,8 @@ CHOOSE, INVOKE = "choose", "invoke"
 OFFERED, OWN = (-0.38, -0.31), (0.06, 0.125)
 # Cards stand side by side, each half of this to one side of the middle. The icons are so far below the name.
 HALF_CARD, OFF, ICONS = 0.0599, 0.012, 0.281
+# The player can have four of them, and then the outer ones are so many halves away from the middle.
+FARTHEST = 6
 # One icon is in the middle of its card, two are so far to both sides, and of three the outer ones are twice as far.
 ICON, DISC, BRIGHT = 0.0236, 0.009, 105
 # So much of the disc of an icon is light at least.
@@ -176,7 +178,7 @@ def shown(words: Sequence[Word], size: tuple[int, int]) -> Shown:
             if (
                 letters(word.text) not in (POT, WITCH)
                 and least < down < most
-                and abs(steps) <= 5
+                and abs(steps) <= FARTHEST
                 and abs(aside - steps * HALF_CARD) < OFF
                 and re.fullmatch(r"[A-Za-z][A-Za-z' -]+", word.text)
             ):

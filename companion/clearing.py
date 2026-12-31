@@ -157,6 +157,9 @@ AROUND_IT, ENOUGH = (0.85, 0.5), 0.35
 # With so many essences a monster is dangerous. The character gets away earlier from that one, more often, and for
 # longer.
 DANGEROUS, WEAK_THEN, RETREATS_THEN, MOST_THEN = 4, 0.7, 14.0, 14
+# One with so many can kill the character in a few seconds. It is only set free with so much of the shield and with the
+# link. If that takes too long, it is left alone.
+FEARSOME, FULL, PREPARES = 6, 0.95, 25.0
 # So often the picture of a Vaal Orb is looked for.
 ORB_LOOKS = 3
 # When so many different things cannot be picked up, there is no room for them.
@@ -406,6 +409,8 @@ class Clearing(Duels):
         # Which of them is next, since when the character is on its way there, and since when it waits beside it.
         self.held: tuple[Place, float] | None = None
         self.resting: float | None = None
+        # Since when it waits to be fit for one with very many essences.
+        self.unready: float | None = None
         self.not_found = 0
         # How many essences it has, and those of the last one, for as long as the character is after them.
         self.many = 0
@@ -889,6 +894,10 @@ class Clearing(Duels):
         own = self.seen.own
         return own is not None and self.health(own) >= STRONG
 
+    def prepared(self) -> bool:
+        own = self.seen.own
+        return self.linked and own is not None and self.health(own) >= FULL
+
     # ---- Shrines
 
     def all_shrines(self) -> list[Sign]:
@@ -1026,6 +1035,8 @@ class Clearing(Duels):
         now, pause = clock(), self.pause(ESSENCE)
         if self.held:
             self.held = self.held[0], self.held[1] + pause
+        if self.unready:
+            self.unready += pause
         for sign in self.all_held():
             low = self.is_too_low(sign)
             goal = ways.to(sign.at, LEVEL / 2) if low else None
@@ -1061,7 +1072,7 @@ class Clearing(Duels):
     def leave_alone(self, sign: Sign, why: str) -> None:
         self.p.note(f"{why}，先不管它")
         self.done_with.append(sign.at)
-        self.held, self.resting = None, None
+        self.held, self.resting, self.unready = None, None, None
         self.not_found, self.begun = 0, False
 
     async def release(self, sign: Sign) -> None:
@@ -1072,6 +1083,8 @@ class Clearing(Duels):
         weak = own and self.health(own) < STRONG
         if (weak or self.unlinked) and now - self.resting < RESTS:
             # Such a monster is stronger than any other here.
+            return
+        if self.unready and not self.prepared() and now - self.unready < PREPARES:
             return
         p.companion.show("精华怪……")
         self.shown = ""
@@ -1088,6 +1101,14 @@ class Clearing(Duels):
             "精华怪：" + ("、".join(one.spoken for one in names) or "没读出是什么精华")
         )
         self.many = len(names)
+        if self.many >= FEARSOME and not self.prepared():
+            if self.unready is None:
+                self.unready = now
+                p.note(f"身上有 {self.many} 种精华，等护盾满、链接上再放")
+            if now - self.unready > PREPARES:
+                self.leave_alone(sign, "一直没准备好放这么强的精华怪")
+            return
+        self.unready = None
         new = all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.changed)
         if self.vaal_orbs and new and essences.worth_a_vaal_orb(names):
             await self.corrupt(sign, names)
@@ -1096,6 +1117,9 @@ class Clearing(Duels):
                 await self.look_after(sign)
                 return
         for _ in range(MOST_CLICKS):
+            if self.many >= FEARSOME and not self.linked:
+                # The link has gone meanwhile. The rest of the clicks can wait for it.
+                return
             at = found[0]
             p.in_front()
             self.pointed = at

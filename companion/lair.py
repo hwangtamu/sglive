@@ -371,17 +371,23 @@ class Lair(Walk):
         """Whether there is somebody who fights for the character."""
         return True
 
+    def prepared(self) -> bool:
+        """Whether the character is fit for somebody who can kill it in a few seconds."""
+        return True
+
     def may_call(self) -> bool:
         """Whether the boss may come. It is stronger then, and nobody should be alone with it."""
-        if self.helped():
+        if self.helped() and self.prepared():
             self.alone_since = None
             return True
         now = self.time()
         if self.alone_since is None:
             self.alone_since = now
-            self.p.note("还没链接上佣兵，先不召唤命运")
+            what = "护盾还没满" if self.helped() else "还没链接上佣兵"
+            self.p.note(f"{what}，先不召唤命运")
         elif now - self.alone_since > WAITS_FOR_HELP:
-            self.give_up_witch("一直没链接上佣兵，不召唤命运")
+            what = "护盾一直没满" if self.helped() else "一直没链接上佣兵"
+            self.give_up_witch(f"{what}，不召唤命运")
         return False
 
     async def call_witch(self) -> None:

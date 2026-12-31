@@ -73,6 +73,9 @@ HOME = re.compile(
 )
 # How long the game has to open a portal, to take a command, to leave an area, and to load the next one.
 PORTAL_WAIT, COMMAND_WAIT, LEAVE_WAIT, LOAD_WAIT = 4.0, 6.0, 15.0, 45.0
+# So long the character has to get into a portal before that is clicked again, and so often it is clicked. How often the
+# scroll is looked for: what flies around in a fight can hide what the game says about it.
+ENTERS, PORTAL_CLICKS, SCROLL_LOOKS = 7.0, 3, 2
 # So long after it has begun to load an area it surely shows it, if its log does not say so. That is the case if the
 # game speaks another language.
 SURELY = 8.0
@@ -536,8 +539,37 @@ class Navigator:
                 await self.open_world(target)
             else:
                 await p.press_button(Action("click", "", "click portal"), target.at)
+        if not on_foot and await self.enters(origin):
+            return True
         await self.leave(origin, on_foot)
         return True
+
+    async def enters(self, origin: str) -> bool:
+        """Whether the character gets into the portal that was clicked. Somebody in the way or a window can keep it from
+        that, so it is clicked again. The last click is left to who waits longer."""
+
+        def left() -> bool:
+            return self.area != origin and bool(TOWN.match(self.area))
+
+        p = self.p
+        for _ in range(PORTAL_CLICKS - 1):
+            if await self.arrive(left, ENTERS):
+                return True
+            if self.area != origin or self.refusal():
+                return False
+            await self.clear()
+            with self.names_shown():
+                await asyncio.sleep(LABEL_DELAY)
+                p.in_front()
+                p.view = await p.look()
+                target = portal(self.seen)
+                if self.area != origin or scene.titled(self.seen):
+                    return False
+                if target is None:
+                    continue
+                p.note(f"还没走进传送门，再点一次：{target.text}")
+                await p.press_button(Action("click", "", "click portal"), target.at)
+        return False
 
     async def open_world(self, waypoint: scene.Thing) -> None:
         """Clicks a waypoint while the names are shown. Without them nobody could tell that the character is still on
@@ -626,7 +658,13 @@ class Navigator:
         await p.press("i")
         if letters(self.seen.right) != "inventory":
             raise Stopped("没能打开背包检查回城卷轴。")
-        cell = await self.lies_at(is_scroll, origin)
+        for looks in range(SCROLL_LOOKS):
+            if looks:
+                p.note("没认出回城卷轴，再看一遍背包")
+                p.in_front()
+                await p.park()
+            if cell := await self.lies_at(is_scroll, origin):
+                break
         p.in_front()
         if cell is None:
             await p.press("i")

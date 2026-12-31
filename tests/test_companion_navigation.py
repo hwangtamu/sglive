@@ -21,6 +21,7 @@ from companion import (
 )
 from companion.icons import Icons, Known
 from companion.landmarks import FAUSTUS, MAP_DEVICE, STASH
+from companion.navigation import Navigator
 from companion.ocr import Word
 from tests.hideout import GAME, Hideout, Item
 from tests.test_companion_play import drawn, game, request  # noqa: F401
@@ -364,14 +365,16 @@ def test_a_place_that_lets_nobody_out(
     assert not game.done and not played.asked
 
 
-@pytest.mark.parametrize("trouble", ["", "lost", "opens", "another language"])
+@pytest.mark.parametrize("trouble", ["", "lost", "opens", "another language", "missed"])
 def test_a_portal_leads_to_a_town_and_the_command_home(
     game: Hideout, monkeypatch: pytest.MonkeyPatch, trouble: str
 ) -> None:
     """In the real game the command was typed while the old area was still to be seen."""
     game.things = {"ROCK": (-200.0, -200.0)}
     game.bag = {0: Item("Portal Scroll", 30)}
-    post, click, tries = game.CGEventPost, game.click, []
+    post, click, tries, clicks = game.CGEventPost, game.click, [], []
+    if trouble == "missed":
+        monkeypatch.setattr(navigation, "ENTERS", 1.0)
 
     def event(tap, message) -> None:
         post(tap, message)
@@ -380,7 +383,9 @@ def test_a_portal_leads_to_a_town_and_the_command_home(
 
     def through(ctrl: bool) -> None:
         if game.target() == "THE FOREST ENCAMPMENT":
-            game.travel("1_2_town", {"SILK": (100.0, -200.0)})
+            clicks.append(True)
+            if trouble != "missed" or len(clicks) == 2:
+                game.travel("1_2_town", {"SILK": (100.0, -200.0)})
         else:
             click(ctrl)
 
@@ -443,6 +448,29 @@ def test_the_scroll_is_known_by_its_icon(
     go_back({0: ring, 1: orbs, 5: wisdom}, no_scroll, 0)
     go_back({1: orbs, 5: wisdom}, no_scroll)
     assert not game.used
+
+
+def test_a_scroll_that_was_not_read_is_looked_for_again(
+    game: Hideout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks, lies_at, used, post = [], Navigator.lies_at, [], game.CGEventPost
+
+    async def nothing_at_first(self, wanted, origin):
+        looks.append(True)
+        return await lies_at(self, wanted, origin) if len(looks) > 1 else None
+
+    def event(tap, message) -> None:
+        post(tap, message)
+        if message["kind"] == "RightMouseUp":
+            used.append(game.cell())
+
+    monkeypatch.setattr(Navigator, "lies_at", nothing_at_first)
+    monkeypatch.setattr(navigation, "PORTAL_WAIT", 0.1)
+    monkeypatch.setattr(game, "CGEventPost", event)
+    game.things = {"ROCK": (-200.0, -200.0)}
+    game.bag = {0: Item("Portal Scroll", 30)}
+    request(game, "回藏身处", area="1_2_3")
+    assert used == [0] and len(looks) == 2 and not game.bag_open
 
 
 def test_a_wrong_memory_of_the_scroll_does_no_harm(

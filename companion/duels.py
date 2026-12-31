@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import io
 import math
 import re
 from collections.abc import AsyncIterator, Iterable, Sequence
@@ -70,6 +71,8 @@ BUTTONS = (0.3, 0.75, 0.7, 0.9)
 # From so far away they can be clicked, how long it takes until the window is there, how often that is tried, and how
 # long the character waits before that for its shield and its link.
 REACH, OPENS, TRIES, RESTS, RESTS_UNLINKED = 0.45, 3.0, 3, 10.0, 25.0
+# If the window opens when nobody waits for it any longer, it belongs to somebody no farther away than this.
+THEIRS = 1.0
 # Where nothing says anything about itself.
 ASIDE = 0.12, 0.5
 # So long the countdown takes at least and at most. The fight is over when nobody was seen for so long, or when the gold
@@ -227,6 +230,9 @@ class Duels(Lair):
         # The places of those that are done with, which is next and since when, how often it was not reached, and since
         # when the character waits beside it.
         self.met: list[Place] = []
+        # Those of them whose window did not open, and what could be seen when their name could not be read.
+        self.unopened: list[Place] = []
+        self.unread: Image.Image | None = None
         self.other: tuple[Place, float] | None = None
         self.other_tries = 0
         self.waits_since: float | None = None
@@ -281,7 +287,7 @@ class Duels(Lair):
                 self.other, self.other_tries = (sign.at, now), 0
                 self.p.note("小地图上有可以挑战的佣兵，走过去")
             elif now - self.other[1] > WAY:
-                self.pass_mercenary(sign, "走不到那个佣兵")
+                self.pass_mercenary(sign, "走不到那个佣兵", later=True)
                 continue
             return goal
         return None
@@ -292,7 +298,10 @@ class Duels(Lair):
                 return sign
         return None
 
-    def pass_mercenary(self, sign: Sign, why: str = "") -> None:
+    def pass_mercenary(self, sign: Sign, why: str = "", later: bool = False) -> None:
+        """Is done with somebody. With `later` they can still be challenged if their window opens after all."""
+        if later:
+            self.unopened.append(sign.at)
         if why:
             self.p.note(f"{why}，先不管这个佣兵")
             self.unchallenged += 1
@@ -314,6 +323,7 @@ class Duels(Lair):
     def begin_again(self, why: str) -> None:
         super().begin_again(why)
         self.met.clear()
+        self.unopened.clear()
         self.other, self.other_tries, self.waits_since = None, 0, None
         self.spoils = None
         if self.duel:
@@ -331,13 +341,39 @@ class Duels(Lair):
         await self.p.press("space")
         self.planned = 0.0
 
-    async def hush(self) -> bool:
-        """The window can open after nobody has waited for it any longer, or by a step that has hit somebody."""
-        if shown(self.p.view.words, self.p.view.size).button:
-            self.p.note("佣兵的窗口开着，关掉")
+    def theirs(self) -> Sign | None:
+        """Who has opened a window, if they were not challenged yet."""
+        those = [*self.all_mercenaries(), *map(Sign, self.unopened)]
+        near = [one for one in those if self.off(one) < THEIRS * UNIT]
+        return min(near, key=self.off, default=None)
+
+    def off(self, sign: Sign) -> float:
+        return math.dist(sign.at, self.chart.at)
+
+    async def late_window(self) -> bool:
+        """The window can open after nobody has waited for it any longer, or by a step that has hit somebody. If there
+        is still something to win from them, that is as good as a click on them."""
+        p = self.p
+        window = shown(p.view.words, p.view.size)
+        if window.button is None:
+            return await super().late_window()
+        # The next step must not begin there again.
+        self.answered.append(self.clicked)
+        self.halt()
+        self.planned = 0.0
+        sign = self.theirs() if self.mercenaries and not self.duel else None
+        if sign is None or not self.linked or not self.well():
+            p.note("佣兵的窗口开着，关掉")
             await self.close_window()
             return True
-        return await super().hush()
+        p.note(f"佣兵的窗口现在才打开，赌注 {window.wager} 金币")
+        if sign.at in self.unopened:
+            self.unopened.remove(sign.at)
+            self.unchallenged -= 1
+        if why := await self.agree(window, sign):
+            await self.close_window()
+            self.pass_mercenary(sign, why)
+        return True
 
     async def challenge(self, sign: Sign) -> None:
         """Opens the window of a mercenary, chooses the best thing in the rucksack, and lets the fight begin."""
@@ -351,7 +387,7 @@ class Duels(Lair):
         if not self.linked:
             # Without the link the character would fight alone.
             if waited > RESTS_UNLINKED:
-                self.pass_mercenary(sign, "没链接上自己的佣兵，不敢开打")
+                self.pass_mercenary(sign, "没链接上自己的佣兵，不敢开打", later=True)
             return
         p.companion.show("挑战佣兵……")
         self.shown = ""
@@ -360,13 +396,22 @@ class Duels(Lair):
         if window.button is None:
             self.other_tries += 1
             if self.other_tries >= TRIES:
-                self.pass_mercenary(sign, "点了几次，佣兵的窗口都没打开")
+                self.pass_mercenary(sign, "点了几次，佣兵的窗口都没打开", later=True)
+                self.keep_unread()
             return
         p.note(f"佣兵的窗口开了，赌注 {window.wager} 金币")
         why = await self.agree(window, sign)
         if why:
             await self.close_window()
             self.pass_mercenary(sign, why)
+
+    def keep_unread(self) -> None:
+        """Keeps what the window showed when no name could be read there, to find out later why."""
+        image, self.unread = self.unread, None
+        if image is not None:
+            file = io.BytesIO()
+            image.convert("RGB").save(file, "JPEG", quality=90)
+            self.keep("unread", file.getvalue(), "没读出佣兵的名字")
 
     async def open_window(self, sign: Sign) -> Window:
         p = self.p
@@ -382,6 +427,7 @@ class Duels(Lair):
             asides = ((0, -0.06), (0, -0.12), (0.05, -0.08), (-0.05, -0.08))
             async for spot, image in self.around(sign, asides):
                 words = await asyncio.to_thread(ocr.read, image)
+                self.unread = image
                 if at := plate(words, image.size, (x, y - 2 * BODY)):
                     break
                 at = None
@@ -392,6 +438,7 @@ class Duels(Lair):
             # The window could open right below the pointer.
             p.note("佣兵站得太靠下，点不了")
             return Window()
+        self.unread = None
         p.in_front()
         self.pointed = at
         await control.click_at(*p.on_screen(at))

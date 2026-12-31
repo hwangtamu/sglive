@@ -706,6 +706,9 @@ class Walk:
             if ready(guide.seen) or clock() > until:
                 break
             await asyncio.sleep(LABEL_DELAY)
+        if await self.late_window():
+            self.hidden = 0
+            return
         if scene.titled(guide.seen) or self.hidden and scene.covered(guide.seen):
             if self.closed == MOST_OPENED:
                 raise Stopped("总有窗口弹出来挡着，我先停下来。")
@@ -1071,14 +1074,18 @@ class Walk:
 
     def keep_stuck(self) -> None:
         """Keeps what the window shows, to find out later why the character did not move."""
-        folder = PICTURE.parent / "stuck"
+        self.keep("stuck", self.p.view.picture.jpeg, "还是没动")
+
+    def keep(self, folder: str, jpeg: bytes, why: str) -> None:
+        """Keeps a picture in a folder of the results, and the last few before it."""
+        folder = PICTURE.parent / folder
         try:
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}.jpg"
-            path.write_bytes(self.p.view.picture.jpeg)
+            path.write_bytes(jpeg)
             for old in sorted(folder.glob("*.jpg"))[:-KEPT_PICTURES]:
                 old.unlink()
-            self.p.note(f"还是没动，存了一张截图：{path.name}")
+            self.p.note(f"{why}，存了一张截图：{folder.name}/{path.name}")
         except (OSError, AttributeError) as error:
             self.p.note(f"没能存下截图：{error!r}")
 
@@ -1413,6 +1420,7 @@ class Wanderer(Navigator):
         try:
             await super().by_scroll()
         except NoPortal as why:
+            self.p.note(f"{why}走着回去")
             self.p.companion.begin_trade(f"{why}{SET_OUT.format('走着回去')}")
             await self.on_foot()
 
