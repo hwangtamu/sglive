@@ -534,6 +534,11 @@ class Trader:
             return await self.fetch()
         if not wish.plans:
             return await self.rates(wish)
+        # The sale is built on this module.
+        from companion import sale
+
+        if sale.direct(wish) and not more:
+            return await sale.Sale(self, wish).run()
         self.plan = await self.quotes(wish)
         if more and more.get == self.plan.get:
             self.plan.join(more)

@@ -76,6 +76,8 @@ class Desk:
         # something has come in since they were empty of it.
         self.own: list[Point] | None = None
         self.received = False
+        # How many cells of what has come in the stash did not take last time.
+        self.remaining = 0
 
     def now(self) -> float:
         return time.time()
@@ -248,8 +250,9 @@ class Desk:
         await self.trader.open()
         return moved
 
-    async def stow(self, caption: str) -> bool:
-        """Walks to the stash and leaves there what has come in. False if some of it is still in the inventory."""
+    async def stow(self, caption: str, currency: bool = False) -> bool:
+        """Walks to the stash and leaves there what has come in, on the page for `currency` if that is said and there
+        is one. False if nothing of it moves."""
         if self.own is None:
             # Nobody knows what belongs to the player.
             return False
@@ -257,7 +260,11 @@ class Desk:
         self.trader.show(caption)
         if not await self.leave():
             return False
-        moved = await self.reach_stash() and await self.put_away()
+        moved = await self.reach_stash()
+        if moved and currency:
+            if await self.turn_to(re.compile(CURRENCY_TABS, re.IGNORECASE), []):
+                await asyncio.sleep(LOADS)
+        moved = moved and await self.put_away()
         await hands.press("space")
         await asyncio.sleep(control.SETTLE_SECONDS)
         return moved
@@ -266,7 +273,10 @@ class Desk:
         """Closes all windows. False if the exchange is still open."""
         trader = self.trader
         # The first click outside would drop what hangs on the pointer.
-        await trader.free_pointer()
+        if trader.near:
+            await trader.free_pointer()
+        else:
+            await trader.let_go()
         for tries in range(TRIES):
             if tries:
                 # A box for numbers can have kept the key for itself. It does not after the list was open.
@@ -366,7 +376,7 @@ class Desk:
                 # The open page of the stash does not take it.
                 break
         after = await self.cells()
-        self.received = bool(after)
+        self.received, self.remaining = bool(after), len(after)
         self.note(f"背包里收来的：放之前 {len(before)} 格，放之后 {len(after)} 格")
         return len(after) < len(before)
 

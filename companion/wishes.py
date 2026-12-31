@@ -161,6 +161,12 @@ ALL_THERE_IS = f"有多少(?:就|都)?({TURN})多少"
 # What the pointer is on. Only the model can see that.
 THIS = "这个|这颗|这瓶|这块|这种"
 AT_ONCE = "直接|马上|立刻|不用问|不用确认|别问"
+# Who wants to hear the prices before anything is sold.
+PRICES_FIRST = re.compile(
+    "先(?:帮我|给我)?(?:[报问看查]一?[下个]?|告诉我)价[格钱]?|[报问]一?[下个]价[格钱]?|先(?:别|不要|不)(?:急着)?(?:[卖换]|下单)|"
+    r"\b(?:(?:give|tell|show)\s+me\s+)?(?:a\s+|the\s+)?(?:quotes?|prices?)\s+first\b",
+    re.IGNORECASE,
+)
 ANY_PRICE = "不管价|多少都|亏也|便宜的?也|硬卖|强行"
 # What was exchanged, and what is done with it. "拿精华去浮士德那里换" gives something instead.
 DONE = f"{PLACE}|[换卖兑][^,，。]{{0,6}}的|[换卖]好|成交|订单|挂单"
@@ -570,6 +576,8 @@ class Wish(NamedTuple):
     # Go on without asking, and whatever it brings.
     at_once: bool = False
     any_price: bool = False
+    # Tell the prices before anything is sold.
+    prices_first: bool = False
 
     @property
     def plans(self) -> bool:
@@ -693,8 +701,11 @@ def hear(text: str, open_already: bool = False) -> Wish | None:
     """
     if turns(text):
         return None
-    wish = _hear(_english(text), open_already)
-    return wish._replace(text=text) if wish is not None else None
+    plain, first = PRICES_FIRST.subn(" ", text)
+    wish = _hear(_english(plain.strip(" ,，。.;；:：!！") if first else text), open_already)
+    if wish is None:
+        return None
+    return wish._replace(text=text, prices_first=bool(first), at_once=wish.at_once and not first)
 
 
 def turns(text: str) -> bool:

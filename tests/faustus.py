@@ -198,6 +198,10 @@ class Game:
         # How many stacks of what an order has brought the right button takes, and whether a better price than the one
         # that was asked for leaves some pieces instead of bringing more.
         self.right_takes, self.gives_back = 99, False
+        # Whether what has come into the inventory can be given again. In a bazaar it always can.
+        self.counts_bag = False
+        # Whether the amounts of an order stay in their fields after it was placed, as they do in the game.
+        self.amounts_stay = False
         # Whether the list also has what is on the other side.
         self.shows_both = False
         self.side, self.tab, self.word, self.scrolled = "", "all", "", 0
@@ -649,7 +653,8 @@ class Game:
         self.placed.append((have, give, want, get))
         order = Listing(want, have, get, give, each=get / give)
         self.orders.append(order)
-        self.typed = {WANT: "", HAVE: ""}
+        if not self.amounts_stay:
+            self.typed = {WANT: "", HAVE: ""}
         if self.bazaar:
             order.stand = self.bazaar.place(want, get, have, give)
             order.follow()
@@ -728,7 +733,7 @@ class Game:
     def receive(self, item: str, number: int) -> None:
         """Counts what has come into the inventory."""
         self.bag[item] += number
-        if self.bazaar:
+        if self.bazaar or self.counts_bag:
             # It can be given again.
             self.owned[item] = self.owned.get(item, 0) + number
 
