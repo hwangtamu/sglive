@@ -332,6 +332,24 @@ def test_a_sign_at_the_edge_leads_the_way(walk: Walk) -> None:
     assert chosen(walk, None, left, right) is left
 
 
+def test_the_button_does_not_go_down_on_the_name_of_a_thing(walk: Walk) -> None:
+    """What drops there while the character walks would be picked up, wanted or not."""
+    shown = SimpleNamespace(image=None)
+    boxes = [(0.5, 0.5, 0.6, 0.53)]
+    walk.p = SimpleNamespace(
+        companion=SimpleNamespace(looter=SimpleNamespace(names_in=lambda image: boxes)),
+        desktop=SimpleNamespace(view=lambda process: shown),
+        process=1,
+        taken=lambda at: False,
+        view=SimpleNamespace(size=(1600, 900)),
+        note=print,
+    )
+    assert walk.free((0.55, 0.515))
+    asyncio.run(walk.see_names())
+    assert not walk.free((0.55, 0.515)) and not walk.free((0.55, 0.54))
+    assert walk.free((0.55, 0.58)) and walk.free((0.45, 0.515))
+
+
 def test_the_last_exit_is_the_one_whose_plate_nobody_could_read(walk: Walk) -> None:
     unread = Sign(there(walk, 3, 0).at, 1.0, name=wander.UNREAD)
     walk.chart.signs[EXIT].append(unread)

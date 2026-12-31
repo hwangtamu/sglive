@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from companion import broker, exchange, icons, landmarks, panels, stow, trade
+from companion import desk, broker, exchange, icons, landmarks, panels, stow, trade
 from companion.icons import Icons, Known
 from companion.ocr import Word
 from companion.stow import Tip, hear
@@ -650,6 +650,9 @@ def test_cleaning_puts_loot_away_and_keeps_what_is_needed(
         return ("rare", False, "Boots")
 
     monkeypatch.setattr(stow.Stower, "gear", gear)
+    # No page of this stash is for what was picked up by mistake.
+    for module in (desk, stow):
+        monkeypatch.setattr(module, "tabs_of", lambda image: [])
     porter = Porter(bag)
     said = porter.says("清理背包")
     assert said.startswith("清理背包："), "\n".join(porter.log)
@@ -673,6 +676,9 @@ def test_cleaning_before_a_map_keeps_the_maps(
         return ("rare", False, "Boots")
 
     monkeypatch.setattr(stow.Stower, "gear", gear)
+    # No page of this stash is for what was picked up by mistake.
+    for module in (desk, stow):
+        monkeypatch.setattr(module, "tabs_of", lambda image: [])
     porter = Porter(bag)
     porter.trader.attach(GAME[0])
     said = asyncio.run(porter.stower.clean(maps=False))

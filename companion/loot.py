@@ -526,6 +526,14 @@ class Looter:
                 return x, y
         return first
 
+    def names_in(self, image: Image.Image) -> list[Box]:
+        """Where the names of all things on the ground stand. A click on one of them would pick it up. Without a filter
+        nobody knows that in time."""
+        self.learn()
+        return (
+            [one.box for one in self.labels(image, self.every)] if self.looks else []
+        )
+
     async def settled(
         self, hands: Hands, taste: Taste, without: Container[str]
     ) -> list[Drop]:

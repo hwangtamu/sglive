@@ -178,28 +178,14 @@ PORTAL, VAAL = "Portal Scroll", "Vaal Orb"
 # only for the essences in there, so fewer than three is fetched but does not keep the map from being opened.
 SUPPLY_LEAST = {PORTAL: 5, VAAL: 3}
 # Where they lie on the page of the stash that the game has for currency, from the top left corner of the game's picture
-# and in heights of it. The two kinds of scrolls lie side by side, so both places are tried for each of them. Where the
-# Vaal Orb lies in the bottom row of the right-hand block (measured 2026-12-30: 281 of them at that place, which
-# the rows tried before did not reach, so resupply never found it); the other places of that page are tried after it.
-# Nothing is clicked before the game has said what it is, because the next one can be worth much more, so a place that
-# holds something else is only ever looked at. The place a thing was found at is remembered for the next time.
-_VAAL_FIRST = (0.4722, 0.4271)
-_VAAL_SPOTS = (
-    _VAAL_FIRST,
-    *(
-        (0.132 + 0.0534 * column, row)
-        for row in (0.4271, 0.2556, 0.314, 0.3729)
-        for column in range(7)
-        if (0.132 + 0.0534 * column, row) != _VAAL_FIRST
-    ),
-    _VAAL_FIRST,
-)
+# and in heights of it. The two kinds of scrolls lie side by side, so both places are tried for each of them. Nothing is
+# clicked before the game has said what it is, because the next one can be worth much more.
 SPOTS = {
     ALCHEMY: ((0.4042, 0.2556),),
     SCOURING: ((0.4285, 0.3729),),
     WISDOM: ((0.132, 0.193), (0.186, 0.193)),
     PORTAL: ((0.186, 0.193), (0.132, 0.193)),
-    VAAL: _VAAL_SPOTS,
+    VAAL: ((0.4722, 0.4271),),
 }
 # That page has several pages of its own. What lies there is on this one, and its name stands in this part of the
 # window.
@@ -242,6 +228,7 @@ SAME_LINE, NEXT_TO = 0.01, 0.15
 MOST_SECONDS = 600
 
 SHOWN = "星图开着了。"
+MORE = "多拿了 {count} 张，留在背包里。"
 FEWER, FULL = "仓库里少了 {count} 张。", "背包放不下，少拿了 {count} 张。"
 UNKNOWN = "我还不认得“{what}”这样的词缀。洗地图的时候我能避开的有：{names}。"
 WHICH = "要哪一级的地图？说清楚一点，比如“洗一张 T6 然后开”。"
@@ -253,7 +240,8 @@ NOT_POINTED = "鼠标没停在背包里的地图上，不知道你说的是哪�
 NO_MAP_TAB = "没翻到仓库里放地图的那一页。先自己打开它，再说一次。"
 NONE_LEFT = "仓库里没看到 {tier} 地图了。"
 NOT_TAKEN = "没能把地图从仓库拿出来，背包可能满了。"
-NO_ORB = "在仓库的通货页没找到{orb}，可能用完了。放几个到背包里，再说一次也行。"
+USED_UP = "仓库里的{orb}用完了。放几个到背包里，再说一次也行。"
+NO_ORB = "在仓库的通货页，该放{orb}的那格没看到它：可能用完了，也可能那格的位置变了。放几个到背包里，再说一次也行。"
 NO_USE = "{orb}点上去没有反应，我先停下来。"
 DROPPED = "地图挂在鼠标上放不回去，我先停下来。你把它放回背包，再说一次。"
 NO_DEVICE = (
@@ -546,9 +534,8 @@ class Mapper:
         # fills the same cells again, so without this a batch that does not fit in the inventory would take the same
         # maps every time and never reach the ones behind them.
         self.taken_from: dict[int, set[Point]] = {}
-        # Where a thing was found on the currency page last, across requests. It is only ever looked at first; what
-        # the game says about it still decides whether it is clicked.
-        self.found_spots: dict[str, Point] = {}
+        # What the page for currency shows that there is none of.
+        self.used_up: set[str] = set()
         # The last request, and the place on the Atlas that was opened last.
         self.last: Order | None = None
         self.opened = ""
@@ -714,7 +701,9 @@ class Mapper:
     def told(self) -> str:
         """What was done with the maps, and what it has cost."""
         said = f"你没说几级，拿的是 T{self.assumed}。" if self.assumed else ""
-        if self.missing:
+        if self.missing < 0:
+            said += MORE.format(count=-self.missing)
+        elif self.missing:
             said += (FULL if self.full else FEWER).format(count=self.missing)
         if self.done:
             said += f"洗好了 {self.done} 张地图。"
@@ -843,7 +832,12 @@ class Mapper:
                 # Ctrl and a click takes a whole stack out of the currency page, into the stack that is there
                 # already or a free cell.
                 await self.trader.hands.click(at, "ctrl")
-                now = await self.counted(await self.freed(), name)
+                for _ in range(TRIES):
+                    now = await self.counted(await self.freed(), name)
+                    if now[name] > counts[name]:
+                        break
+                    # It can take a moment to arrive.
+                    await asyncio.sleep(control.SETTLE_SECONDS)
                 self.note(
                     f"补{wishes.spoken(name)}：背包里 {counts[name]} 个变成 {now[name]} 个"
                 )
@@ -1062,7 +1056,12 @@ class Mapper:
                 )
             chosen = ordered[: count - len(new)]
             await hands.click_each(chosen, "ctrl")
-            page = await self.bag()
+            # They can take a moment to arrive. Whoever does not wait for them clicks again, and gets too many.
+            coming = len(new) + len(chosen)
+            page = await self.turned(
+                lambda now, coming=coming: len(_new(now, before)) >= coming
+                or not now.bag_free
+            )
             now = _new(page, before)
             # The clicks are in order, so the ones that came are the first of those that were clicked.
             taken_from.update(chosen[: len(now) - len(new)])
@@ -1212,25 +1211,24 @@ class Mapper:
                     return places[orb]
                 # That was the last one.
                 del places[orb]
+        self.used_up.discard(orb)
         while True:
             if self.tabs:
                 if at := await self.on_page(orb):
                     self.note(
                         f"{orb} 在仓库的「{self.tabs[-1].text}」：{at[0]:.3f}, {at[1]:.3f}"
                     )
-                    self.stored[orb] = self.found_spots[orb] = at
+                    self.stored[orb] = at
                     return at
             if len(self.tabs) == MOST_TABS or not await self.desk.turn_to(
                 CURRENCY, self.tabs
             ):
-                raise Trouble(NO_ORB.format(orb=wishes.spoken(orb)))
+                why = USED_UP if orb in self.used_up else NO_ORB
+                raise Trouble(why.format(orb=wishes.spoken(orb)))
 
     async def on_page(self, orb: str) -> Point | None:
         """Where an orb lies on the page of the stash that is open."""
         spots = [self.spot(at) for at in SPOTS[orb]]
-        if found := self.found_spots.get(orb):
-            # Where it lay last time comes first, so a long row of places is only walked once.
-            spots = [found, *(at for at in spots if math.dist(at, found) > 0.001)]
         for general in (False, True):
             if general:
                 image = await self.trader.hands.look()
@@ -1240,12 +1238,7 @@ class Mapper:
             deadline = clock() + LOADS
             while True:
                 for at in spots:
-                    if len(spots) > 4:
-                        # Many places: one look each first, and only what that says is the thing is read again
-                        # before it is clicked.
-                        if await self.looks(orb, at) and await self.lies(orb, at):
-                            return at
-                    elif await self.lies(orb, at):
+                    if await self.lies(orb, at):
                         return at
                 if clock() > deadline:
                     break
@@ -1256,19 +1249,14 @@ class Mapper:
         wide = self.trader.hands.frame[2] / self.trader.hands.frame[3]
         return at[0] * self.scale / wide, 1 - (1 - at[1]) * self.scale
 
-    async def looks(self, orb: str, at: Point) -> bool:
-        """Whether one look at a place says there is such an orb there. The game can miss a jump of the pointer, so
-        this alone is never clicked on."""
-        self.trader.hands.move(at)
-        await asyncio.sleep(control.SETTLE_SECONDS)
-        image = await self.trader.hands.look()
-        said = await asyncio.to_thread(stow.tip, image, at, self.stower.where)
-        return said is not None and said.count > 0 and same(said.name, orb)
-
     async def lies(self, orb: str, at: Point) -> bool:
         """Whether the game says that there is such an orb at a place."""
         said = await self.stower.described(at)
-        return said is not None and said.count > 0 and same(said.name, orb)
+        if said is None or not same(said.name, orb):
+            return False
+        if not said.count:
+            self.used_up.add(orb)
+        return said.count > 0
 
     # ---- Opening them
 

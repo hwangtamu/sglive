@@ -104,6 +104,9 @@ KEPT = 0.9
 STANDS, STUCK_AFTER = 3.0, 0.9
 SLIDES, SLID_AFTER = 14.0, 2.5
 SMALL, LARGE = 0.08, 0.5
+# So close to the name of a thing on the ground the button does not go down, in heights of the window. The names move a
+# little until then.
+NAME_EDGE = 0.015
 MOST_STUCK, SAME_PLACE, LATELY = 7, 0.6, 40.0
 # When there is nowhere else to go, the narrowest gaps are tried. So many of them may turn out to be a wall. Then the
 # lines around the character are forgotten, but for those that are still there, so many times. And at last all of them.
@@ -306,6 +309,8 @@ class Walk:
         # In which direction the character walks, as a step of the length 1, and in which it mostly has. (0, 0) while it
         # stands.
         self.going = self.heading = 0.0, 0.0
+        # Where names of things on the ground stood when the button was about to go down.
+        self.names_there: list[tuple[float, float, float, float]] = []
         # How fast it is, and how far it should have come since the last look, in pixels of the small map. That is
         # counted up to a moment.
         self.speed, self.steps, self.counted = SPEED, (0.0, 0.0), 0.0
@@ -861,6 +866,7 @@ class Walk:
             control.lead_to(*self.spot)
         else:
             # The click must not hit anything that has a name, or that leads away from here.
+            await self.see_names()
             at = p.beside(math.atan2(down, across), self.free)
             self.spot, self.clicked = p.on_screen(at), self.place(at)
             p.in_front()
@@ -869,6 +875,28 @@ class Walk:
             self.moments.clear()
         self.count()
         self.pointed, self.going = at, way
+
+    async def see_names(self) -> None:
+        """Looks for the names of things on the ground just now. They can have dropped after the window was read, and
+        what the player does not want would lie in the inventory for good."""
+        self.names_there = []
+        find = getattr(getattr(self.p.companion, "looter", None), "names_in", None)
+        if find is None:
+            return
+        try:
+            shown = await asyncio.to_thread(self.p.desktop.view, self.p.process)
+            self.names_there = await asyncio.to_thread(find, shown.image)
+        except Exception as error:
+            self.p.note(f"没看清地上的名字：{error!r}")
+
+    def on_name(self, at: Point) -> bool:
+        """Whether a click there would pick something up."""
+        beside = NAME_EDGE * self.p.view.size[1] / self.p.view.size[0]
+        return any(
+            left - beside < at[0] < right + beside
+            and top - NAME_EDGE < at[1] < bottom + NAME_EDGE
+            for left, top, right, bottom in self.names_there
+        )
 
     def pointer(self, way: Place, far: float) -> Point:
         """Where the pointer has to be in the window so that the character walks in a direction."""
@@ -892,7 +920,7 @@ class Walk:
         those = [*self.shunned, *(sign.at for sign in signs)]
         clear = all(math.dist(one, place) > TOUCHED * UNIT for one in those)
         alone = all(math.dist(one, place) > SOMEBODY * UNIT for one in self.answered)
-        return ground and clear and alone
+        return ground and clear and alone and not self.on_name(at)
 
     def halt(self) -> None:
         """Lets go of the button, and of the key for the names."""

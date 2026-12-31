@@ -525,7 +525,7 @@ def test_there_is_no_orb_left(home) -> None:
     player.game.bag = {0: Chart(6), 20: Item(PORTAL, 9), 21: Item(VAAL, 7)}
     player.game.used = []
     said = player.says("洗地图然后开")
-    assert said == maps.NO_ORB.format(orb="点金石")
+    assert said == maps.USED_UP.format(orb="点金石")
     assert player.game.bag[0] == Chart(6) and not player.game.used
 
 
@@ -983,6 +983,12 @@ def test_the_map_device_is_far_away(home) -> None:
     player = home(Chart(6))
     game = player.game
     game.place = -900.0, 0.0
+
+    async def nothing(**_) -> str:
+        return ""
+
+    # Otherwise the character goes to the stash first, and that is close enough.
+    player.mapper.supplies = player.mapper.stower.clean = nothing
     assert player.says("开图") == maps.NO_DEVICE
     walked = []
 
@@ -1199,3 +1205,127 @@ def test_a_wish_in_a_town(
         assert not evening.asked and not game.held
 
     asyncio.run(play())
+
+
+def test_what_comes_out_late_is_not_taken_twice(home, monkeypatch) -> None:
+    """The first look after the click does not show the map yet."""
+    player = home()
+    player.game.vault = {(6, 0): [Chart(6), Chart(6), Chart(6)]}
+    looks, new = [], maps._new
+
+    def late(page, before):
+        looks.append(page)
+        return [] if len(looks) == 1 else new(page, before)
+
+    monkeypatch.setattr(maps, "_new", late)
+    assert player.says("从仓库拿一张 T6") == "拿出来了 1 张地图。"
+    assert len(player.game.bag) == 1
+
+
+def test_too_many_maps_are_not_called_too_few() -> None:
+    mapper = Mapper.__new__(Mapper)
+    mapper.assumed, mapper.missing, mapper.full = 0, -1, False
+    mapper.done = mapper.fine = 0
+    mapper.removed = mapper.spent = mapper.left = {}
+    assert mapper.told() == maps.MORE.format(count=1)
+
+
+def test_a_wrong_place_is_not_called_used_up(home, monkeypatch) -> None:
+    """There are enough of them, but not where they are looked for."""
+    player = home(Chart(6))
+    player.game.bag[20] = Item(PORTAL, 9)
+    monkeypatch.setitem(maps.SPOTS, VAAL, ((0.2922, 0.2556),))
+    assert "开好了：Strand（T6）。" in player.says("alch and go")
+    assert any(maps.NO_ORB.format(orb="瓦尔宝珠") in line for line in player.log)
+
+
+BOOTS = Item("Iron Greaves", lines=("ARMOUR: 12",))
+GEM = Item("Frostbolt", lines=("LEVEL: 1",))
+
+
+@pytest.fixture
+def junk(home, monkeypatch, tmp_path) -> Callable[[], Player]:
+    monkeypatch.setattr(stow, "JUNK_FILE", tmp_path / "junk.json")
+
+    def begin() -> Player:
+        player = home()
+        player.game.bag |= {
+            3: BOOTS,
+            4: GEM,
+            20: Item(PORTAL, 9),
+            21: Item(VAAL, 7),
+        }
+        return player
+
+    return begin
+
+
+def tidied(player: Player, words: str = "清理背包") -> str:
+    stower = player.mapper.stower
+    return asyncio.run(stower.answer(words, GAME[0], lambda: None))
+
+
+def test_what_was_picked_up_by_mistake_goes_to_its_page(junk) -> None:
+    player = junk()
+    said = tidied(player)
+    game = player.game
+    assert "2 格杂物存进了「Dump」" in said, player.log
+    assert [one.name for one in game.pages["Dump"]] == [BOOTS.name, GEM.name]
+    assert {one.name for one in game.bag.values()} == {PORTAL, VAAL}
+    # What comes next must not end up there: the page is open again that was open before.
+    asyncio.run(player.mapper.trader.hands.look())
+    assert game.page == "Map", game.done
+
+
+def test_the_page_that_was_open_is_opened_again(junk) -> None:
+    player = junk()
+    game = player.game
+    game.page, game.stash_open, game.bag_open = "Currency", True, True
+    assert "2 格杂物存进了「Dump」" in tidied(player), player.log
+    asyncio.run(player.mapper.trader.hands.look())
+    assert game.page == "Currency", game.done
+
+
+def test_a_map_that_cannot_be_read_stays_before_it_is_opened(junk, monkeypatch) -> None:
+    async def nothing(self, *_) -> None:
+        return None
+
+    player = junk()
+    monkeypatch.setattr(stow.Stower, "gear", nothing)
+    monkeypatch.setattr(stow.Stower, "described", nothing)
+    player.mapper.trader.attach(GAME[0])
+    asyncio.run(player.mapper.stower.clean(maps=False))
+    assert len(player.game.bag) == 4 and not player.game.pages["Dump"]
+
+
+def test_the_player_says_which_page(junk) -> None:
+    player = junk()
+    game = player.game
+    game.pages["14"] = []
+    assert "「14」" in tidied(player, "杂物放进 14 页")
+    assert "2 格杂物存进了「14」" in tidied(player), player.log
+    assert len(game.pages["14"]) == 2 and not game.pages["Dump"]
+
+
+def test_without_such_a_page_it_stays(junk) -> None:
+    player = junk()
+    tidied(player, "把误捡的东西都存到仓库的「没有的」那一页")
+    said = tidied(player)
+    assert "没看到叫「没有的」的仓库页" in said
+    assert BOOTS in player.game.bag.values() and GEM in player.game.bag.values()
+
+
+@pytest.mark.parametrize(
+    "words, page",
+    [
+        ("杂物放进14页", "14"),
+        ("把杂物存到仓库的「dump 2」这一页", "dump 2"),
+        ("垃圾以后都放到 Z 页", "Z"),
+        ("junk goes to the Dump tab", "Dump"),
+        ("清理背包", None),
+        ("把地图放回仓库", None),
+    ],
+)
+def test_words_about_the_page_for_junk(words: str, page: str | None) -> None:
+    wish = stow.hear(words)
+    assert (wish.items[0] if wish.what == "junk" else None) == page

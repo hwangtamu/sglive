@@ -62,6 +62,15 @@ HIGH = HEIGHT - BAR
 # The names of the pages that the tab for currency has.
 SHEETS = {"GENERAL": (0.148, 0.142), "ATLAS": (0.307, 0.142), "LEAGUE": (0.466, 0.142)}
 # What else lies there, right beside what is needed. It is worth much more.
+# Where things lie on the page for currency, measured in a picture of the game. These are not taken from the program, so
+# that a wrong place there is noticed.
+LIES = {
+    ALCHEMY: (0.4042, 0.2556),
+    SCOURING: (0.4285, 0.3729),
+    WISDOM: (0.186, 0.193),
+    PORTAL: (0.132, 0.193),
+    VAAL: (0.4791, 0.4264),
+}
 OTHERS = {"Mirror of Mirrors": (0.4576, 0.2556), "Divine Orb": (0.3508, 0.2556)}
 # Where the parts of the small window of a place are, from the left top corner of the game's picture in heights of it.
 NAME, SLOT, BUTTON = (0.583, 0.2), (0.583, 0.309), (0.583, 0.463)
@@ -198,8 +207,7 @@ class Chartroom(Hideout):
 
     def spots(self) -> dict[str, tuple[float, float]]:
         """The places of the orbs in the stash."""
-        places = {orb: spots[-1] for orb, spots in maps.SPOTS.items()} | OTHERS
-        return {orb: _pixel(at) for orb, at in places.items()}
+        return {orb: _pixel(at) for orb, at in (LIES | OTHERS).items()}
 
     def leaves(self) -> list[tuple[float, float]]:
         """The tabs of the pages that each tier has."""
@@ -359,6 +367,9 @@ class Chartroom(Hideout):
         thing = self.bag.get(cell)
         if ctrl:
             if not isinstance(thing, Chart):
+                # Pages for one kind of things refuse anything else.
+                if thing and self.stash_open and self.page not in ("Map", self.currency):
+                    self.pages[self.page].append(self.bag.pop(cell))
                 return
             if self.stash_open:
                 self.vault.setdefault((thing.tier, 0), []).append(self.bag.pop(cell))

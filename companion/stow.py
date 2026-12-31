@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import NamedTuple
 
 from companion import cards, control, exchange, landmarks, ocr, scene, wishes
-from companion.desk import Desk
+from companion.desk import CURRENCY_TABS, LOADS, MOST_TABS, SAME_CELL, Desk, tabs_of
 from companion.exchange import Box, Point, alike, number, scan
 from companion.icons import Icons, Kind, Known, grouped
 from companion.ocr import Word, same
@@ -102,7 +105,24 @@ TIDIES = re.compile(
 TIDY_SECONDS = 120
 TIDIED = "清理背包：{what}。"
 TIDY_NOTHING = "清理背包：没有要放回去的，传送卷轴、知识卷轴和瓦尔宝珠留着。"
-TIDY_KEPT = "留着 {cells} 格没认出或不是暗金的装备"
+READ_FAILED = "认不了字，没清理背包"
+# What was picked up by mistake, as gear that is not unique and gems, goes to a page of its own. The player says which
+# one. Until then it is one with such a name.
+JUNK_SAID = re.compile(
+    r"(?:杂物|垃圾|误捡的(?:东西|装备|物品)?)(?:以后)?(?:都|全)?(?:放|存|丢|扔|收)(?:进|到|在|去)*\s*(?:仓库)?(?:里)?的?\s*"
+    r"[「“\"']?(?P<page>[^「」“”\"'，。]+?)[」”\"']?\s*(?:这|那)?一?(?:页|标签|tab)\s*(?:里|去|吧)*[。.!！]?$|"
+    r"junk (?:goes |go )?(?:in|into|to) (?:the )?[\"']?(?P<tab>[^\"']+?)[\"']? (?:tab|page)[.!]?$",
+    re.IGNORECASE,
+)
+JUNK_FILE = Path(__file__).resolve().parents[1] / "results/companion/junk.json"
+JUNK_TABS = r"dump|junk|trash|杂物|垃圾"
+JUNK_SET = "记住了：误捡的装备和技能石以后存进「{page}」那一页。说“清理背包”现在就清一次。"
+JUNK_DONE = "{cells} 格杂物存进了「{page}」"
+JUNK_LEFT = "还有 {cells} 格杂物没存进去，「{page}」可能满了，或者不收它们"
+JUNK_NOWHERE = (
+    "还有 {cells} 格杂物留在背包里：{why}，说“杂物放进某某页”告诉我放哪一页"
+)
+JUNK_UNNAMED, JUNK_UNSEEN = "不知道放哪一页", "没看到叫「{page}」的仓库页"
 TIDY_FAILED = "清理背包没做成（{why}），先继续。"
 UNIDENTIFIED = "Unidentified"
 
@@ -125,6 +145,8 @@ def hear(text: str, brought: str = "") -> Wish | None:
 
     `brought` is what the last orders have brought.
     """
+    if junk := JUNK_SAID.search(text.strip()):
+        return Wish(what="junk", items=(junk["page"] or junk["tab"],), text=text)
     if TIDIES.search(text):
         return Wish(what="clean", text=text)
     collects, plain = wishes.collected(re.sub(POLITE, " ", _english(text)))
@@ -238,6 +260,8 @@ class Stower:
         wish = hear(words, self.trader.got)
         if wish is None:
             return None
+        if wish.what == "junk":
+            return self.choose_junk(wish.items[0].strip())
         if not await asyncio.to_thread(ocr.ready):
             self.note(ocr.MISSING)
             return UNREADABLE
@@ -317,9 +341,12 @@ class Stower:
         """Puts the loot in the inventory away, identifying unique items first. Gives a report.
 
         The scrolls and the Vaal Orbs stay, and so do the maps if one is about to be opened (`maps` false). What is
-        not a unique item and does not stack stays too: it can be gear the player means to wear. Nothing here may keep
-        a map from being opened, so a failure is only reported.
+        not a unique item and does not stack was picked up by mistake, and goes to a page of its own. Nothing here may
+        keep a map from being opened, so a failure is only reported.
         """
+        if not await asyncio.to_thread(ocr.ready):
+            self.note(f"{READ_FAILED}：{ocr.MISSING}")
+            return ""
         try:
             async with asyncio.timeout(TIDY_SECONDS):
                 return await self._clean(maps)
@@ -352,7 +379,7 @@ class Stower:
             ),
             None,
         )
-        identified, kept = 0, 0
+        identified, junk = 0, list[Point]()
         for kind, name in zip(kinds, names, strict=True):
             what = _tidy(name, maps)
             if what == "stow":
@@ -362,29 +389,84 @@ class Stower:
             else:  # Gear, or something nobody could name: look at what the game says about it.
                 for cell in kind.cells:
                     gear = await self.gear(cell)
+                    if gear is None and name is None and not maps:
+                        # Nothing at all could be read, so it can be the map that is to be opened.
+                        self.note("有一格什么都没读出来，开图前先留着")
+                        continue
                     if gear is None or gear[0] != cards.UNIQUE:
-                        kept += 1
+                        told = f"{gear[2]}（{gear[0]}）" if gear else "没读出名字的东西"
+                        self.note(f"背包里的杂物：{told}")
+                        junk.append(cell)
                         continue
                     if gear[1] and wisdom is not None:
                         if await self.identify(wisdom, cell):
                             identified += 1
                             gear = await self.gear(cell) or gear
                     lots.setdefault(gear[2] or "暗金装备", []).append(cell)
-        if not lots:
+        if not lots and not junk:
             return TIDY_NOTHING
-        self.show(f"清理背包，放回仓库：{'、'.join(map(_spoken, lots))}")
-        full = await self.move(lots)
+        full = set[Point]()
+        if lots:
+            self.show(f"清理背包，放回仓库：{'、'.join(map(_spoken, lots))}")
+            full = await self.move(lots)
         done = [
             f"{len(cells) - sum(at in full for at in cells)} 格{_spoken(name)}"
             for name, cells in lots.items()
             if len(cells) > sum(at in full for at in cells)
         ]
         parts = ([f"鉴定了 {identified} 件暗金"] if identified else []) + done
-        if kept:
-            parts.append(TIDY_KEPT.format(cells=kept))
         if full:
             parts.append(f"还有 {len(full)} 格没放进去")
+        if junk:
+            parts += await self.store_junk(junk)
         return TIDIED.format(what="、".join(parts))
+
+    def choose_junk(self, page: str) -> str:
+        """Remembers the page for what was picked up by mistake."""
+        JUNK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        JUNK_FILE.write_text(
+            json.dumps({"page": page}, ensure_ascii=False), encoding="utf-8"
+        )
+        self.note(f"杂物存进「{page}」")
+        return JUNK_SET.format(page=page)
+
+    def junk_page(self) -> str:
+        """The page that the player has said. Empty if there is none."""
+        try:
+            return str(json.loads(JUNK_FILE.read_text(encoding="utf-8"))["page"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
+
+    async def store_junk(self, cells: Sequence[Point]) -> list[str]:
+        """Moves what was picked up by mistake to its page. Several pages can have that name, so if one of them is full,
+        the next one is tried. Gives what to say."""
+        page, desk = self.junk_page(), Desk(self.trader)
+        name = rf"^\W*{re.escape(page)}\W*$" if page else JUNK_TABS
+        self.show("把误捡的东西存进仓库……")
+        tabs = await asyncio.to_thread(tabs_of, await self.trader.hands.look())
+        before = next((tab for tab in tabs if tab.chosen), None)
+        left, seen = list(cells), []
+        while left and len(seen) < MOST_TABS:
+            if not await desk.turn_to(re.compile(name, re.IGNORECASE), seen):
+                break
+            await asyncio.sleep(LOADS)
+            full = await self.click(left)
+            left = [at for at in left if at in full]
+        if not seen:
+            why = JUNK_UNSEEN.format(page=page) if page else JUNK_UNNAMED
+            return [JUNK_NOWHERE.format(cells=len(cells), why=why)]
+        # The next things must not end up there, so the page that was open before is opened again.
+        back = CURRENCY_TABS
+        if before and not any(math.dist(before.at, one.at) < SAME_CELL for one in seen):
+            back = rf"^{re.escape(before.text)}$"
+        if await desk.turn_to(re.compile(back, re.IGNORECASE), []):
+            await asyncio.sleep(LOADS)
+        said, page = [], page or seen[0].text
+        if done := len(cells) - len(left):
+            said.append(JUNK_DONE.format(cells=done, page=page))
+        if left:
+            said.append(JUNK_LEFT.format(cells=len(left), page=page))
+        return said
 
     async def gear(self, cell: Point) -> tuple[str, bool, str] | None:
         """What the game says about the thing in a cell that does not stack: how rare it is, whether nobody knows

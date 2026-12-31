@@ -166,7 +166,7 @@ def test_the_orbs_run_out(home) -> None:
     player.game.purse[ALCHEMY] = 2
     said = player.says("批量洗 T6 地图")
     assert said.startswith("洗好了 2 张地图。用了 2 个点金石。")
-    assert said.endswith(maps.NO_ORB.format(orb="点金石"))
+    assert said.endswith(maps.USED_UP.format(orb="点金石"))
     assert lying(player) == sorted([WHITE, READY, READY]) and not player.game.bag
 
 
