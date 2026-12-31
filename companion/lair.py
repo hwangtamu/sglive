@@ -27,6 +27,8 @@ NEAR, REACH, WAY, TRIES = 0.25, 0.5, 45.0, 2
 # The fight that counts comes after she has invoked something, so for so many seconds the monsters that died before that
 # are not taken for the boss.
 AROUND_HER, THERE, CALLS, AWAITED = 0.45, 0.15, 5, 90.0
+# So long nothing is invoked while the character has no link to a mercenary. After that the boss is fought as it is.
+WAITS_FOR_HELP = 30.0
 # What is written can be too low in the window from there. After one that was not to be had it goes so close.
 CLOSER = 0.32
 # How long it takes at most until the character is behind the door after a click on it.
@@ -72,6 +74,8 @@ class Lair(Walk):
         # Where she was when she could not be clicked, and from where around that she was looked for since.
         self.witch_was: Place | None = None
         self.witch_looked: list[Place] = []
+        # Since when nobody has helped the character there.
+        self.alone_since: float | None = None
         self.asked_at = self.time()
         self.invoked: list[str] | None = None
         # How many cards the player has, out of how many, when that was read, and when something of value was seen last.
@@ -249,6 +253,9 @@ class Lair(Walk):
         if self.witch and self.invoked is None:
             reach = CLOSER if self.witch_tries else REACH
             if math.dist(self.witch, here) < reach * UNIT:
+                if not self.may_call():
+                    self.halt()
+                    return True
                 await self.call_witch()
                 return True
         for sign in self.all_pots():
@@ -356,6 +363,23 @@ class Lair(Walk):
                 self.planned = 0.0
                 return True
         return await super().hush()
+
+    def helped(self) -> bool:
+        """Whether there is somebody who fights for the character."""
+        return True
+
+    def may_call(self) -> bool:
+        """Whether the boss may come. It is stronger then, and nobody should be alone with it."""
+        if self.helped():
+            self.alone_since = None
+            return True
+        now = self.time()
+        if self.alone_since is None:
+            self.alone_since = now
+            self.p.note("还没链接上佣兵，先不召唤命运")
+        elif now - self.alone_since > WAITS_FOR_HELP:
+            self.give_up_witch("一直没链接上佣兵，不召唤命运")
+        return False
 
     async def call_witch(self) -> None:
         self.p.companion.show("召唤命运……")

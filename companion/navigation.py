@@ -82,6 +82,8 @@ MOST_TYPED = 3
 # How long names take to appear, and how long after a step a window can still open. A window takes a while to go away.
 # If it is there after so many more looks, the key is pressed once more. So often it is pressed and looked in all.
 LABEL_DELAY, STEP_DELAY = 0.25, 0.55
+# What the button says that brings a dead character back in a town, and how long that has to begin.
+IN_TOWN, RISES = "resurrectintown", 8.0
 # So many of the names that were read are written into the log when a portal was not among them.
 MOST_TOLD = 25
 CLOSING, CLOSES = 2, 8
@@ -402,6 +404,8 @@ class Navigator:
         # meant for the game.
         await p.to_front()
         p.view = await p.look()
+        if await self.rise() and self.at_home:
+            return True
         await self.clear()
         if not await self.by_command() and not await self.by_name():
             # What costs nothing does not work here.
@@ -411,6 +415,33 @@ class Navigator:
         if not self.at_home and not await self.by_command():
             raise Stopped("到城镇了，但是游戏不让从这里回藏身处。")
         return True
+
+    def grave(self) -> Point | None:
+        """Where the button is that brings a dead character back in a town. The other one leaves it where it died."""
+        width, height = self.p.view.size
+        for word in self.p.view.words:
+            x, y = word.centre[0] / width, word.centre[1] / height
+            # The chat is not in the middle.
+            if 0.35 < x < 0.65 and letters(word.text) == IN_TOWN:
+                return x, y
+        return None
+
+    async def rise(self) -> bool:
+        """Brings a dead character back. False if it is not dead."""
+        p = self.p
+        if self.grave() is None:
+            return False
+        for _ in range(MOST_TYPED):
+            if at := self.grave():
+                p.note("角色死了，点 RESURRECT IN TOWN")
+                self.refused = scene.refusals(p.view.words)
+                await p.to_front()
+                await p.press_button(Action("click", "", "click RESURRECT IN TOWN"), at)
+            if await self.arrive(
+                lambda: self.at_home or bool(TOWN.match(self.area)), RISES
+            ):
+                return True
+        raise Stopped("角色死了，点了复活，但是没能回到城镇。")
 
     async def by_command(self) -> bool:
         """Types the command for the hideout, which only works in towns. False if the game does not take it.

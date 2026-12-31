@@ -93,6 +93,8 @@ LINKS, LINK_AGAIN, MOST_LINKS, ALONE, ARRIVES = 1.2, 1.0, 8, 8.0, 3.0
 # Once that has worked in this map, a link that breaks is no reason to leave it. The next tries are so much later then,
 # and only when nobody has been there for so long it is over.
 LINK_LATER, GONE = 15.0, 90.0
+# After a try that has failed the character goes to somebody who is farther away than this, for so long at most.
+LINK_NEAR, NEARS = 0.3, 1.5
 
 # On the way to something of value only monsters that are so close are hit. They are in the way, or about to be. Where
 # the character has to stay for a while it hits all that it can reach, and it counts as there from so far away. A shrine
@@ -372,6 +374,8 @@ class Clearing(Duels):
         self.unlinked, self.sign_at = 0, 0.0
         self.linked = False
         self.link_at, self.tries = 0.0, 0
+        # After how many tries the character has gone closer to somebody.
+        self.neared = 0
         # Whether that has worked in this map, how often it was put off, and the last picture of the window.
         self.was_linked, self.put_off = False, 0
         self.image: Image.Image | None = None
@@ -1354,9 +1358,15 @@ class Clearing(Duels):
             return False
         self.alone = None
         self.halt()
+        self.neared = min(self.neared, self.tries)
         # Not everybody can be linked to, so the next try is with somebody else.
         those.sort(key=self.away)
         ally = those[self.tries % len(those)]
+        if self.tries > self.neared and self.away(ally) > LINK_NEAR:
+            # The last try can have failed because they were too far away, or behind something.
+            self.neared = self.tries
+            await self.go_closer(ally)
+            return True
         self.tries += 1
         p.companion.show("链接佣兵……")
         self.shown = ""
@@ -1379,6 +1389,27 @@ class Clearing(Duels):
         far = f"看到 {len(those)} 个友方，这个离我 {self.away(ally):.2f}"
         p.note(f"第 {self.tries} 次按 W 没链接上（{far}）")
         return True
+
+    async def go_closer(self, ally: Bar) -> None:
+        """Goes some way towards somebody."""
+        place, until = self.stands_at(ally), clock() + NEARS
+        self.p.note(f"佣兵离得远（{self.away(ally):.2f}），走近一点再链接")
+        self.head_for(place)
+        while clock() < until and math.dist(self.chart.at, place) > BESIDE * UNIT:
+            self.check_area()
+            if self.stands() or self.low > 1:
+                break
+            # Nothing else is chosen in the meantime.
+            self.planned = clock()
+            await self.steer()
+            await asyncio.sleep(TICK)
+            await self.look()
+            await self.glance()
+        self.halt()
+        self.planned = 0.0
+
+    def helped(self) -> bool:
+        return self.linked
 
     def keep_picture(self) -> None:
         """Keeps what the window shows now, to find out later why nobody could be linked to."""

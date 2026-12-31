@@ -594,7 +594,7 @@ class Walk:
             # The game says it in the middle. In the chat anybody can.
             middle = 0.3 < word.centre[0] / view.size[0] < 0.7
             if middle and DEAD.search(word.text):
-                raise Stopped("角色死了，没法继续走。")
+                raise Dead("角色死了，没法继续走。")
         self.check(view.scene.state)
         for thing in view.scene.things:
             if not thing.in_world:
@@ -1115,6 +1115,10 @@ def _middle(those: list[Place]) -> Place:
     )
 
 
+class Dead(Stopped):
+    """The character has died."""
+
+
 class Wanderer(Navigator):
     """The navigator, who also finds what has never been seen."""
 
@@ -1152,7 +1156,11 @@ class Wanderer(Navigator):
 
             orbs, boss, fates, duels = (one not in spared for one in LEFT_OUT)
             every = ALL_OF_IT.search(plain) is not None
-            return await clearing.clear(self, orbs, boss, fates, every, duels)
+            try:
+                return await clearing.clear(self, orbs, boss, fates, every, duels)
+            except Dead:
+                await self.go_home()
+                return "角色死了，已经在城镇复活，回到藏身处了。这张图没打完。"
         if SHRINES.fullmatch(plain):
             from companion import clearing
 

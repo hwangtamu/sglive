@@ -12,6 +12,7 @@ from companion.chart import Sign  # noqa: E402
 from companion.fates import Card, Reward, best, pick, said, value  # noqa: E402
 from companion.ocr import Word  # noqa: E402
 from PIL import Image  # noqa: E402
+from tests import wilds  # noqa: E402
 from tests.battle import Battle, Monster  # noqa: E402
 from tests.hideout import eyes, plugged_in  # noqa: E402
 from tests.test_companion_clearing import MAP, NoLoot  # noqa: E402
@@ -40,6 +41,7 @@ def field(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Battle:
     lands = {
         MAP: Land("Strand", FIELD, B=("ARENA", "arena")),
         "arena": Land("Strand", ROOM),
+        wilds.HOME: Land("Coastal Hideout", ROOM),
     }
     game = plugged_in(Battle(lands, MAP), monkeypatch, tmp_path)
     for module in (wander, clearing):
@@ -132,6 +134,45 @@ def test_a_witch_who_does_nothing_is_given_up(field: Battle) -> None:
     played = clear(field)
     assert field.invoked is None and field.killed == 1
     assert "没召唤成，首领可能还没打" in played.said
+
+
+def test_nothing_is_invoked_without_a_link(field: Battle, monkeypatch, capsys) -> None:
+    """The boss is stronger then, and the character cannot win alone."""
+    monkeypatch.setattr(lair, "WAITS_FOR_HELP", 5.0, raising=False)
+    monkeypatch.setattr(lair, "AWAITED", 2.0)
+    with_cards(field)
+    field.guards = []
+    enter = field.enter
+
+    def entered(area: str, at: str = "S") -> None:
+        enter(area, at)
+        if area == "arena":
+            field.linked = field.mana = False
+
+    field.enter = entered
+    clear(field)
+    assert field.invoked is None and "没链接上佣兵" in capsys.readouterr().out
+
+
+def test_a_link_that_comes_back_lets_the_fates_be_invoked(field: Battle) -> None:
+    with_cards(field)
+    enter = field.enter
+
+    def entered(area: str, at: str = "S") -> None:
+        enter(area, at)
+        if area == "arena":
+            field.linked = False
+
+    field.enter = entered
+    clear(field)
+    assert field.invoked == ["Omen"] and field.linked and field.killed == 2
+
+
+def test_who_dies_is_brought_home(field: Battle) -> None:
+    field.then[40] = lambda: setattr(field, "dead", True)
+    played = clear(field)
+    assert field.risen == ["RESURRECT IN TOWN"] and field.area == wilds.HOME
+    assert "复活" in played.said and "没打完" in played.said
 
 
 def test_no_fates_if_the_player_wants_none(field: Battle) -> None:

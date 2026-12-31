@@ -608,6 +608,24 @@ def test_a_mercenary_who_is_gone_for_a_moment_does_not_end_the_map(
     assert "用了大约" in clear(field).said
 
 
+def test_the_character_goes_to_a_mercenary_who_is_too_far_away(
+    field: Battle, capsys
+) -> None:
+    """In the real game the same try was repeated from where it had failed, until the character died."""
+
+    def far(to: tuple[float, float]) -> None:
+        # They stop where they are when the character tries it.
+        if field.links == 1:
+            field.mercenary = to[0] + 0.5 * wander.UNIT, to[1]
+
+    def stays() -> None:
+        field.linked, field.follow, field.reaches = False, far, 0.35
+
+    field.then[40] = stays
+    clear(field)
+    assert "走近一点再链接" in capsys.readouterr().out and field.linked
+
+
 def test_nobody_can_be_linked_to_a_pet(field: Battle) -> None:
     field.pet = True
     clear(field)

@@ -67,6 +67,14 @@ class Prisoner(SimpleNamespace):
         self.__dict__.update(more)
 
 
+# What the game shows when the character has died, and how far down.
+GRAVE = {
+    "You have died!": 0.215,
+    "RESURRECT IN TOWN": 0.257,
+    "RESURRECT AT CHECKPOINT": 0.294,
+}
+
+
 class Battle(Wilds):
     def __init__(
         self, lands: Mapping[str, Land], area: str, *monsters: Monster
@@ -108,6 +116,8 @@ class Battle(Wilds):
         self.deaf, self.silence, self.silent_until = 0, 0.0, 0.0
         self.comes: list[Monster] = []
         self.invoked: list[str] | None = None
+        # Whether the character is dead, and what was clicked then. A link reaches so far.
+        self.dead, self.risen, self.reaches = False, [], math.inf
         # Where a mercenary waits to be challenged and what is in the rucksack, whether the window is open and whether
         # a thing can be chosen in it, whether there is gold enough, and how strong they are.
         self.rival: Place | None = None
@@ -334,6 +344,9 @@ class Battle(Wilds):
 
     def draw_more(self, image: Image.Image, words, write) -> None:
         super().draw_more(image, words, write)
+        if self.dead:
+            for name, down in GRAVE.items():
+                write(WIDTH / 2, down * HEIGHT, name)
         if self.offer:
             first = "TAKE ITEM" if self.offer == "open" else "CANCEL"
             for what, x, y in (
@@ -356,6 +369,14 @@ class Battle(Wilds):
             write(x * WIDTH, y * HEIGHT, name)
 
     def click(self, ctrl: bool) -> None:
+        if self.dead:
+            x, y = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
+            for name, down in GRAVE.items():
+                if abs(x - 0.5) < 0.05 and abs(y - down) < 0.015:
+                    self.risen.append(name)
+                    self.dead = False
+                    self.home()
+            return
         if self.window:
             self.click_window()
             return
@@ -430,8 +451,13 @@ class Battle(Wilds):
             x, y = self.head(self.mercenary) if self.mercenary else (9.0, 9.0)
             pointer = self.pointer[0] / WIDTH, self.pointer[1] / HEIGHT
             aside = abs(pointer[0] - x) * WIDE, pointer[1] - y
+            near = self.mercenary and self.off(self.mercenary) < self.reaches * UNIT
             self.linked = (
-                self.linked or self.mana and aside[0] < 0.05 and 0 < aside[1] < 0.2
+                self.linked
+                or near
+                and self.mana
+                and aside[0] < 0.05
+                and 0 < aside[1] < 0.2
             )
         elif key == "space":
             self.window = self.offer = ""
