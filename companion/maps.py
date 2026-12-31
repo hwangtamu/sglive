@@ -179,15 +179,16 @@ PORTAL, VAAL = "Portal Scroll", "Vaal Orb"
 SUPPLY_LEAST = {PORTAL: 5, VAAL: 3}
 # Where they lie on the page of the stash that the game has for currency, from the top left corner of the game's picture
 # and in heights of it. The two kinds of scrolls lie side by side, so both places are tried for each of them. Where the
-# Vaal Orb lies has not been measured, so the places of that page are tried in turn, in the rows the others lie in.
+# Vaal Orb lies in the bottom row of the right-hand block (measured 2026-12-30: 281 of them at that place, which
+# the rows tried before did not reach, so resupply never found it); the other places of that page are tried after it.
 # Nothing is clicked before the game has said what it is, because the next one can be worth much more, so a place that
 # holds something else is only ever looked at. The place a thing was found at is remembered for the next time.
-_VAAL_FIRST = (0.2922, 0.2556)
+_VAAL_FIRST = (0.4722, 0.4271)
 _VAAL_SPOTS = (
     _VAAL_FIRST,
     *(
         (0.132 + 0.0534 * column, row)
-        for row in (0.2556, 0.314, 0.3729)
+        for row in (0.4271, 0.2556, 0.314, 0.3729)
         for column in range(7)
         if (0.132 + 0.0534 * column, row) != _VAAL_FIRST
     ),
