@@ -509,9 +509,13 @@ def test_what_stays() -> None:
 
 def test_the_guide_has_only_words_that_are_understood() -> None:
     guide = Path(__file__).parents[1] / "docs/COMPANION.md"
-    _, _, text = guide.read_text(encoding="utf-8").partition("- **批量换通货：**")
-    said = re.findall("“(.+?)”", text.partition("\n- **")[0])
-    assert len(said) > 15
+    guide = guide.read_text(encoding="utf-8")
+    said = []
+    for title in ("卖精华", "批量换别的通货"):
+        _, _, text = guide.partition(f"- **{title}：**")
+        some = re.findall("“(.+?)”", text.partition("\n- **")[0])
+        assert len(some) > 5, title
+        said += some
     for words in said:
         wish = wishes.change(words)
         known = wishes.answer(words) is not None or wishes.again(words)
