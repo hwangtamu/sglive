@@ -31,6 +31,7 @@ from companion.answer import Exchange, uses_pixels
 from companion.control import Action
 from companion.guide import PLAY_MAPS, PLAY_PROMPT
 from companion.journal import readable
+from companion.local import Asleep
 from companion.ocr import Word, letters
 from companion.panels import Point
 from companion.pictures import WHOLE_SIDE, panel_unchanged, prepare
@@ -570,7 +571,7 @@ class Player:
                 return seen, text, "".join([piece async for piece in pieces])
             except Exception as error:
                 # The way to a server far away breaks at times. Half of a task is worse than a second more.
-                if again:
+                if again or isinstance(error, Asleep):
                     raise
                 self.note(f"模型没有答上来，再问一次：{error!r}")
                 await asyncio.sleep(ONCE_MORE)

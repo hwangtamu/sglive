@@ -194,6 +194,16 @@ class Settings(BaseModel):
     companion_max_steps: int = option(
         8, "companion", "most screenshot-and-action rounds for one request", ge=1
     )
+    companion_model_start: str = option(
+        "",
+        "companion",
+        "script that starts the model on this computer, run when the companion needs it outside of a map",
+    )
+    companion_model_stop: str = option(
+        "",
+        "companion",
+        "script that stops that model, run when you enter a map",
+    )
 
     dump_dir: str | None = option(
         None, "debug", "folder for screenshots and the action log"

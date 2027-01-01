@@ -8,7 +8,7 @@ import json
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import NamedTuple
 
 import anthropic
@@ -71,6 +71,12 @@ class Adviser:
         self.key = os.environ.get(
             "EXECUTOR_API_KEY" if shared else "VISION_API_KEY", ""
         ).strip()
+        # What makes sure that the model is there, if it is not always.
+        self.wake: Callable[[], Awaitable[None]] | None = None
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.key}"} if self.key else {}
 
     def ask(
         self,
@@ -87,7 +93,13 @@ class Adviser:
         ]
         encoded = [base64.b64encode(image).decode() for image in images]
         reply = self._claude if self.model.startswith("claude-") else self._chat
-        return reply(question, encoded, history, system)
+        pieces = reply(question, encoded, history, system)
+        return self._awake(pieces) if self.wake else pieces
+
+    async def _awake(self, pieces: AsyncIterator[str]) -> AsyncIterator[str]:
+        await self.wake()
+        async for piece in pieces:
+            yield piece
 
     async def _chat(
         self, question: str, images: list[str], history: list[dict], system: str
@@ -120,7 +132,6 @@ class Adviser:
         else:
             body["chat_template_kwargs"] = {"enable_thinking": False}
             body["stop"] = ["</think>"]
-        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         for attempt in range(CHAT_ATTEMPTS):
             watchdog = attempt < CHAT_ATTEMPTS - 1
             emitted = False
@@ -129,7 +140,7 @@ class Adviser:
                     "POST",
                     f"{self.base_url}/chat/completions",
                     json=body,
-                    headers=headers,
+                    headers=self.headers,
                 ) as reply:
                     reply.raise_for_status()
                     lines = reply.aiter_lines()
