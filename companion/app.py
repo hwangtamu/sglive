@@ -46,6 +46,7 @@ from companion.captions import Captions
 from companion.icons import Icons
 from companion.journal import Journal, Question, wild
 from companion.keys import KEYS
+from companion.local import Asleep, Local
 from companion.log import find_log, log_of
 from companion.looks import Looks
 from companion.pictures import Shot, panel_unchanged, prepare, size_of
@@ -139,6 +140,18 @@ class Companion:
         self.desktop = desktop
         self.speaker, self.show, self.captions = speaker, speaker.show, captions
         self.adviser = Adviser(http, settings)
+        self.local = Local(
+            http,
+            self.adviser.base_url,
+            self.adviser.model,
+            self.adviser.headers,
+            settings.companion_model_start,
+            settings.companion_model_stop,
+            speaker.show,
+            note,
+        )
+        if settings.companion_model_start:
+            self.adviser.wake = self.wake_model
         self.trader = trade.Trader(
             desktop, self.consult, speaker.show, note, self.walk_to
         )
@@ -232,7 +245,11 @@ class Companion:
             question.status = "failed"
             stage = "模型" if question.question else "语音识别"
             note(f"{stage}出错：{error!r}")
-            self.speaker.say(f"{stage}出错了，这次没能回答。")
+            self.speaker.say(
+                str(error)
+                if isinstance(error, Asleep)
+                else f"{stage}出错了，这次没能回答。"
+            )
         finally:
             self.journal.add_question(question)
             note(
@@ -319,7 +336,11 @@ class Companion:
         except Exception as error:
             question.status = "failed"
             note(f"模型出错：{error!r}")
-            self.speaker.say("模型出错了，这次没能回答。")
+            self.speaker.say(
+                str(error)
+                if isinstance(error, Asleep)
+                else "模型出错了，这次没能回答。"
+            )
         finally:
             self.journal.add_question(question)
             note(
@@ -463,6 +484,18 @@ class Companion:
         if self.limit is not None:
             self.limit.reschedule(None)
         self.speaker.say(said)
+
+    async def wake_model(self) -> None:
+        """Waits for the model on this computer. That does not count as time for the answer."""
+        limit, began = self.limit, asyncio.get_running_loop().time()
+        until = limit.when() if limit is not None else None
+        if until is not None:
+            limit.reschedule(None)
+        try:
+            await self.local.wake()
+        finally:
+            if until is not None:
+                limit.reschedule(until + asyncio.get_running_loop().time() - began)
 
     async def consult(self, question: str, system: str) -> str:
         """What the model says to a question without a picture."""
@@ -847,6 +880,7 @@ class Companion:
     async def follow_log(self) -> None:
         while True:
             self.read_log()
+            self.local.mind(wild(self.journal.state.area_id))
             if self.log is None and not self.settings.companion_log:
                 await self.ask_for_log()
             await asyncio.sleep(POLL_SECONDS)

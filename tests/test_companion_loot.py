@@ -190,6 +190,98 @@ def test_everything_that_is_wanted_is_picked_up(wild) -> None:
     assert [thing.text for thing in game.lying] == ["BLOATED CORPSE", "FAUSTUS"]
 
 
+def test_the_next_thing_is_clicked_after_one_more_look(wild) -> None:
+    """The picture that shows that one thing is gone shows that the next one stands still."""
+    player = wild(
+        lies("4X CHAOS ORB", MONEY, 0.05, 0.1),
+        lies("3X ARMOURER'S SCRAP", SCRAP, 0.4, 0.0),
+    )
+    looks, look = [], player.looter.look
+
+    async def counted(hands, taste, sure=False):
+        looks.append((sure, len(player.game.taken)))
+        return await look(hands, taste, sure)
+
+    player.looter.look = counted
+    player.once("把地上的东西捡起来")
+    assert len(player.game.taken) == 2
+    assert looks.count((True, 0)) == 2 and looks.count((True, 1)) == 1
+    assert sum("看准" in line for line in player.log) == 2
+
+
+def heap() -> list:
+    """Things that lie together at the feet of the character, with something else between them."""
+    return [
+        lies("4X CHAOS ORB", MONEY, 0.03, 0.1),
+        lies("3X ARMOURER'S SCRAP", SCRAP, -0.02, 0.05),
+        lies("BLOATED CORPSE", SCRAP, 0.0, 0.0),
+        lies("2X CHAOS ORB", MONEY, 0.02, -0.05),
+        lies("DIVINE ORB", MONEY, -0.03, -0.1),
+    ]
+
+
+def test_what_lies_at_the_feet_is_clicked_in_a_row(wild) -> None:
+    player = wild(*heap())
+    said = player.once("把地上的东西捡起来")
+    assert sorted(player.game.taken) == sorted(
+        ["4X CHAOS ORB", "3X ARMOURER'S SCRAP", "2X CHAOS ORB", "DIVINE ORB"]
+    )
+    assert "6 个混沌石" in said and "3 个护甲片" in said and "1 个神圣石" in said
+    assert "BLOATED CORPSE" not in player.game.done
+    assert any("连着捡起来了" in line for line in player.log)
+
+
+def test_no_click_while_the_character_walks(wild) -> None:
+    """The click would end the walk, and the first thing would stay there."""
+    player = wild(*heap())
+    player.game.speed = 250
+    player.once("把地上的东西捡起来")
+    game = player.game
+    assert len(game.taken) == 4 and len(game.done) == 4
+
+
+def test_a_slow_look_does_not_end_a_walk(wild, monkeypatch) -> None:
+    """The picture is from before the character went, and reading it has taken longer than that."""
+    player = wild(*heap())
+    game, rows = player.game, loot.ocr.rows
+    game.speed = 250
+
+    def slow(parts):
+        time.sleep(0.12)
+        return rows(parts)
+
+    monkeypatch.setattr(loot.ocr, "rows", slow)
+    monkeypatch.setattr(loot.control, "HOVER_S", 0.0)
+    player.once("把地上的东西捡起来")
+    assert len(game.taken) == 4 and len(game.done) == 4
+
+
+def test_names_that_change_places_are_looked_at_again(wild) -> None:
+    """When one is gone, something that nobody wants stands under the pointer."""
+    player = wild(*heap())
+    game = player.game
+
+    def changes() -> None:
+        names = [one.text for one in game.lying]
+        corpse = names.index("BLOATED CORPSE")
+        scrap = next((at for at, name in enumerate(names) if "SCRAP" in name), None)
+        if scrap is not None:
+            one, other = game.lying[corpse], game.lying[scrap]
+            game.lying[corpse] = one._replace(at=other.at)
+            game.lying[scrap] = other._replace(at=one.at)
+
+    game.then = {look: changes for look in range(3, 12, 3)}
+    player.once("把地上的东西捡起来")
+    assert "BLOATED CORPSE" not in game.done and len(game.taken) == 4
+
+
+def test_what_stays_is_clicked_on_its_own(wild) -> None:
+    player = wild(*heap())
+    player.game.large = {"DIVINE ORB"}
+    said = player.once("把地上的东西捡起来")
+    assert len(player.game.taken) == 3 and "神圣石捡不起来" in said
+
+
 def test_maps_are_picked_up(wild) -> None:
     player = wild(
         lies("STRAND MAP", ((255, 255, 255), NIGHT), 0.3, 0.1),

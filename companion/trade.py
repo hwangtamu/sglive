@@ -348,11 +348,20 @@ class Hands:
         return left + at[0] * width, top + at[1] * height
 
     async def click(
-        self, at: Point, *modifiers: str, right: bool = False, double: bool = False
+        self,
+        at: Point,
+        *modifiers: str,
+        right: bool = False,
+        double: bool = False,
+        hover: bool = True,
     ) -> None:
         self.check()
         await control.click_at(
-            *self.on_screen(at), right=right, double=double, modifiers=modifiers
+            *self.on_screen(at),
+            right=right,
+            double=double,
+            modifiers=modifiers,
+            hover=hover,
         )
 
     async def click_each(self, spots: Sequence[Point], *modifiers: str) -> None:

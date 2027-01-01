@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from companion import app
+from companion import app, local
 from companion import journal as journal_module
 from companion.app import Companion, names
 from companion.journal import Journal
@@ -532,3 +532,48 @@ def test_a_very_large_screen_is_made_smaller() -> None:
 def test_names_are_separated_by_either_comma() -> None:
     assert names(" Exile，Exile_Two, ,Third ") == ["Exile", "Exile_Two", "Third"]
     assert names("") == []
+
+
+def test_the_model_is_only_there_outside_of_maps(tmp_path: Path, monkeypatch) -> None:
+    stage = Stage(
+        tmp_path,
+        companion_announce=False,
+        companion_model_start="start",
+        companion_model_stop="stop",
+    )
+    companion, ran, up = stage.companion, [], [True]
+    serve = stage.serve
+
+    async def maybe(request: httpx.Request) -> httpx.Response:
+        if not up[0] and not request.url.path.endswith("transcriptions"):
+            raise httpx.ConnectError("nobody there")
+        return httpx.Response(200) if request.method == "GET" else await serve(request)
+
+    async def run(script: str) -> SimpleNamespace:
+        ran.append(script)
+        up[0] = script == "start"
+        return SimpleNamespace(wait=lambda: asyncio.sleep(0))
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(maybe))
+    companion.http = companion.adviser.http = companion.local.http = http
+    companion.local.run = run
+    monkeypatch.setattr(app, "POLL_SECONDS", 0.01)
+
+    async def until(script: str) -> None:
+        while ran[-1:] != [script]:
+            await asyncio.sleep(0.01)
+
+    async def scene() -> None:
+        following = asyncio.create_task(companion.follow_log())
+        await asyncio.sleep(0.05)
+        stage.log.enter("MapWorldsPit", 2, name="Pit")
+        await until("stop")
+        await stage.ask()
+        assert stage.voice.said == [local.ASLEEP] and ran == ["stop"]
+        stage.log.enter("HideoutFelled", 3, name="Felled Hideout")
+        await asyncio.sleep(0.05)
+        await stage.ask()
+        assert ran == ["stop", "start"] and stage.voice.said[1:] == stage.sentences
+        following.cancel()
+
+    play(stage, scene)
