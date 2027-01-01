@@ -24,6 +24,7 @@ from companion.maps import (
     PLACE,
     PORTAL,
     SCOURING,
+    WISDOM,
     VAAL,
     Mapper,
     Order,
@@ -82,6 +83,10 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Callable[..., Player]:
         return Player(game)
 
     return begin
+
+
+# What is said when a white map was made ready on the way.
+MADE = "洗好了 1 张地图。用了 1 个点金石。"
 
 
 # ---- What the words ask for
@@ -715,7 +720,6 @@ def test_a_map_is_opened_as_it_is(home) -> None:
             "地图带着“不能回复生命、魔力”，没有开。",
         ),
         (Chart(6, RARE, (REFLECT,)), "开图，不要反射", "地图带着“反射伤害”，没有开。"),
-        (Chart(6, RARE, (LIFE,), unread=True), "开图", "地图还没鉴定"),
         (Chart(5, UNIQUE), "开图", "手上只有传奇地图"),
     ],
 )
@@ -727,6 +731,46 @@ def test_a_map_that_must_not_be_opened(
     # The map stays, and the supplies that were fetched before it was looked at.
     assert not player.game.used
     assert player.game.bag == {0: chart, 1: Item(PORTAL, 37), 2: Item(VAAL, 20)}
+
+
+@pytest.mark.parametrize(
+    "chart, used",
+    [
+        (Chart(6), [ALCHEMY]),
+        (Chart(6, RARE, (LIFE,), unread=True), [WISDOM]),
+        (Chart(6, MAGIC, (LIFE,)), [SCOURING, ALCHEMY]),
+        (Chart(6, MAGIC, (LIFE,), unread=True), [WISDOM, SCOURING, ALCHEMY]),
+    ],
+)
+def test_a_map_is_made_rare_before_it_is_opened(home, chart: Chart, used) -> None:
+    player = home(chart)
+    said = player.says("开一张 T6 进去")
+    assert "开好了：Strand（T6）。" in said and "用了" in said
+    assert [one[4:] for one in player.game.done if one.startswith("use ")] == used
+    assert [one.rarity for _, one in player.game.used] == [RARE]
+
+
+def test_a_rare_map_is_opened_before_others_are_made_rare(home) -> None:
+    good = Chart(6, RARE, (LIFE,))
+    player = home(Chart(6), good)
+    player.says("开一张 T6")
+    assert player.game.used == [("Strand", good)] and player.game.purse[ALCHEMY] == 57
+
+
+def test_without_orbs_another_map_is_taken(home) -> None:
+    good = Chart(6, RARE, (LIFE,))
+    player = home(Chart(6))
+    player.game.purse[ALCHEMY] = 0
+    player.game.vault = {(6, 0): [Chart(6), good]}
+    player.says("开一张 T6")
+    assert player.game.used == [("Strand", good)]
+
+
+def test_no_map_is_opened_that_cannot_be_made_rare(home) -> None:
+    player = home(Chart(6))
+    player.game.purse[ALCHEMY] = 0
+    assert "手上的地图不是黄图" in player.says("开一张 T6")
+    assert not player.game.used
 
 
 def test_another_map_is_opened_instead(home) -> None:
@@ -744,8 +788,8 @@ def test_a_map_from_the_stash_of_the_tier_that_was_run_last(home) -> None:
     player.tier = 6
     said = player.says("开图")
     # The first one that came out cannot be opened.
-    assert said == "你没说几级，拿的是 T6。开好了：Strand（T6）。"
-    assert game.used == [("Strand", Chart(6))]
+    assert said == f"你没说几级，拿的是 T6。{MADE}开好了：Strand（T6）。"
+    assert game.used == [("Strand", Chart(6, RARE, (LIFE,)))]
     assert game.bag == {
         0: Item(PORTAL, 37),
         1: Item(VAAL, 20),
@@ -754,13 +798,13 @@ def test_a_map_from_the_stash_of_the_tier_that_was_run_last(home) -> None:
 
 
 def test_a_place_that_the_player_names(home) -> None:
-    player = home(Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)))
     assert (
         player.says("开一张 T7 的 Burial Chambers") == "开好了：Burial Chambers（T7）。"
     )
     assert "Burial Chambers" in player.game.done
     assert player.says("开 Strand") == maps.WHICH
-    player.game.bag[0] = Chart(3)
+    player.game.bag[0] = Chart(3, RARE, (LIFE,))
     said = player.says("开 Colosseum")
     assert said == maps.NO_PLACE.format(area="Colosseum")
     assert len(player.game.used) == 1
@@ -768,7 +812,7 @@ def test_a_place_that_the_player_names(home) -> None:
 
 @pytest.mark.parametrize("marks", ["light", "dark"])
 def test_a_place_is_found_with_the_search_box(home, marks: str) -> None:
-    player = home(Chart(7), Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)), Chart(7, RARE, (LIFE,)))
     game, seen = player.game, []
     game.marks = marks
     about = maps._about
@@ -789,14 +833,14 @@ def test_a_place_is_found_with_the_search_box(home, marks: str) -> None:
 
 
 def test_the_game_marks_no_place(home) -> None:
-    player = home(Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)))
     player.game.marks = ""
     assert player.says("开 Burial Chambers") == "开好了：Burial Chambers（T7）。"
 
 
 @pytest.mark.parametrize("shut, tried", [("shut", ""), ("lit", "b")])
 def test_nobody_can_type_into_the_search_box(home, shut: str, tried: str) -> None:
-    player = home(Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)))
     player.game.shut = shut
     assert player.says("开 Burial Chambers") == "开好了：Burial Chambers（T7）。"
     # The letters would be keys of the game. The program itself has only opened the inventory.
@@ -804,7 +848,7 @@ def test_nobody_can_type_into_the_search_box(home, shut: str, tried: str) -> Non
 
 
 def test_the_search_box_is_emptied(home) -> None:
-    player = home(Chart(7), Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)), Chart(7, RARE, (LIFE,)))
     game = player.game
     game.searched = "strand"
     said = player.says("开 Colosseum")
@@ -817,7 +861,7 @@ def test_the_search_box_is_emptied(home) -> None:
 
 @pytest.mark.parametrize("stiff", [False, True])
 def test_the_atlas_comes_without_the_inventory(home, stiff: bool) -> None:
-    player = home(Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)))
     player.game.shy, player.game.stiff = True, stiff
     said = player.says("把 T7 的 Burial Chambers 放进地图装置")
     assert said == maps.PLACED
@@ -825,14 +869,14 @@ def test_the_atlas_comes_without_the_inventory(home, stiff: bool) -> None:
 
 
 def test_the_inventory_hides_the_place(home) -> None:
-    player = home(Chart(7))
+    player = home(Chart(7, RARE, (LIFE,)))
     assert player.says("开 Shore") == "开好了：Shore（T7）。"
 
 
 def test_the_best_of_several_tiers(home) -> None:
-    player = home(Chart(5), Chart(7))
+    player = home(Chart(5, RARE, (LIFE,)), Chart(7, RARE, (LIFE,)))
     game = player.game
-    game.vault = {(14, 0): [Chart(14)], (13, 0): [Chart(13)]}
+    game.vault = {(14, 0): [Chart(14, RARE, (LIFE,))], (13, 0): [Chart(13, RARE, (LIFE,))]}
     assert player.says("开一张 T4 到 T8 的图") == "开好了：Strand（T7）。"
     assert player.says("从仓库拿两张 T13 到 T14") == "拿出来了 2 张地图。"
     assert sorted(one.tier for one in game.bag.values() if isinstance(one, Chart)) == [
@@ -844,7 +888,7 @@ def test_the_best_of_several_tiers(home) -> None:
         tier="T11 到 T12"
     )
     # What the player has is not the best there is.
-    game.vault = {(16, 0): [Chart(16)]}
+    game.vault = {(16, 0): [Chart(16, RARE, (LIFE,))]}
     assert player.says("开一张最高级的图") == "开好了：Strand（T16）。"
 
 
@@ -907,7 +951,7 @@ def test_what_is_no_name_of_a_place(text: str) -> None:
 
 
 def test_a_place_that_asks_for_a_higher_tier(home) -> None:
-    player = home(Chart(6))
+    player = home(Chart(6, RARE, (LIFE,)))
     player.game.last_node = "Dunes"
     said = player.says("开图")
     # Another one is taken that surely takes the map.
@@ -919,12 +963,12 @@ def test_the_map_that_is_in_the_device_already(home) -> None:
     player = home(Chart(6))
     game = player.game
     game.inside = Chart(5, RARE, (LIFE,))
-    assert player.says("开图") == "开好了：Strand（T5）。"
+    assert player.says("开图") == MADE + "开好了：Strand（T5）。"
     assert game.used == [("Strand", Chart(5, RARE, (LIFE,)))]
     # One that must not be opened is taken out first.
     game.inside = bad = Chart(6, RARE, (NO_REGENERATION,))
     assert player.says("开图") == "开好了：Strand（T6）。"
-    assert game.used[-1] == ("Strand", Chart(6)) and bad in game.bag.values()
+    assert game.used[-1] == ("Strand", Chart(6, RARE, (LIFE,))) and bad in game.bag.values()
 
 
 def test_the_map_is_only_put_in(home) -> None:
@@ -953,20 +997,20 @@ def test_a_dangerous_map_is_not_activated(home) -> None:
 
 
 def test_the_button_does_nothing(home) -> None:
-    player = home(Chart(6))
+    player = home(Chart(6, RARE, (LIFE,)))
     player.game.broken = True
     assert player.says("开图") == maps.NOT_ACTIVATED
     assert player.game.done.count("activate") == maps.TRIES
 
 
 def test_the_names_of_the_portals_cannot_be_read(home) -> None:
-    player = home(Chart(6))
+    player = home(Chart(6, RARE, (LIFE,)))
     player.game.blurred = True
     assert player.says("开图") == f"开好了：Strand（T6）。{maps.UNSEEN}"
 
 
 def test_through_the_portal(home) -> None:
-    player = home(Chart(6))
+    player = home(Chart(6, RARE, (LIFE,)))
     game = player.game
     x, y = game.things["MAP DEVICE"]
     game.portals = [("STRAND (COMPLETED)", (x, y + 60))]
@@ -1004,7 +1048,7 @@ def test_the_atlas_is_opened(home) -> None:
 
 
 def test_the_map_device_is_far_away(home) -> None:
-    player = home(Chart(6))
+    player = home(Chart(6, RARE, (LIFE,)))
     game = player.game
     game.place = -900.0, 0.0
 
@@ -1013,7 +1057,7 @@ def test_the_map_device_is_far_away(home) -> None:
 
     # Otherwise the character goes to the stash first, and that is close enough.
     player.mapper.supplies = player.mapper.stower.clean = nothing
-    assert player.says("开图") == maps.NO_DEVICE
+    assert player.says("把地图放进地图装置") == maps.NO_DEVICE
     walked = []
 
     async def walk_to(goal: str) -> None:
@@ -1021,7 +1065,7 @@ def test_the_map_device_is_far_away(home) -> None:
         game.place = 0.0, 0.0
 
     player.mapper.trader.walk_to = walk_to
-    assert player.says("开图") == "开好了：Strand（T6）。"
+    assert player.says("把地图放进地图装置") == maps.PLACED
     assert walked == [landmarks.MAP_DEVICE]
 
 

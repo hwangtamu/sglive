@@ -262,6 +262,7 @@ UNREAD_INSIDE = "装置里的地图还没鉴定，不知道有什么词缀，我
 # Why no map was opened as it is.
 IS_BAD = "地图带着“{names}”，没有开。说“洗一张地图然后开”，我就洗掉重来。"
 IS_UNREAD = "地图还没鉴定，不知道有什么词缀，没有开。说“洗一张地图然后开”，我会先鉴定。"
+IS_PLAIN = "手上的地图不是黄图，又没洗成：{why}没有开。"
 IS_UNIQUE = "手上只有传奇地图，我没有动。要开它，就把鼠标停在上面说“把这张开了”。"
 # Why a map was not made ready.
 CORRUPT, LEGEND = "已经腐化，改不了", "是传奇地图"
@@ -514,6 +515,10 @@ def _rotated(
     return fresh + [at for at in cells if at not in fresh]
 
 
+class NoOrb(Trouble):
+    """Something that makes a map ready is used up."""
+
+
 class Mapper:
     """Understands what is to be done with maps, and does it."""
 
@@ -684,13 +689,20 @@ class Mapper:
             else:
                 return f"拿出来了 {len(maps)} 张地图。{self.told()}"
         else:
-            ready = None
-            if not (this or await self.shown() or await self.carries(order)):
+            ready, carried = None, []
+            if order.aim == OPEN and not this:
+                # What a map may need before it is opened lies in the stash, and that is open by now.
+                await self.stash()
+                carried = await self.at_hand(order)
+                maps = carried or await self.fetch(order)
+                ready = await self.fit(maps, order, more=True)
+            elif not (this or await self.shown() or await self.carries(order)):
                 # Without a map, the way to the device would be in vain.
                 ready = await self.fit(await self.fetch(order), order, more=True)
             await self.device()
-            if ready is None and not this:
-                ready = await self.inside(order)
+            if (ready is None or carried) and not this:
+                # One that lies there already goes first. The other one stays in the inventory.
+                ready = await self.inside(order) or ready
             if ready is None and (maps := this or await self.at_hand(order)):
                 ready = await self.fit(maps, order)
             elif ready is None:
@@ -991,7 +1003,7 @@ class Mapper:
             return bool(bag and await self.maps_in(bag, order, one=True))
 
     async def at_hand(self, order: Order) -> list[Point]:
-        """The maps in the inventory beside the open Atlas."""
+        """The maps in the inventory beside the open Atlas or stash."""
         return list(await self.maps_in(await self.freed(), order, one=True))
 
     async def fetch(self, order: Order) -> list[Point]:
@@ -1234,7 +1246,7 @@ class Mapper:
                 CURRENCY, self.tabs
             ):
                 why = USED_UP if orb in self.used_up else NO_ORB
-                raise Trouble(why.format(orb=wishes.spoken(orb)))
+                raise NoOrb(why.format(orb=wishes.spoken(orb)))
 
     async def on_page(self, orb: str) -> Point | None:
         """Where an orb lies on the page of the stash that is open."""
@@ -1273,16 +1285,24 @@ class Mapper:
     async def fit(
         self, maps: Sequence[Point], order: Order, more: bool = False
     ) -> Ready:
-        """The first of the maps that can be opened as it is. If there is `more` in the stash, others are tried too."""
-        maps, why = list(maps), ""
+        """The first of the maps that can be opened as it is. If there is `more` in the stash, others are tried too. A
+        map that is about to be opened is made rare first, unless the player has pointed at it."""
+        maps, why, makes = list(maps), "", order.aim == OPEN and not order.this
         for taken in range(MOST_TAKEN):
-            tier = 0
+            tier, plain = 0, list[Point]()
             for at in maps:
                 card = await self.card(at)
                 if card is None:
                     why = why or NO_CARD
                     continue
                 tier = card.tier
+                if makes and card.rarity != UNIQUE:
+                    if card.fixed and card.rarity != RARE:
+                        why = why or IS_PLAIN.format(why=f"{CORRUPT}。")
+                        continue
+                    if not card.fixed and (card.unread or card.rarity != RARE):
+                        plain.append(at)
+                        continue
                 if card.unread and WISDOM in self.carried:
                     card = await self.use(WISDOM, at, card)
                 if card.unread:
@@ -1293,9 +1313,24 @@ class Mapper:
                     why = why or IS_UNIQUE
                 else:
                     return Ready(at, card)
+            for at in plain:
+                try:
+                    if card := await self.make(at, order):
+                        return Ready(at, card)
+                    why = why or IS_PLAIN.format(why=f"{STUBBORN}。")
+                except NoOrb as trouble:
+                    # Another one can be rare already.
+                    self.note(f"洗不了：{trouble}")
+                    why = IS_PLAIN.format(why=str(trouble))
+                    break
             if not (more and tier) or taken + 1 == MOST_TAKEN:
                 break
-            maps = await self.take(tier, 1)
+            try:
+                maps = await self.take(tier, 1)
+            except Trouble as trouble:
+                # What is wrong with the first ones tells the player more.
+                self.note(f"没有别的图可以换：{trouble}")
+                break
         raise Trouble(why)
 
     async def inside(self, order: Order) -> Ready | None:
@@ -1319,6 +1354,8 @@ class Mapper:
             card is None
             or bad
             or card.unread
+            or order.aim == OPEN
+            and not (card.fixed or card.rarity == RARE)
             or not order.allows(card.tier)
             or order.area
             and not _called(self.window.name, order.area)

@@ -130,9 +130,9 @@ CHASED, CHASES, NO_CHASES = 4.0, 12.0, 15.0
 # out instead of the character running straight back into it. If the shield is still not back when the time is up, it
 # waits at the safe place for up to this long altogether before the player has to do it: not recovering at all means
 # something keeps hitting it even there.
-WEAK, STRONG, BACK, RETREATS = 0.5, 0.8, 1.8, 8.0
+WEAK, STRONG, BACK, RETREATS = 0.4, 0.6, 1.8, 4.0
 MOST_RETREATS, LATELY = 10, 120.0
-AWAY_LONGER, AWAY_MOST, BACK_MORE, BACK_MOST, WAITS = 1.5, 6.0, 0.5, 2.5, 45.0
+AWAY_LONGER, AWAY_MOST, BACK_MORE, BACK_MOST, WAITS = 0.5, 2.0, 0.5, 2.5, 45.0
 # How often the character jumps ahead, and how far ahead there has to be free ground. Nobody else jumps with it, so
 # somebody has to be this close.
 DASHES, FREE_AHEAD, COMPANY = 3.5, 0.29, 0.6
@@ -159,10 +159,10 @@ PATIENT, MORE_PATIENT = 3.0, 6.0
 AROUND_IT, ENOUGH = (0.85, 0.5), 0.35
 # With so many essences a monster is dangerous. The character gets away earlier from that one, more often, and for
 # longer.
-DANGEROUS, WEAK_THEN, RETREATS_THEN, MOST_THEN = 4, 0.7, 14.0, 14
-# One with so many can kill the character in a few seconds. It is only set free with so much of the shield and with the
-# link. If that takes too long, it is left alone.
-FEARSOME, FULL, PREPARES = 6, 0.95, 25.0
+DANGEROUS, WEAK_THEN, RETREATS_THEN, MOST_THEN = 6, 0.5, 8.0, 14
+# One with so many can kill the character in a few seconds. It waits so long at most for so much of the shield and for
+# the link. After that the mercenary has to be there at least, or the monster is left alone.
+FEARSOME, FULL, PREPARES = 6, 0.8, 6.0
 # So often the picture of a Vaal Orb is looked for.
 ORB_LOOKS = 3
 # When so many different things cannot be picked up, there is no room for them.
@@ -188,7 +188,7 @@ LEVEL = 0.17
 # the purple one, which comes first, was cut off. If it does not get there for so long, it can be done from farther
 # away, and after that it gives up. Before it begins it waits until its shield is back, but no longer than this.
 HELD_ABOVE, BESIDE_HELD, HELD_REACH = 0.12, 0.22, 0.27
-HELD_LONG, HELD_FAR, HELD_WAY, RESTS = 10.0, 0.45, 45.0, 10.0
+HELD_LONG, HELD_FAR, HELD_WAY, RESTS = 10.0, 0.45, 45.0, 3.0
 # Where the monster is, seen from the middle of its sign on the ground, in heights of the window. What the game says
 # about it stands above it, no farther than so much to both sides.
 ON_HELD = (
@@ -1125,9 +1125,12 @@ class Clearing(Duels):
             if self.unready is None:
                 self.unready = now
                 p.note(f"身上有 {self.many} 种精华，等护盾满、链接上再放")
-            if now - self.unready > PREPARES:
+            if now - self.unready <= PREPARES:
+                return
+            if not self.accompanied():
                 self.leave_alone(sign, "一直没准备好放这么强的精华怪")
-            return
+                return
+            p.note("不再等了，佣兵在，直接放")
         self.unready = None
         new = all(math.dist(sign.at, at) > BESIDE * UNIT for at in self.changed)
         if self.vaal_orbs and new and essences.worth_a_vaal_orb(names):
@@ -1137,8 +1140,8 @@ class Clearing(Duels):
                 await self.look_after(sign)
                 return
         for _ in range(MOST_CLICKS):
-            if self.many >= FEARSOME and not self.linked:
-                # The link has gone meanwhile. The rest of the clicks can wait for it.
+            if self.many >= FEARSOME and not self.accompanied():
+                # The mercenary has gone meanwhile. The rest of the clicks can wait.
                 return
             at = found[0]
             p.in_front()
@@ -1455,6 +1458,9 @@ class Clearing(Duels):
     def helped(self) -> bool:
         return self.linked
 
+    def accompanied(self) -> bool:
+        return self.linked or bool(self.seen.allies)
+
     def keep_picture(self) -> None:
         """Keeps what the window shows now, to find out later why nobody could be linked to."""
         try:
@@ -1499,7 +1505,7 @@ class Clearing(Duels):
         danger = self.in_danger()
         if len(self.fled) > (MOST_THEN if danger else MOST_RETREATS):
             raise Stopped(TOO_HARD)
-        p.companion.show("护盾不到一半，先退开……")
+        p.companion.show("护盾低，先退开……")
         self.shown = ""
         p.note(f"护盾低，退开（最近第 {len(self.fled)} 次）")
         # This is what the jump is for.
@@ -1713,14 +1719,17 @@ class Clearing(Duels):
             those.clear()
 
     async def alongside(self, work: Coroutine[None, None, str]) -> str:
-        """Lets something be done, and follows on the small map where the character goes. If monsters come, that is more
-        important."""
+        """Lets something be done, and follows on the small map where the character goes. Monsters that come are left to
+        the mercenary, unless they hurt the character or one of them had many essences.
+        """
         task = asyncio.ensure_future(work)
         try:
             while not task.done():
                 self.check_area()
                 await self.look()
-                if await self.glance() and (self.low > 1 or self.prey()):
+                if await self.glance() and (
+                    self.low > 1 or self.in_danger() and self.prey()
+                ):
                     return MONSTERS_COME
                 await asyncio.sleep(TICK)
             return task.result()

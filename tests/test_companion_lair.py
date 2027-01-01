@@ -108,6 +108,23 @@ def test_fates_are_chosen_and_invoked(field: Battle) -> None:
     assert "选了 2 张命运" in played.said and not played.asked
 
 
+def test_a_window_that_is_open_already_is_used(field: Battle) -> None:
+    """A click on the way has hit the cauldron. Then nothing is written over it, as if somebody guarded it."""
+    at = there(field, MAP, 3, 1)
+    field.pots = {at: [("Rot", (GOLD,)), ("Omen", (THREADS,)), ("Dryad", (GOLD,))]}
+    opens, looks = [], field.shown
+
+    def shown() -> dict:
+        if not opens and field.off(at) < 0.6 * wander.UNIT:
+            opens.append(field.clock())
+            field.pot, field.window = at, "choose"
+        return looks()
+
+    field.shown = shown
+    clear(field)
+    assert opens and [name for name, _ in field.own] == ["Omen"] and not field.window
+
+
 def with_cards(field: Battle) -> None:
     """There is one cauldron, others than the boss are in its room, and the boss comes when the cards are invoked."""
     field.pots = {there(field, MAP, 3, 1): [("Rot", (GOLD,)), ("Omen", (THREADS,))]}
@@ -136,9 +153,11 @@ def test_a_witch_who_does_nothing_is_given_up(field: Battle) -> None:
     assert "没召唤成，首领可能还没打" in played.said
 
 
-def test_nothing_is_invoked_without_a_link(field: Battle, monkeypatch, capsys) -> None:
+def test_nothing_is_invoked_without_a_mercenary(
+    field: Battle, monkeypatch, capsys
+) -> None:
     """The boss is stronger then, and the character cannot win alone."""
-    monkeypatch.setattr(lair, "WAITS_FOR_HELP", 5.0, raising=False)
+    monkeypatch.setattr(lair, "WAITS_ALONE", 8.0)
     monkeypatch.setattr(lair, "AWAITED", 2.0)
     with_cards(field)
     field.guards = []
@@ -147,11 +166,13 @@ def test_nothing_is_invoked_without_a_link(field: Battle, monkeypatch, capsys) -
     def entered(area: str, at: str = "S") -> None:
         enter(area, at)
         if area == "arena":
-            field.linked = field.mana = False
+            field.linked, field.mana = False, False
+            field.mercenary = None
+            field.follow = lambda to: None
 
     field.enter = entered
     clear(field)
-    assert field.invoked is None and "没链接上佣兵" in capsys.readouterr().out
+    assert field.invoked is None and "没看到佣兵" in capsys.readouterr().out
 
 
 def test_a_link_that_comes_back_lets_the_fates_be_invoked(field: Battle) -> None:
@@ -181,7 +202,7 @@ def test_the_best_of_four_cards_are_invoked(field: Battle) -> None:
     assert set(field.invoked) == {"Omen", "Dryad", "Tempest"}
 
 
-def test_nothing_is_invoked_with_half_a_shield(
+def test_nobody_waits_for_the_shield_for_long(
     field: Battle, monkeypatch, capsys
 ) -> None:
     monkeypatch.setattr(lair, "WAITS_FOR_HELP", 5.0)
@@ -193,11 +214,11 @@ def test_nothing_is_invoked_with_half_a_shield(
     def hurt() -> None:
         advance()
         if field.land is field.lands["arena"]:
-            field.shield = min(field.shield, 0.85)
+            field.shield = min(field.shield, 0.7)
 
     field.advance = hurt
     clear(field)
-    assert field.invoked is None and "护盾一直没满" in capsys.readouterr().out
+    assert field.invoked and "不再等了" in capsys.readouterr().out
 
 
 def test_a_far_cauldron_is_no_way_to_go_with_all_cards() -> None:

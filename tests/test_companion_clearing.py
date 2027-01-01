@@ -298,6 +298,7 @@ def test_one_with_very_many_essences_waits_for_the_shield(
 ) -> None:
     kinds = "Woe", "Contempt", "Fear", "Greed", "Hatred", "Anger"
     monkeypatch.setattr(clearing, "PREPARES", 25.0 if hurt_for < 99 else 4.0)
+    monkeypatch.setattr(clearing, "FULL", 0.95)
     held(field, 3, 1, *(f"Wailing Essence of {kind}" for kind in kinds[:many]))
     begun, freed, advance, let_out = field.clock(), [], field.advance, field.let_out
 
@@ -314,7 +315,8 @@ def test_one_with_very_many_essences_waits_for_the_shield(
     clear(field, "清图")
     said = capsys.readouterr().out
     if hurt_for > 99:
-        assert not freed and "一直没准备好" in said
+        # The mercenary is there, and that is enough after a while.
+        assert freed[0] < 0.9 and "不再等了" in said
     elif many == 6:
         assert freed[0] > 0.9 and said.count("等护盾满") == 1
     else:
@@ -601,12 +603,12 @@ def test_what_there_is_no_room_for_is_not_tried_again(monkeypatch) -> None:
     assert work.worth_a_try(chaos)
 
 
-@pytest.mark.parametrize("many, low", [(0, 0), (2, 0), (5, 1)])
+@pytest.mark.parametrize("many, low", [(0, 0), (5, 0), (6, 1)])
 def test_who_has_many_essences_is_dangerous(monkeypatch, many: int, low: int) -> None:
     work = bare(monkeypatch)
     work.best = bars.Own(1.0, 1.0)
     work.prize = clearing.Prize((0, 0), many, 90.0, (0, 0), 90.0)
-    work.feel(bars.Own(1.0, 0.6))
+    work.feel(bars.Own(1.0, 0.45))
     assert work.low == low
 
 
@@ -788,13 +790,13 @@ def test_waiting_goes_on_while_the_shield_is_still_down(monkeypatch) -> None:
     # It comes back only after the usual time away is up, and that is waited for instead of giving up.
     retreat = Retreat(
         monkeypatch,
-        lambda now: 0.4 if now - 1000.0 < clearing.RETREATS + 2 else 0.9,
+        lambda now: 0.3 if now - 1000.0 < clearing.RETREATS + 2 else 0.9,
     )
     assert clearing.RETREATS < retreat.flee() < clearing.WAITS
 
 
 def test_it_stops_if_the_shield_never_comes_back(monkeypatch) -> None:
-    retreat = Retreat(monkeypatch, lambda now: 0.4)
+    retreat = Retreat(monkeypatch, lambda now: 0.3)
     with pytest.raises(clearing.Stopped) as stopped:
         retreat.flee()
     assert str(stopped.value) == clearing.IN_TROUBLE

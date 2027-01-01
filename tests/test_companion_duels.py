@@ -187,6 +187,7 @@ def test_nobody_is_challenged_without_the_link() -> None:
         p=None,
         waits_since=None,
         linked=False,
+        accompanied=lambda: False,
         now=100.0,
     )
     asyncio.run(duels.Duels.challenge(work, None))
