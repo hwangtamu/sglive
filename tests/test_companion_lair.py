@@ -200,6 +200,30 @@ def test_nothing_is_invoked_with_half_a_shield(
     assert field.invoked is None and "护盾一直没满" in capsys.readouterr().out
 
 
+def test_a_far_cauldron_is_no_way_to_go_with_all_cards() -> None:
+    work = clearing.Clearing.__new__(clearing.Clearing)
+    far, door = Sign((400.0, 0.0)), Sign((0.0, 400.0))
+    work.every = work.only_shrines = work.inside = work.mercenaries = False
+    work.fates, work.boss = object(), True
+    work.pots, work.shunned, work.done_with, work.met, work.no_doors = (
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
+    work.all_held = work.all_mercenaries = lambda: []
+    work.chart = SimpleNamespace(
+        at=(0.0, 0.0),
+        seen=lambda kind: [door] if kind == chart.EXIT else [],
+        hinted=lambda kind: [far] if kind == chart.FATE else [],
+    )
+    work.count_of = (2, 3)
+    assert [sign for _, sign in work.hints()] == [far]
+    work.count_of = (3, 3)
+    assert [sign for _, sign in work.hints()] == [door]
+
+
 def test_who_dies_is_brought_home(field: Battle) -> None:
     field.then[40] = lambda: setattr(field, "dead", True)
     played = clear(field)

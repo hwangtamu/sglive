@@ -847,8 +847,11 @@ class Clearing(Duels):
         if self.every or self.only_shrines or self.inside:
             return super().hints()
         signs = [*self.all_pots(), *self.all_held(), *self.all_mercenaries()]
+        count = self.count_of
+        # With a card from each cauldron nobody needs another, and the sign of one must not hide the way to the boss.
+        more = self.fates and not (count and count[0] >= count[1])
         for kind, done, wanted in (
-            (FATE, self.pots, self.fates),
+            (FATE, self.pots, more),
             (ESSENCE, self.done_with, True),
             (MERCENARY, self.met, self.mercenaries),
         ):
