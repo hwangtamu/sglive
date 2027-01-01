@@ -524,6 +524,7 @@ def test_the_entrance_of_a_trial_is_no_cauldron(monkeypatch) -> None:
         companion=SimpleNamespace(show=lambda text: None),
     )
     work.area, work.shunned, work.pots, work.fates = "MapStrand", [], [], object()
+    work.count_of = None
     work.time, work.check = lambda: 5.0, lambda state: None
     entrance = Sign((-0.45 * chart.UNIT, -0.2 * chart.UNIT))
     other = Sign((2.0 * chart.UNIT, 0.0))
@@ -542,3 +543,16 @@ def test_the_entrance_of_a_trial_is_no_cauldron(monkeypatch) -> None:
     assert any("Trial Of Stinging Doubt" in note for note in notes)
     assert "那不是坩埚，是试炼的入口" in notes
     assert work.all_pots() == [other] and work.pot is None and not work.guarded
+
+
+def test_no_cauldron_is_gone_after_with_all_cards_held() -> None:
+    """After the chart is begun again the signs of cauldrons that are done with come back. With a card from each
+    cauldron held, nobody goes after such a sign again."""
+    work = lair.Lair.__new__(lair.Lair)
+    sign = Sign((2.0 * chart.UNIT, 0.0))
+    work.fates, work.pots, work.shunned = object(), [], []
+    work.chart = SimpleNamespace(at=(0.0, 0.0), seen=lambda kind: [sign])
+    work.count_of = (2, 3)
+    assert work.all_pots() == [sign]
+    work.count_of = (3, 3)
+    assert work.all_pots() == [] and work.enough()

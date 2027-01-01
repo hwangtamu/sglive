@@ -217,6 +217,11 @@ class Lair(Walk):
         a sign that looks much like that."""
         if not self.fates:
             return []
+        count = self.count_of
+        if count and count[0] >= count[1]:
+            # One card from each cauldron is held already. A sign seen again after the chart was begun again is a
+            # cauldron that is done with, or the entrance of a trial, and nobody goes after it.
+            return []
         none = *self.pots, *self.shunned
         signs = [
             sign
