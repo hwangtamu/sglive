@@ -319,6 +319,7 @@ def outside(game: Ground, monkeypatch: pytest.MonkeyPatch, tmp_path) -> Ground:
         "STAYS": 0.25,
         "HIDDEN": 0.4,
         "ARRIVES": 0.3,
+        "STARTS": 0.08,
         "PAUSE": 0.05,
     }.items():
         monkeypatch.setattr(loot, name, seconds)

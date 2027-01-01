@@ -13,9 +13,10 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Container, Iterable, Mapping
+from dataclasses import dataclass
 from typing import NamedTuple
 
-from companion import filters, ocr, scene, wishes
+from companion import control, filters, ocr, scene, wishes
 from companion import labels as plates
 from companion.exchange import ALIKE, Point, alike, number
 from companion.filters import CURRENCY, MAP, UNIQUE, USUAL_INK, Look
@@ -99,6 +100,8 @@ WALK, STAYS, TRIES = 6.0, 0.8, 2
 # A name that is not found for so long is gone if it was so close to the character. On the way there it can also be
 # hidden for a moment, so then it takes longer.
 GONE, BESIDE, HIDDEN = 0.1, 0.2, 1.5
+# A character that has to walk to what was clicked is on its way after so long.
+STARTS = 0.25
 # What was seen before can be out of view once the character stands somewhere else. Then it goes back, so far with each
 # step, and so often. How long it looks out for it after each of them.
 STEP, STEPS, ARRIVES = 0.3, 4, 1.0
@@ -253,6 +256,16 @@ def _chinese(text: str) -> str:
     return re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
 
 
+@dataclass
+class Spot:
+    """Something near the character, while one thing after the other is clicked."""
+
+    drop: Drop
+    # Whether it was clicked, and since when it is not seen any more.
+    clicked: bool = False
+    missing: float | None = None
+
+
 class Looter:
     """Picks up what lies on the ground."""
 
@@ -289,6 +302,8 @@ class Looter:
         self.area, self.refused = "", set[str]()
         # What was picked up by the last `clear`.
         self.just: Counter[tuple[str, str]] = Counter()
+        # What the last look showed while it waited for something to be gone.
+        self.seen_last: list[Drop] = []
         # Where the pointer was in the last look, and since when it is there.
         self.pointer, self.rests = (0.0, 0.0), 0.0
 
@@ -448,8 +463,13 @@ class Looter:
         # What was seen before, by where it has to be now.
         others: list[Drop] = []
         self.show("看看地上有什么……")
+        before: list[Drop] = []
+        # The names of what is not clicked in a row any more.
+        alone: set[str] = set()
         while clock() < until and len(refused) < MOST_REFUSED:
-            drops = await self.settled(hands, taste, refused)
+            began = clock()
+            drops = await self.settled(hands, taste, refused, before)
+            before = []
             # What is still in view was seen again, or it is gone.
             others = [
                 one
@@ -460,8 +480,22 @@ class Looter:
                 if others and await self.goes_back(hands, taste, refused, others):
                     continue
                 break
+            near = [
+                one
+                for one in drops
+                if far(one.at, hands) < BESIDE and one.name not in alone
+            ]
+            if len(near) > 1 and near[0] is drops[0]:
+                # Whatever stays there in spite of it is clicked on its own.
+                alone.update(one.name for one in near)
+                self.show(f"连着捡脚边的 {len(near)} 样东西……")
+                step = await self.burst(hands, taste, near, drops, got)
+                away = [one for one in drops if one not in near]
+                others = [_moved(one, (0, 0), step) for one in (*away, *others)]
+                continue
             drop = drops[0]
             self.show(f"去捡{called(drop.kind, drop.name)}……")
+            clicked = clock()
             await hands.click(drop.at)
             taken, at = await self.gone(hands, drop, drops)
             # The character has walked, even if it could not pick it up.
@@ -470,7 +504,12 @@ class Looter:
             if taken:
                 failed.pop(drop.name, None)
                 got[drop.kind, drop.name] += drop.count
-                self.note(f"捡起来了：{listed({(drop.kind, drop.name): drop.count})}")
+                # The picture that showed that it is gone shows where the others are now.
+                before = self.seen_last
+                self.note(
+                    f"捡起来了：{listed({(drop.kind, drop.name): drop.count})}"
+                    f"（看准 {clicked - began:.1f} 秒，点击到捡起 {clock() - clicked:.1f} 秒）"
+                )
             elif taken is False:
                 failed[drop.name] += 1
                 if failed[drop.name] == TRIES:
@@ -482,6 +521,85 @@ class Looter:
             lost = dict.fromkeys(called(one.kind, one.name) for one in others)
             said += LOST.format(what="、".join(lost))
         return said or NOTHING.format(what=taste)
+
+    async def burst(
+        self,
+        hands: Hands,
+        taste: Taste,
+        near: list[Drop],
+        drops: list[Drop],
+        got: Counter[tuple[str, str]],
+    ) -> Point:
+        """Clicks what lies `near` the character in a row, without waiting until each of them is gone. What is gone at
+        the end is added to `got`. Gives how far everything has moved. `drops` is all that is wanted here.
+
+        A click while the character walks would end that walk, so nothing is clicked while the picture moves. Names
+        change places when one of them goes. So the pointer is there first, and then a look tells what it is on.
+        """
+        began, spots = clock(), [Spot(one) for one in near]
+        before, way, moved = drops, (0.0, 0.0), (0.0, 0.0)
+        aside, until = False, clock() + SETTLES
+        # What was clicked last, when, how far everything has moved since then, and since when it stands still.
+        last: Spot | None = None
+        pressed, walked, stood = began, (0.0, 0.0), began
+        try:
+            while clock() < until:
+                left = [one for one in spots if not one.clicked and not one.missing]
+                if left:
+                    hands.move(left[0].drop.at)
+                    await asyncio.sleep(control.HOVER_S)
+                elif not aside:
+                    # What the game tells about a thing under the pointer can hide the names around it.
+                    hands.move(await self.free(hands, (0, BESIDE)))
+                    aside = True
+                await asyncio.sleep(0 if left else EVERY)
+                # Reading takes a while, so what counts is when the picture was taken.
+                taken = clock()
+                now = await self.look(hands, Taste())
+                step = shift(before, now, way, hands)
+                way = step or (0.0, 0.0)
+                moved, walked = _on(moved, way), _on(walked, way)
+                before = now or before
+                follow(spots, now, way, hands)
+                if (now and not step) or far(way, hands, (0, 0)) > STOOD:
+                    # It is on its way to one of them.
+                    stood = taken
+                    until = min(max(until, clock() + 2 * STAYS), began + 2 * WALK)
+                    continue
+                if last and last.clicked and not last.missing:
+                    # Another click would end the way to it.
+                    walks = far(walked, hands, (0, 0)) > STOOD
+                    if taken - max(pressed, stood) < (STAYS if walks else STARTS):
+                        continue
+                under = [
+                    one
+                    for one in spots
+                    if not one.clicked
+                    and not one.missing
+                    and one.drop.label.covers(hands.pointer)
+                ]
+                if under and taste.wants(under[0].drop.kind, under[0].drop.name):
+                    await hands.click(hands.pointer, hover=False)
+                    last, aside = under[0], False
+                    last.clicked = True
+                    pressed, walked = clock(), (0.0, 0.0)
+                    until = pressed + (SETTLES if len(left) > 1 else STAYS)
+                elif not left and all(
+                    one.missing and clock() - one.missing >= GONE for one in spots
+                ):
+                    break
+        finally:
+            # Whoever ends this early can see that, too.
+            gone = Counter[tuple[str, str]]()
+            for one in spots:
+                if one.clicked and one.missing:
+                    gone[one.drop.kind, one.drop.name] += one.drop.count
+            got.update(gone)
+            if gone:
+                self.note(
+                    f"连着捡起来了：{listed(gone)}（{len(near)} 样，{clock() - began:.1f} 秒）"
+                )
+        return moved
 
     async def goes_back(
         self,
@@ -530,15 +648,21 @@ class Looter:
         """Where the names of all things on the ground stand. A click on one of them would pick it up. Without a filter
         nobody knows that in time."""
         self.learn()
-        return (
-            [one.box for one in self.labels(image, self.every)] if self.looks else []
-        )
+        return [one.box for one in self.labels(image, self.every)] if self.looks else []
 
     async def settled(
-        self, hands: Hands, taste: Taste, without: Container[str]
+        self,
+        hands: Hands,
+        taste: Taste,
+        without: Container[str],
+        seen: Iterable[Drop] = (),
     ) -> list[Drop]:
-        """What is wanted, once it stands still. A character that walks takes the picture along."""
-        until, before = clock() + SETTLES, None
+        """What is wanted, once it stands still. A character that walks takes the picture along. What was `seen` just
+        now counts as a look, if there was something."""
+        until = clock() + SETTLES
+        before = [one for one in seen if taste.wants(one.kind, one.name)] or None
+        if before:
+            await asyncio.sleep(EVERY)
         while clock() < until:
             drops = await self.look(hands, taste, sure=True)
             drops = [drop for drop in drops if drop.name not in without]
@@ -589,7 +713,7 @@ class Looter:
         while clock() < until:
             await asyncio.sleep(EVERY)
             stopped = stops()
-            now = await self.look(hands, taste)
+            now = self.seen_last = await self.look(hands, taste)
             if step := shift(before, now, way, hands):
                 way = step
             at, *known = (_on(one, step or (0.0, 0.0)) for one in (at, *known))
@@ -862,6 +986,34 @@ def without_partner(known: list[Point], seen: list[Point], hands: Hands) -> list
             del left[here]
             used.add(there)
     return [*left.values()]
+
+
+def follow(spots: list[Spot], now: list[Drop], step: Point, hands: Hands) -> None:
+    """Takes in where things are in the next look, when everything has moved so far."""
+    for one in spots:
+        one.drop = _moved(one.drop, (0, 0), step)
+    pairs = [
+        (far(one.drop.at, hands, other.at), here, there)
+        for here, one in enumerate(spots)
+        for there, other in enumerate(now)
+        if one.drop.same(other)
+    ]
+    found: dict[int, int] = {}
+    for apart, here, there in sorted(pairs):
+        if apart < JUMP and here not in found and there not in found.values():
+            found[here] = there
+    for here, one in enumerate(spots):
+        if here in found:
+            one.drop, one.missing = now[found[here]], None
+        else:
+            one.missing = one.missing or clock()
+    # Of two that are the same, the one that is gone is the one that was clicked.
+    for one in spots:
+        if one.missing and not one.clicked:
+            for other in spots:
+                if other.clicked and not other.missing and one.drop.same(other.drop):
+                    one.clicked, other.clicked = True, False
+                    break
 
 
 def nearest(drops: Iterable[Drop], drop: Drop) -> Drop | None:

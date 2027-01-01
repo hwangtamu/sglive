@@ -12,6 +12,7 @@ by then.
 from __future__ import annotations
 
 import asyncio
+import io
 import math
 import re
 from collections.abc import AsyncIterator, Coroutine, Sequence
@@ -70,6 +71,8 @@ class Prize:
     # Whether the monster is looked for, and where nobody has to look any more.
     searching: bool = False
     looked: list[Place] = field(default_factory=list)
+    # When the last of them was picked up.
+    took: float = 0.0
 
 
 class Skills(NamedTuple):
@@ -818,7 +821,11 @@ class Clearing(Duels):
                 self.end_prize()
                 return
             waits = PATIENT if prize.picked else MORE_PATIENT
-            if prize.empty < EMPTY_LOOKS or clock() - prize.seen < waits:
+            # The rest can still be on its way down when the first of them is picked up.
+            if (
+                prize.empty < EMPTY_LOOKS
+                or clock() - max(prize.seen, prize.took) < waits
+            ):
                 return
             if not prize.picked and math.dist(prize.at, prize.was) > AT_PRIZE * UNIT:
                 # The monster there was another one.
@@ -828,11 +835,21 @@ class Clearing(Duels):
                 self.p.note("精华怪的东西还没见到，在附近找一圈")
                 prize.searching, self.planned = True, 0.0
                 return
+            if 2 * prize.picked < prize.many:
+                # Most of them have to lie somewhere else. Where it has looked already it does not go again.
+                self.p.note(f"精华只捡到 {prize.picked} 个，在附近找找其余的")
+                prize.searching, self.planned = True, 0.0
+                return
             self.end_prize()
 
     def end_prize(self) -> None:
         prize, self.prize = self.prize, None
         self.p.note(f"精华怪身上读出 {prize.many} 种精华，捡到 {prize.picked} 个")
+        if prize.picked < prize.many and self.image is not None:
+            # That tells later what was still there.
+            file = io.BytesIO()
+            self.image.convert("RGB").save(file, "JPEG", quality=90)
+            self.keep("essences", file.getvalue(), "精华没捡够")
         self.planned, self.valued_at = 0.0, clock()
 
     def near_shrines(self) -> list[Sign]:
@@ -1568,7 +1585,10 @@ class Clearing(Duels):
         looter = self.p.companion.looter
         stays = clock() < self.stays_until or self.at_prize() or self.at_spoils()
         if self.search is None:
-            if stays or clock() - self.searched > LOOTS:
+            # On the way around for what is missing it would walk past it.
+            searching = self.prize and self.prize.searching
+            often = LOOKS_AGAIN if searching else LOOTS
+            if stays or clock() - self.searched > often:
                 self.searched = clock()
                 look = looter.look(self.hands, looter.taste or loot.Taste())
                 self.search = asyncio.create_task(look)
@@ -1627,6 +1647,7 @@ class Clearing(Duels):
         if many:
             prize = self.prize
             prize.picked, prize.empty = prize.picked + many, 0
+            prize.took = clock()
             if prize.searching:
                 prize.searching, prize.at, prize.seen = False, self.chart.at, clock()
 

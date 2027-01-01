@@ -425,10 +425,13 @@ async def click_at(
     double: bool = False,
     modifiers: Sequence[str] = (),
     flags: int = 0,
+    hover: bool = True,
 ) -> None:
-    """Clicks with the modifiers held for the click. `flags` are those of keys that are down already."""
+    """Clicks with the modifiers held for the click. `flags` are those of keys that are down already. Without `hover`
+    the pointer has rested there already."""
     _mouse("Moved", x, y, right)
-    await asyncio.sleep(HOVER_S)
+    if hover:
+        await asyncio.sleep(HOVER_S)
     async with _holding(modifiers) as held:
         for count in range(1, 3 if double else 2):
             _mouse("Down", x, y, right, count, held | flags)

@@ -475,6 +475,33 @@ def test_nobody_leaves_before_the_essences_are_there(field: Battle, words) -> No
     assert not looter.lying and left == [2, 0] and field.killed == 2
 
 
+class Apart(Dropped):
+    """One of the essences lies where the monster has died, and the others lie farther away."""
+
+    async def look(self, hands, taste) -> list[Drop]:
+        if self.cleared == 1:
+            first = self.field.land.spots["S"]
+            self.at = first[0] + 2.5 * CELL, first[1] + 3.2 * CELL
+        return await super().look(hands, taste)
+
+
+def test_the_essences_that_are_missing_are_looked_for(field: Battle, tmp_path) -> None:
+    held(
+        field, 3, 1, *(f"Wailing Essence of {what}" for what in ("Fear", "Rage", "Woe"))
+    )
+    looter = Apart(field, field.prisoners[0].at, 3)
+    clear(field, "清图", looter)
+    assert not looter.lying and not [*tmp_path.rglob("essences/*.jpg")]
+
+
+def test_a_picture_is_kept_if_essences_are_missing(field: Battle, tmp_path) -> None:
+    held(
+        field, 3, 1, *(f"Wailing Essence of {what}" for what in ("Fear", "Rage", "Woe"))
+    )
+    clear(field, "清图", Dropped(field, field.prisoners[0].at, 1))
+    assert len([*tmp_path.rglob("essences/*.jpg")]) == 1
+
+
 def test_a_monster_out_of_sight_is_looked_for(field: Battle, monkeypatch) -> None:
     """Nothing of it can be seen from where it was."""
     held(field, 3, 1, "Wailing Essence of Fear")
