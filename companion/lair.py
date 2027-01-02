@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from companion import places
 from companion.chart import EXIT, FATE, UNIT, Goal, Place, Sign, Ways
-from companion.fates import POT, WITCH, Fates, held, shown
+from companion.fates import CHOOSE, INVOKE, POT, WITCH, Fates, held, shown
 from companion.ocr import Word, letters
 from companion.play import Action, View
 from companion.wander import BESIDE, LABEL_DELAY, LOWEST, OFTEN, READABLE, TICK, Walk
@@ -27,8 +27,9 @@ NEAR, REACH, WAY, TRIES = 0.25, 0.5, 45.0, 2
 # The fight that counts comes after she has invoked something, so for so many seconds the monsters that died before that
 # are not taken for the boss.
 AROUND_HER, THERE, CALLS, AWAITED = 0.45, 0.15, 5, 90.0
-# So long nothing is invoked while the character has no link to a mercenary. After that the boss is fought as it is.
-WAITS_FOR_HELP = 30.0
+# So long nothing is invoked before the shield is back and the link is there. After that it is enough that the mercenary
+# is there. Without anybody the boss is fought as it is after the second time.
+WAITS_FOR_HELP, WAITS_ALONE = 6.0, 30.0
 # What is written can be too low in the window from there. After one that was not to be had it goes so close.
 CLOSER = 0.32
 # How long it takes at most until the character is behind the door after a click on it.
@@ -311,6 +312,10 @@ class Lair(Walk):
         self.halt()
         await self.stand()
         await self.read_now()
+        if self.has_opened(what):
+            # A click on the way has hit it. Nothing is written over it while its window is open.
+            p.note("命运的窗口已经开着")
+            return True
         word = self.written(what)
         if word is None:
             return False
@@ -350,30 +355,43 @@ class Lair(Walk):
         if self.pot_tries > TRIES:
             self.leave_pot(sign, "没选成命运")
 
+    def has_opened(self, what: str) -> bool:
+        """Whether the window is open that a click on these words brings up."""
+        kind = shown(self.p.view.words, self.p.view.size).kind
+        if kind or what == WITCH:
+            return kind == (INVOKE if what == WITCH else CHOOSE)
+        # The button is not always read.
+        wide, high = self.p.view.size
+        return any(
+            letters(word.text) == "fates"
+            and abs(word.centre[0] / wide - 0.5) < 0.1
+            and word.centre[1] / high < 0.5
+            for word in self.p.view.words
+        )
+
     async def late_window(self) -> bool:
         """The window of a cauldron can open after nobody has waited for it any longer. That is no conversation."""
-        wide, high = self.p.view.size
-        for word in self.p.view.words:
-            x, y = word.centre[0] / wide, word.centre[1] / high
-            if letters(word.text) == "fates" and abs(x - 0.5) < 0.1 and y < 0.5:
-                self.p.note("命运的窗口现在才打开")
-                if name := await self.fates.take():
-                    self.chosen.append(name)
-                    self.valued_at, self.counted_at = self.time(), 0.0
-                    # Nobody has to wait there any longer, or to come back.
-                    if at := (
-                        self.guarded.at if self.guarded else self.pot and self.pot[0]
-                    ):
-                        self.leave_pot(Sign(at))
-                self.planned = 0.0
-                return True
-        return False
+        if not self.fates or not self.has_opened(POT):
+            return False
+        self.p.note("命运的窗口现在才打开")
+        if name := await self.fates.take():
+            self.chosen.append(name)
+            self.valued_at, self.counted_at = self.time(), 0.0
+            # Nobody has to wait there any longer, or to come back.
+            if at := (self.guarded.at if self.guarded else self.pot and self.pot[0]):
+                self.leave_pot(Sign(at))
+        self.planned = 0.0
+        return True
 
     async def hush(self) -> bool:
         return await self.late_window() or await super().hush()
 
     def helped(self) -> bool:
         """Whether there is somebody who fights for the character."""
+        return True
+
+    def accompanied(self) -> bool:
+        """Whether that somebody is there at least."""
         return True
 
     def prepared(self) -> bool:
@@ -390,9 +408,11 @@ class Lair(Walk):
             self.alone_since = now
             what = "护盾还没满" if self.helped() else "还没链接上佣兵"
             self.p.note(f"{what}，先不召唤命运")
-        elif now - self.alone_since > WAITS_FOR_HELP:
-            what = "护盾一直没满" if self.helped() else "一直没链接上佣兵"
-            self.give_up_witch(f"{what}，不召唤命运")
+        elif now - self.alone_since > WAITS_FOR_HELP and self.accompanied():
+            self.p.note("不再等了，佣兵在，直接召唤")
+            return True
+        elif now - self.alone_since > WAITS_ALONE:
+            self.give_up_witch("一直没看到佣兵，不召唤命运")
         return False
 
     async def call_witch(self) -> None:

@@ -655,6 +655,10 @@ class Navigator:
         p.in_front()
         if self.area != origin or scene.titled(self.seen):
             raise Stopped("区域或窗口变了，已停止回城。")
+        if scene.covered(self.seen):
+            # A window without a title lies over the inventory.
+            p.note("先关掉挡着的窗口")
+            await p.press("space")
         await p.press("i")
         if letters(self.seen.right) != "inventory":
             raise Stopped("没能打开背包检查回城卷轴。")

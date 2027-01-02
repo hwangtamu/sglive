@@ -77,7 +77,7 @@ AROUND = 0.35
 BUTTONS = (0.3, 0.75, 0.7, 0.9)
 # From so far away they can be clicked, how long it takes until the window is there, how often that is tried, and how
 # long the character waits before that for its shield and its link.
-REACH, OPENS, TRIES, RESTS, RESTS_UNLINKED = 0.45, 3.0, 3, 10.0, 25.0
+REACH, OPENS, TRIES, RESTS, RESTS_UNLINKED = 0.45, 3.0, 3, 3.0, 6.0
 # If the window opens when nobody waits for it any longer, it belongs to somebody no farther away than this.
 THEIRS = 1.0
 # Their window covers the bar over the character, so nobody can tell whether it is fit for a fight. What was seen so
@@ -405,10 +405,12 @@ class Duels(Lair):
         if not self.well() and waited < RESTS:
             return
         if not self.linked:
-            # Without the link the character would fight alone.
-            if waited > RESTS_UNLINKED:
-                self.pass_mercenary(sign, "没链接上自己的佣兵，不敢开打", later=True)
-            return
+            # The own mercenary wins without the link too, but the character does not fight alone.
+            if waited <= RESTS_UNLINKED:
+                return
+            if not self.accompanied():
+                self.pass_mercenary(sign, "没看到自己的佣兵，不敢开打", later=True)
+                return
         p.companion.show("挑战佣兵……")
         self.shown = ""
         window = await self.open_window(sign)

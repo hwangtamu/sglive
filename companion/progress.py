@@ -21,7 +21,7 @@ COUNT = re.compile(rf"(?<![第上下{DIGITS}])([{DIGITS}]+|(?<!\d)\d+)[张个]")
 TAKE = re.compile(rf"拿|取(?!消)|掏|抽|给我|[来要](?=[{DIGITS}\d张个])")
 SEVERAL = re.compile("全|都|所有|每|几|些|多")
 # "T16" and "T十六", "16 级" and "十六阶". T17 is the highest there is.
-TIER = re.compile(rf"[Tt](\d+|[{DIGITS}]+)|(\d+|[{DIGITS}]+)[级阶]")
+TIER = re.compile(rf"[Tt](?:[Ii][Ee][Rr])?(\d+|[{DIGITS}]+)|(\d+|[{DIGITS}]+)[级阶]")
 HIGHEST_TIER = 17
 # English words name an area of the Atlas, except for these.
 WORDS = re.compile("[A-Za-z][A-Za-z' ]+[A-Za-z]")
