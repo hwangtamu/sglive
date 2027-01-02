@@ -139,6 +139,10 @@ BELLY, BELLY_RED, NECK, POT = ((9, 12), (6, 9)), 40, 20, ((14, 22), 5)
 # and so many pixels of it are golden. Heaps of gold and other things have signs of the same colour and size, but no
 # swords. On 900 pictures the 77 coins came to 0.5 at least, and the 35 others to 0.4 at most.
 COIN, COIN_GOLD = (12, 17), 110
+# When the small map is zoomed in a notch, its signs are about a fifth larger and no longer fit the shapes above:
+# shrunk by this much they do again, so they are also looked for shrunk. The coin is known by a range of sizes and
+# still fits zoomed, so it needs no second look.
+ZOOMED = 0.83
 SWORDS = Drawn(
     (11, 11),
     (
@@ -343,19 +347,41 @@ def read(square: np.ndarray) -> Marks:
     hidden[y - 8 : y + 9, x - 8 : x + 9] = 1
     hidden[outside] = 1
     golder = np.maximum(np.minimum(red, green) - blue, 0)
+
+    def shaped(bluer, golder, red, green, blue):
+        """The signs that are known by their shape, in a picture of this size."""
+        found = [
+            (kind, sign.size, at)
+            for kind, sign, colour in (
+                (ESSENCE, CRYSTALS, bluer),
+                (SHRINE, BOWL, golder),
+            )
+            for at in _find(sign, colour)
+        ]
+        return found + [(FATE, POT[0], at) for at in _pots(red, green, blue)]
+
+    drawn = shaped(bluer, golder, red, green, blue)
+    # The same signs again with the map shrunk, in case it is zoomed in a notch. What is found at the usual size
+    # counts, and a shrunk find beside it is the same sign.
+    small = cv2.resize(square, None, fx=ZOOMED, fy=ZOOMED, interpolation=cv2.INTER_AREA)
+    theirs = small.astype(np.float32)
+    red_s, green_s, blue_s = (theirs[..., n] for n in range(3))
+    for kind, (wide, high), at in shaped(
+        np.minimum(green_s, blue_s) - red_s,
+        np.maximum(np.minimum(red_s, green_s) - blue_s, 0),
+        red_s,
+        green_s,
+        blue_s,
+    ):
+        at = at[0] / ZOOMED, at[1] / ZOOMED
+        if all(
+            kind != other or math.dist(at, there) > wide
+            for other, _, there in drawn
+        ):
+            drawn.append((kind, (round(wide / ZOOMED), round(high / ZOOMED)), at))
     drawn = [
-        (kind, sign, at)
-        for kind, sign, colour in (
-            (ESSENCE, CRYSTALS, bluer),
-            (SHRINE, BOWL, golder),
-        )
-        for at in _find(sign, colour)
-        if not outside[round(at[1]), round(at[0])]
-    ]
-    drawn = [(kind, sign.size, at) for kind, sign, at in drawn]
-    drawn += [
-        (FATE, POT[0], at)
-        for at in _pots(red, green, blue)
+        (kind, size, at)
+        for kind, size, at in drawn
         if not outside[round(at[1]), round(at[0])]
     ]
     drawn += [

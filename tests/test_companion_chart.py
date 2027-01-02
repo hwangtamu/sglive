@@ -284,6 +284,26 @@ def test_signs_that_are_known_by_their_shape(
         assert not marks.signs[other] and not marks.far[other]
 
 
+@pytest.mark.parametrize(
+    "kind, draw", [(ESSENCE, _crystals), (SHRINE, _bowl), (FATE, _pot)]
+)
+def test_signs_are_known_when_the_map_is_zoomed_in(
+    game: Wilds, kind: str, draw
+) -> None:
+    # Zoomed in a notch, every sign is about a fifth larger and fits none of the shapes at its own size.
+    picture = chart.square(game.corner(0, 0.27)[0]).copy()
+    patch = np.zeros((80, 80, 3), np.uint8)
+    patch[:] = picture[230, 160]
+    draw(patch, 40, 40)
+    large = cv2.resize(patch, None, fx=1.2, fy=1.2, interpolation=cv2.INTER_LINEAR)
+    picture[230 - 48 : 230 + 48, 160 - 48 : 160 + 48] = large
+    marks = chart.read(picture)
+    assert len(marks.signs[kind]) == 1
+    assert near(marks.signs[kind][0], (160, 230)) < 3
+    for other in {ESSENCE, SHRINE, FATE} - {kind}:
+        assert not marks.signs[other] and not marks.far[other]
+
+
 def test_letters_that_shine_through_are_no_signs(game: Wilds) -> None:
     game.loaded = 0.0
     picture = chart.square(game.corner(0, 0.27)[0]).copy()
