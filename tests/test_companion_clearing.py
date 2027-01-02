@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from types import SimpleNamespace
 
@@ -100,10 +101,35 @@ def test_the_sign_of_the_link_is_found_behind_many_others(field: Battle) -> None
     assert field.links == 1
 
 
+def profile() -> dict:
+    path = wander.PICTURE.with_name("clear-profiles.jsonl")
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def test_profile_write_failure_does_not_hide_stop(field: Battle, monkeypatch) -> None:
+    attempts = []
+
+    async def stop(work):
+        raise clearing.Stopped("测试中断")
+
+    def fail(path, row):
+        attempts.append(row["status"])
+        raise OSError("disk full")
+
+    monkeypatch.setattr(clearing.Clearing, "go", stop)
+    monkeypatch.setattr(clearing.profiling, "save", fail)
+    assert clear(field).said.endswith("测试中断")
+    assert attempts == ["中断"]
+
+
 def test_a_map_is_cleared(field: Battle) -> None:
     for x, y in ((3, 1), (3.4, 1.2), (8, 3), (8.3, 3.5), (9, 4)):
         at(field, x, y, life=0.8, bite=0.05)
     played = clear(field)
+    row = profile()
+    assert row["area"] == "Strand" and row["status"] == "完成"
+    assert row["total_ms"] == sum(row["phases_ms"].values())
+    assert row["phases_ms"]["combat"] > 0 and row["phases_ms"]["travel"] > 0
     assert field.killed == 5 and not field.monsters
     assert field.linked and field.links == 1
     assert "0 monsters remain." in field.chat
@@ -473,6 +499,9 @@ def test_nobody_leaves_before_the_essences_are_there(field: Battle, words) -> No
     field.let_out, looter = let_out, Dropped(field, away, 2)
     clear(field, words, looter)
     assert not looter.lying and left == [2, 0] and field.killed == 2
+    row = profile()
+    assert row["essences"] == row["released"] == 2
+    assert row["pickups"] >= 2 and row["phases_ms"]["release"] > 0
 
 
 class Apart(Dropped):
@@ -573,6 +602,7 @@ def test_a_death_is_noticed_while_it_gets_away(field: Battle, monkeypatch) -> No
 
     monkeypatch.setattr(field, "shown", dead)
     assert "角色死了" in clear(field).said
+    assert profile()["status"] == "死亡"
     # It does not try to walk for long.
     assert field.clock() - died[0] < 6
 
@@ -818,6 +848,7 @@ def test_the_player_can_stop_it_during_a_fight(field: Battle) -> None:
 
     field.then[25] = pull
     assert clear(field).said.endswith("你动了鼠标，我先停手。")
+    assert profile()["status"] == "中断"
     assert not field.right
 
 

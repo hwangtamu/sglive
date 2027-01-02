@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 
-from companion import bars, control, essences, loot, ocr, places, scene, wander
+from companion import bars, control, essences, loot, ocr, places, profiling, scene, wander
 from companion.bars import Bar
 from companion.chart import (
     ESSENCE,
@@ -298,13 +298,36 @@ async def clear(
         every=every,
         mercenaries=mercenaries,
     )
+    state = p.companion.journal.state
+    area, run_id = state.area_name or guide.area, state.run_id
+    status = "异常"
     try:
-        await work.go()
-    except Explored:
-        pass
-    p.changed = True
-    minutes = max(1, round((clock() - begin) / 60))
-    left = await work.remaining()
+        try:
+            await work.go()
+        except Explored:
+            pass
+        p.changed = True
+        minutes = max(1, round((clock() - begin) / 60))
+        work.profile.switch("finish")
+        left = await work.remaining()
+        status = "完成"
+    except wander.Dead:
+        status = "死亡"
+        raise
+    except (Stopped, asyncio.CancelledError):
+        status = "中断"
+        raise
+    finally:
+        try:
+            row = work.profile.result(
+                area=area, run_id=run_id, status=status, released=work.freed_ones,
+                orbs=work.used, every=every, boss=boss, fates=fates,
+                mercenaries=mercenaries, vaal_orbs=vaal_orbs,
+            )
+            profiling.save(wander.PICTURE.with_name(profiling.REPORT.name), row)
+            p.note(profiling.summary(row))
+        except Exception as error:
+            p.note(f"没能记录清图性能：{error}")
     done = ALL_WALKED if every else ALL_OF_VALUE
     if work.no_room:
         left = f"背包满了，留在地上的有：{'、'.join(work.no_room)}。{left}"
@@ -351,6 +374,7 @@ class Clearing(Duels):
             fates=fates and not only_shrines,
             mercenaries=mercenaries and not only_shrines,
         )
+        self.profile = profiling.Profile(clock)
         self.skills = skills
         # Whether every monster is wanted, or only what is of value.
         self.every = every
@@ -439,20 +463,40 @@ class Clearing(Duels):
 
     # ---- What there is to do
 
+    async def look(self) -> bool:
+        visible = await super().look()
+        if visible and self.chart.trail:
+            x, y = self.chart.at
+            self.profile.position(x / UNIT, y / UNIT)
+        return visible
+
+    async def get_free(self) -> None:
+        self.profile.switch("unstuck")
+        await super().get_free()
+
+    async def find_map(self) -> None:
+        self.profile.switch("unstuck")
+        await super().find_map()
+
     async def busy(self) -> bool:
         if not await self.glance():
             return False
         if self.low > 1:
+            self.profile.switch("recovery")
             await self.flee()
             return True
         self.mind_prize()
         prey = self.prey()
-        if self.unlinked >= UNLINKED and await self.link():
-            return True
+        if self.unlinked >= UNLINKED:
+            self.profile.switch("recovery")
+            if await self.link():
+                return True
         if prey:
+            self.profile.switch("combat")
             await self.strike(prey)
             return True
         if self.striking:
+            self.profile.switch("combat")
             if clock() - self.last_prey > QUIET:
                 self.halt()
                 # What they have dropped lies there now.
@@ -462,15 +506,18 @@ class Clearing(Duels):
             return True
         fresh = self.duel or self.spoils
         if not fresh and (shrine := self.beside_shrine()):
+            self.profile.switch("mechanics")
             await self.touch(shrine)
             return True
         if self.only_shrines:
             return False
+        self.profile.switch("mechanics")
         if await self.at_duel():
             return True
         if self.prize or self.spoils:
             return await self.collect()
         if held := self.beside_held():
+            self.profile.switch("release")
             await self.release(held)
             return True
         if not self.duel and (other := self.beside_mercenary()):
@@ -1467,6 +1514,7 @@ class Clearing(Duels):
     # ---- Walking
 
     async def steer(self) -> None:
+        self.profile.switch("return" if self.profile.returning else "travel")
         if self.only_shrines and self.goal is None:
             self.none_since = self.none_since or clock()
             if clock() - self.none_since > NO_SHRINE:
@@ -1483,6 +1531,7 @@ class Clearing(Duels):
         if math.hypot(across, down) > FREE_AHEAD and (company or self.low > 1):
             self.dashed = self.free_since = now
             await control.press_key(self.skills.dash)
+            self.profile.dashes += 1
 
     def check(self, state: str) -> None:
         try:
@@ -1584,6 +1633,8 @@ class Clearing(Duels):
         after a fight it stays. Gives whether it has to stand still."""
         looter = self.p.companion.looter
         stays = clock() < self.stays_until or self.at_prize() or self.at_spoils()
+        if stays:
+            self.profile.switch("wait")
         if self.search is None:
             # On the way around for what is missing it would walk past it.
             searching = self.prize and self.prize.searching
@@ -1612,11 +1663,19 @@ class Clearing(Duels):
                 self.no_spoils(looked)
             return stays
         self.halt()
+        self.profile.switch("pickup")
+        self.profile.pickups += 1
         looter.trader.attach(self.p.process)
         said = await self.alongside(looter.clear(looter.taste or loot.Taste()))
         self.p.note(f"拾取：{said}")
         now = clock()
         just = getattr(looter, "just", {})
+        if just:
+            self.profile.essences += sum(
+                n for (_, name), n in just.items() if "Essence" in name
+            )
+        elif said.startswith(loot.PICKED.split("{")[0]):
+            self.profile.essences += essences_in(said.partition("。")[0])
         self.picked_up(name for _, name in just)
         if said == MONSTERS_COME:
             if self.prize:
@@ -1698,6 +1757,8 @@ class Clearing(Duels):
 
     def begin_again(self, why: str) -> None:
         near = self.prize and math.dist(self.prize.at, self.chart.at) < UNIT
+        self.profile.rebuilds[why] += 1
+        self.profile.reset_route()
         super().begin_again(why)
         if near:
             # It has to be around here.

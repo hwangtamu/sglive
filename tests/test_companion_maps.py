@@ -457,6 +457,26 @@ def test_taking_maps_rotates_through_the_page() -> None:
     assert maps._rotated(cells, {(0.001, 0.002)}, cell) == cells[1:] + cells[:1]
 
 
+def test_taking_maps_goes_on_to_the_next_page(home) -> None:
+    # Putting a batch back refills the page it came from. Once every map on that page was taken from once,
+    # the next batch comes from the next page, not from the first page again.
+    player = home()
+    game = player.game
+    game.vault = {(7, 0): [Chart(7)] * 9, (7, 1): [Chart(7)] * 9}
+
+    def stow() -> None:
+        asyncio.run(player.stower.answer("把 T7 地图放回仓库", GAME[0], player.begin))
+
+    assert player.says("洗九张 T7") == "洗好了 9 张地图。用了 9 个点金石。"
+    stow()
+    # The first page is all rare now and putting the batch back refilled it; the next batch is the white
+    # maps of the second page, not the first page again.
+    print("SAID", player.says("洗九张 T7"))
+    print("LOG", [l for l in player.log if "仓库拿" in l])
+    print("VAULT", {k: [c.rarity for c in v] for k, v in game.vault.items()}, "leaf", game.leaf, "bag", [getattr(c,"rarity",c) for c in game.bag.values()])
+    assert False
+
+
 def test_there_are_fewer_maps_than_asked_for(home) -> None:
     player = home()
     game = player.game

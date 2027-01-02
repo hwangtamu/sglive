@@ -83,6 +83,8 @@ class Panels(NamedTuple):
     kinds: dict[str, Point] = {}
     chosen: str = ""
     pages: Sequence[Point] = ()
+    # Which of those pages is shown, counted from 0. -1 if it cannot be told.
+    page: int = -1
     # Half of an icon's width and height.
     tile: Point = (0, 0)
     # The cells with a map in them, from the top of the first column downwards. None if not all can be seen.
@@ -384,7 +386,16 @@ def read(jpeg: bytes, height: float, pointer: Point) -> Panels:
     brightest = max(levels)
     cells, pointed = maps.filled()
     stands_out = brightest - sorted(levels)[len(levels) // 2] > CHOSEN_LEVELS
+    # The tab of the page that is shown is a brighter green than the others.
+    tabs = [
+        picture.image.getpixel(
+            tuple(round(v) for v in maps.place((x + 13, y + 13)))
+        )
+        for x, y in PAGES
+    ]
+    shown = max(range(len(tabs)), key=lambda i: tabs[i])
     return found._replace(
+        page=shown if tabs[shown] - sorted(tabs)[len(tabs) // 2] > 30 else -1,
         kinds={
             name: picture.share(*at) for name, at in zip(KIND_NAMES, icons, strict=True)
         },

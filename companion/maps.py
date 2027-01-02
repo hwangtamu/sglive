@@ -530,10 +530,18 @@ class Mapper:
         # was none.
         self.last_tier = last_tier
         self.desk = Desk(trader)
-        # The cells of the map tab that maps of each tier were taken from last, across requests. Putting maps back
-        # fills the same cells again, so without this a batch that does not fit in the inventory would take the same
-        # maps every time and never reach the ones behind them.
-        self.taken_from: dict[int, set[Point]] = {}
+        # The cells of the map tab that maps of each tier were taken from last, across requests, by page. Putting
+        # maps back fills the same cells again, so without this a batch that does not fit in the inventory would
+        # take the same maps every time and never reach the ones behind them. A tier has several pages, and
+        # putting maps back refills the page they came from, so the page that is being worked through is kept
+        # too: when every map on it was taken from once, the next batch goes to the next page instead of
+        # starting the first page again.
+        self.taken_from: dict[tuple[int, int], set[Point]] = {}
+        self.page_of: dict[int, int] = {}
+        # The page last shown for each tier, so its tab is only clicked when another page is wanted.
+        self.shown_page: dict[int, int] = {}
+        # How many maps each page held when it was fullest, so a page is only left once that many were taken.
+        self.page_total: dict[tuple[int, int], int] = {}
         # What the page for currency shows that there is none of.
         self.used_up: set[str] = set()
         # The last request, and the place on the Atlas that was opened last.
@@ -1041,28 +1049,60 @@ class Mapper:
             self.stuck = True
             return []
         before, new, tries = page.bag, list[Point](), 0
-        others = iter(page.pages)
-        taken_from = self.taken_from.setdefault(tier, set())
+        pages = list(page.pages)
+        others = iter(enumerate(pages))
+        # The page that is shown first is the one worked through first. Choosing the tier again can put the
+        # first page back on show, so what is shown is read from the picture, not remembered: if it is not
+        # the page being worked through, its tab is clicked below.
+        if tier not in self.page_of and page.page >= 0:
+            self.page_of[tier] = page.page
+        at_page = self.page_of.setdefault(tier, 0)
+        self.shown_page[tier] = page.page
         while len(new) < count and tries < TRIES and page.bag_free:
+            if pages and self.shown_page.get(tier) != at_page:
+                await hands.click(pages[at_page])
+                self.shown_page[tier] = at_page
+                page = await self.turned(
+                    lambda now, at_page=at_page: now.page in (-1, at_page) and now.maps
+                )
+                continue
             if not page.maps:
-                # There are several pages for each tier.
-                if not (at := next(others, None)):
+                # There are several pages for each tier, and this one is empty.
+                if not (other := next(others, None)):
                     break
-                await hands.click(at)
+                at_page = self.page_of[tier] = other[0]
+                self.shown_page[tier] = at_page
+                await hands.click(other[1])
                 page = await self.turned(lambda now: now.maps)
                 continue
-            ordered = _rotated(page.maps, taken_from, page.cell)
-            if taken_from and all(
+            taken_from = self.taken_from.setdefault((tier, at_page), set())
+            total = self.page_total[(tier, at_page)] = max(
+                self.page_total.get((tier, at_page), 0), len(page.maps)
+            )
+            if len(taken_from) >= total and all(
                 _was_taken(at, taken_from, page.cell) for at in page.maps
             ):
-                # Every cell here was taken from once, so the next round starts at the front again.
-                taken_from.clear()
-            elif taken_from:
+                # Every map on this page was taken from once. Putting them back refilled this page, so go on
+                # to the next one; after the last page the round starts at the first page again.
+                if at_page + 1 < len(pages):
+                    at_page = self.page_of[tier] = at_page + 1
+                    self.note(f"从仓库拿 {name}：这一页拿完了，去第 {at_page + 1} 页")
+                    continue
+                self.taken_from = {
+                    key: cells
+                    for key, cells in self.taken_from.items()
+                    if key[0] != tier
+                }
+                at_page = self.page_of[tier] = 0
+                self.note(f"从仓库拿 {name}：{len(pages)} 页都拿完了，回到第 1 页")
+                continue
+            ordered = _rotated(page.maps, taken_from, page.cell)
+            if taken_from:
                 fresh = len(page.maps) - sum(
                     _was_taken(at, taken_from, page.cell) for at in page.maps
                 )
                 self.note(
-                    f"从仓库拿 {name}：这一页 {len(page.maps)} 张，先拿没拿过的 {fresh} 张"
+                    f"从仓库拿 {name} 第 {at_page + 1} 页：这一页 {len(page.maps)} 张，先拿没拿过的 {fresh} 张"
                 )
             chosen = ordered[: count - len(new)]
             await hands.click_each(chosen, "ctrl")
@@ -1073,11 +1113,13 @@ class Mapper:
                 or not now.bag_free
             )
             now = _new(page, before)
-            # The clicks are in order, so the ones that came are the first of those that were clicked.
-            taken_from.update(chosen[: len(now) - len(new)])
+            # Every cell that was clicked counts as taken from, even if fewer maps arrived than were clicked:
+            # the ones that came need not be the first clicked, and a cell left unrecorded would keep this
+            # page from ever counting as done, so batches would stay on it forever.
+            taken_from.update(chosen)
             tries += len(now) == len(new)
             new = now
-        self.note(f"从仓库拿 {name}：要 {count} 张，拿到 {len(new)} 张")
+        self.note(f"从仓库拿 {name} 第 {at_page + 1} 页：要 {count} 张，拿到 {len(new)} 张")
         self.full, self.stuck = not page.bag_free, bool(page.maps) and not new
         if not new:
             return []
