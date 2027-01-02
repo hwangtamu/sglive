@@ -388,12 +388,10 @@ def read(jpeg: bytes, height: float, pointer: Point) -> Panels:
     stands_out = brightest - sorted(levels)[len(levels) // 2] > CHOSEN_LEVELS
     # The tab of the page that is shown is a brighter green than the others.
     tabs = [
-        picture.image.getpixel(
-            tuple(round(v) for v in maps.place((x + 13, y + 13)))
-        )
+        picture.image.getpixel(tuple(round(v) for v in maps.place((x + 13, y + 13))))
         for x, y in PAGES
     ]
-    shown = max(range(len(tabs)), key=lambda i: tabs[i])
+    shown = max(range(len(tabs)), key=tabs.__getitem__)
     return found._replace(
         page=shown if tabs[shown] - sorted(tabs)[len(tabs) // 2] > 30 else -1,
         kinds={

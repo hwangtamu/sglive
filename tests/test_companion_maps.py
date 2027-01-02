@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from companion import atlas, cards, landmarks, maps, ocr, stow, trade
+from companion import atlas, cards, landmarks, maps, ocr, panels, stow, trade
 from companion.atlas import WHITE
 from companion.cards import MAGIC, RARE, UNIQUE
 from companion.icons import Icons
@@ -451,15 +451,41 @@ def test_maps_come_out_of_the_stash(home) -> None:
     assert not game.used
 
 
-def test_taking_maps_rotates_through_the_page() -> None:
-    # A batch that does not fit in the inventory leaves the rest of the page behind, and putting the batch back fills
-    # the same cells again. The next batch therefore starts with the cells that were not taken from yet.
+def test_maps_that_were_taken_before_are_known() -> None:
     cells = [(at / 10, 0.0) for at in range(5)]
     cell = (0.1, 0.1)
-    assert maps._rotated(cells, set(), cell) == cells
-    assert maps._rotated(cells, {cells[0], cells[1]}, cell) == cells[2:] + cells[:2]
+    assert maps._fresh(cells, set(), cell) == cells
+    assert maps._fresh(cells, {cells[0], cells[1]}, cell) == cells[2:]
     # The grid is found afresh in every picture, so a cell can stand a little differently.
-    assert maps._rotated(cells, {(0.001, 0.002)}, cell) == cells[1:] + cells[:1]
+    assert maps._fresh(cells, {(0.001, 0.002)}, cell) == cells[1:]
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_batches_go_on_to_the_next_page(home, monkeypatch, marked: bool) -> None:
+    """Putting a batch back fills the page again that it came from. The next one has to come from where nothing was
+    taken, and after the last page it begins anew."""
+    player = home()
+    game = player.game
+    game.vault = {(7, 0): [Chart(7)] * 4, (7, 1): [Chart(7)] * 4}
+    if not marked:
+        # Nobody can tell from the picture which page is shown.
+        read = panels.read
+        monkeypatch.setattr(
+            panels, "read", lambda *those: read(*those)._replace(page=-1)
+        )
+
+    def rare() -> int:
+        player.stower.trader.attach(GAME[0])
+        asyncio.run(player.stower.answer("把 T7 地图放回仓库", GAME[0], player.begin))
+        assert sum(map(len, game.vault.values())) == 8
+        return sum(one.rarity == RARE for those in game.vault.values() for one in those)
+
+    for _ in range(2):
+        assert "洗好了 4 张地图" in player.says("从仓库拿四张 T7 洗了")
+        done = rare()
+    assert done == 8
+    # Everything was taken once. It still gives some.
+    assert "有 4 张本来就能用" in player.says("从仓库拿四张 T7 洗了")
 
 
 def test_taking_maps_goes_on_to_the_next_page(home) -> None:
@@ -476,10 +502,9 @@ def test_taking_maps_goes_on_to_the_next_page(home) -> None:
     stow()
     # The first page is all rare now and putting the batch back refilled it; the next batch is the white
     # maps of the second page, not the first page again.
-    print("SAID", player.says("洗九张 T7"))
-    print("LOG", [l for l in player.log if "仓库拿" in l])
-    print("VAULT", {k: [c.rarity for c in v] for k, v in game.vault.items()}, "leaf", game.leaf, "bag", [getattr(c,"rarity",c) for c in game.bag.values()])
-    assert False
+    assert player.says("洗九张 T7") == "洗好了 9 张地图。用了 9 个点金石。"
+    assert [one.rarity for one in game.vault[7, 0]] == [RARE] * 9
+    assert not game.vault[7, 1]
 
 
 def test_there_are_fewer_maps_than_asked_for(home) -> None:

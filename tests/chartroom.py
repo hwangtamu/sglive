@@ -445,6 +445,9 @@ class Chartroom(Hideout):
                 ground = (230, 170, 60) if tier == self.chosen else (20, 20, 20)
                 pen.rectangle((x - 25, y - 25, x + 25, y + 25), ground)
                 draw_item(image, x, y, tier, 38)
+            for number, (x, y) in enumerate(self.leaves()):
+                green = (110, 190, 40) if number == self.leaf else (50, 90, 20)
+                pen.rectangle((x - 20, y - 14, x + 20, y + 14), green)
             for number, at in self.grid().items():
                 draw_item(image, *at, self.chosen, 38)
         elif self.page == self.currency:
