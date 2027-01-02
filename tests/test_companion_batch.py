@@ -66,12 +66,33 @@ def lying(player: Batches) -> list[Chart]:
         ("重铸蓝色地图", BLUE, {}),
         ("把仓库里的蓝色地图重铸了", BLUE, {}),
         ("鉴定并重铸蓝色地图", BLUE, {}),
+        ("把仓库里的Tier7地图洗一下", ROLL, {"tier": 7}),
+        ("把仓库里的 tier 7 地图点金", ROLL, {"tier": 7}),
+        ("批量洗Tier7地图", ROLL, {"tier": 7}),
+        ("把仓库里的T7地图洗成黄图", ROLL, {"tier": 7}),
     ],
 )
 def test_words_about_many_maps(text: str, what: str, meant: dict) -> None:
     task = hear(text)
     assert task and task.what == what and not task.here
     assert task.order == maps.Order(**{"rolls": True, "count": ALL, **meant})
+
+
+@pytest.mark.parametrize(
+    "text, what, pages",
+    [
+        ("把1-6页的Tier7地图洗成稀有地图", ROLL, (1, 6)),
+        ("洗仓库第一到三页的 T7 地图", ROLL, (1, 3)),
+        ("把第2页的T7地图洗了", ROLL, (2, 2)),
+        ("批量洗前两页的 T7 地图", ROLL, (1, 2)),
+        ("鉴定仓库里第 3 页的 T7 地图", IDENTIFY, (3, 3)),
+        ("roll the T7 maps on page 2 to 4", ROLL, (2, 4)),
+    ],
+)
+def test_words_about_some_pages(text: str, what: str, pages: tuple) -> None:
+    task = hear(text)
+    assert task and (task.what, task.order.tier) == (what, 7)
+    assert (task.first, task.last) == pages and task.order.count == ALL
 
 
 @pytest.mark.parametrize(
@@ -151,6 +172,18 @@ def test_more_than_fit_into_the_inventory(home) -> None:
     said = player.says("批量洗 T6 地图")
     assert said == "洗好了 7 张地图。用了 7 个点金石。都放回仓库了。"
     assert lying(player) == [READY] * 7 and not game.vault[6, 1]
+
+
+def test_only_the_pages_that_were_named(home) -> None:
+    player = home(WHITE)
+    game = player.game
+    game.vault |= {(6, page): [WHITE] for page in (1, 2, 3)}
+    said = player.says("把2-3页的Tier6地图洗成稀有地图")
+    assert "洗好了 2 张地图" in said, said
+    # The first and the last page were not touched. What was finished can lie on another page than before.
+    assert game.vault[6, 0][0] == WHITE and game.vault[6, 3] == [WHITE]
+    everything = [one for those in game.vault.values() for one in those]
+    assert sorted(everything) == sorted([WHITE] * 2 + [READY] * 2)
 
 
 def test_no_more_than_the_player_has_said(home) -> None:

@@ -42,7 +42,24 @@ BACK = "(?:洗?[完好]了?)?(?:然后|再|就|都|后|之后|并)*(?:把它们)
 STAYS = "拿出|取出|拿来|出来|别放|不要放|不用放|留在|装置"
 IN_BAG = "身上|背?包(?!括|含)里?"
 ANY_TIER = "(?:所有|全部|每个?|各个?|任何)(?:等级|级别|级|阶)的?"
+
+
+def _pages(found: re.Match) -> str:
+    """Pages that were named in English, in the words of a Chinese request."""
+    return f"第{found[1]}到{found[2] or found[1]}页"
+
+
+# Some of the pages that a tier has: "第 1-6 页", "第三页" and "前两页".
+_N = maps._N
+PAGES = (
+    rf"(?:第)?(?P<first>{_N})(?:页)?(?:[-~～—–]|到|至)(?:第)?(?P<last>{_N})页(?:里面?)?"
+    rf"|前(?P<many>{_N})页(?:里面?)?|第(?P<one>{_N})页(?:里面?)?"
+)
 ENGLISH = (
+    (
+        r"(?:\b(?:on|from|in)\s+(?:the\s+)?)?\bpages?\s*(\d+)(?:\s*(?:-|to)\s*(\d+))?",
+        _pages,
+    ),
     (r"\b(?:in\s+)?(?:bulk|batch(?:es)?|mass)\b", "批量"),
     (r"\bidentify(?:ing)?\b", "鉴定"),
     (r"\b(?:scour|reforge)(?:ing)?\b", "重铸"),
@@ -78,6 +95,9 @@ class Task(NamedTuple):
     order: Order = Order(rolls=True, count=ALL)
     # Whether they lie in the inventory, and stay there.
     here: bool = False
+    # The first and the last of the pages that are to be looked at. 0 as the last one means all.
+    first: int = 1
+    last: int = 0
 
 
 def hear(text: str) -> Task | None:
@@ -87,6 +107,15 @@ def hear(text: str) -> Task | None:
     for english, chinese in ENGLISH:
         plain = re.sub(english, chinese, plain, flags=re.IGNORECASE)
     plain = maps._chinese(plain)
+    first, last = 1, 0
+    if found := re.search(PAGES, plain):
+        ends = [found["first"] or found["one"] or "1"]
+        ends.append(found["last"] or found["many"] or found["one"])
+        first, last = sorted(wishes.count(end) or 0 for end in ends)
+        if not first:
+            return None
+        # Only the stash has pages.
+        plain = plain.replace(found[0], CHEST + "里的")
     if re.search(f"{STAYS}|{wishes.ADVICE}|{wishes.ASKED}", plain):
         return None
     many, chest, here = (
@@ -125,7 +154,7 @@ def hear(text: str) -> Task | None:
     if every:
         order = order._replace(tier=HIGHEST, least=1)
     order = order._replace(count=order.count or ALL, takes=False)
-    return Task(what, order, here and not chest)
+    return Task(what, order, here and not chest, first, last)
 
 
 class Batcher:
@@ -221,8 +250,8 @@ class Batcher:
     async def tier(self, tier: int) -> None:
         """Does it with all maps of a tier that need it, as many at a time as fit into the inventory."""
         # What was put back lies there too.
-        number = 0
-        while self.missing:
+        number = self.task.first - 1
+        while self.missing and not 0 < self.task.last <= number:
             page = await self.open(tier, number)
             if page is None:
                 break

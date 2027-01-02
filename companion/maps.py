@@ -158,7 +158,8 @@ ENGLISH = (
     (r"\b(?:from|in)\s+(?:the\s+|my\s+)?(?:bag|inventory)\b", "背包里的"),
     (r"\b(?:all|every)\b", "所有"),
     (r"\b(?:without|avoid|no|except)\b", "不要"),
-    (r"\btier\s*(\d+)\b", r"T\1"),
+    # A Chinese character beside it counts as a letter for "\b".
+    (r"(?<![A-Za-z])tier\s*(\d+)(?!\d)", r"T\1"),
     (r"\bhighest(?:\s+tier)?\b", "最高级的"),
     (r"\bor\s+(higher|above|lower|below)\b", r"or\1"),
     (r"\b(\d+)\s+(?=(?:T\d+(?:\s*(?:to|-)\s*T?\d+)?\s+)?maps?\b)", r"\1张"),
