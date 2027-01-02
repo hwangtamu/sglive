@@ -1,0 +1,13 @@
+# What the companion needs on Windows. onnxruntime-directml reads with the graphics card, and must be the only onnxruntime.
+httpx
+pydantic
+pyyaml
+websockets
+pillow
+anthropic
+rapidocr
+onnxruntime-directml
+opencv-python-headless
+numpy
+comtypes
+dxcam

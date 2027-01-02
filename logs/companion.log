@@ -1,0 +1,5 @@
+/Users/han.wang1/sglive/gateway/bar_macos.py:157: DeprecationWarning: Usage objc.typedSelector instead of objc.signature
+  @objc.signature(b"Z@:@@:")
+21:00:27 正在读游戏日志，第一次可能要十几秒
+21:00:27 找不到 Client.txt，等游戏写日志
+21:00:28 就绪：游戏里按住 右 Option 说话，松开等回答，轻按一下让它闭嘴
